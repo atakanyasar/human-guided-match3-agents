@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+data/episodes/
+data/reasons.json
+.DS_Store

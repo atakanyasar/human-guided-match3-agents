@@ -1,0 +1,115 @@
+"""Stable, Match-3-specific feature API (v1).
+
+LLM EDIT CONTRACT: existing functions and field meanings are stable. Add new
+helpers/fields when needed; do not change existing ones to tune a policy.
+Scoring belongs in agent.py. Engine rule changes may require a versioned update.
+All analysis uses private copies: never advances the real board or its RNG.
+"""
+from copy import deepcopy
+
+HELPER_API_VERSION = 1
+
+
+class Match3Features:
+    """Read-only view of ONE decision state. Construct again after each move.
+
+    Coordinates: [row, column], zero-based. Neighbor means orthogonal only.
+    Action dictionaries use the engine's swap / activate schema.
+    """
+
+    def __init__(self, environment):
+        self._environment = deepcopy(environment)
+        self._observation = environment.observe()
+        self._actions = environment.legal_actions()
+        self._cache = {}
+
+    def observation(self):
+        """JSON-compatible visible state; returned objects can be edited safely."""
+        return deepcopy(self._observation)
+
+    def legal_actions(self):
+        return deepcopy(self._actions)
+
+    def tie_break_seed(self):
+        """Stable identity for policy RNG; does not expose the engine RNG state."""
+        return 'baseline-v1:' + self._environment.seed + ':' + str(self._observation['moves'])
+
+    def neighbors(self, position):
+        """Orthogonal, in-bounds cells; no diagonals."""
+        if not self._environment.valid(position):
+            raise ValueError('Expected an in-bounds [row, column].')
+        r, c = position
+        rows, cols = len(self._observation['board']), len(self._observation['board'][0])
+        return [[y, x] for y, x in ((r-1,c),(r+1,c),(r,c-1),(r,c+1))
+                if 0 <= y < rows and 0 <= x < cols]
+
+    def adjacent_obstacles(self, position):
+        """Distinct neighboring crates, with remaining layer counts."""
+        return [{'position': p, 'layers': self._observation['obstacles'][p[0]][p[1]]}
+                for p in self.neighbors(position) if self._observation['obstacles'][p[0]][p[1]]]
+
+    def count_adjacent_obstacles(self, position):
+        """Count crates, not their layers."""
+        return len(self.adjacent_obstacles(position))
+
+    def analyze_action(self, action):
+        """Immediate effects BEFORE gravity/refill; not a full rollout.
+
+        Returns immediateClearCount, affectedCells, createdSpecials,
+        combinesSpecials, adjacentObstacleCount. Stochastic special targeting
+        follows a private clone of the current engine RNG (single realization,
+        not an expectation). Cascades and chained specials are not expanded.
+        Preserves baseline-v1 counting, including consumed combo pair tiles.
+        """
+        if action not in self._actions:
+            raise ValueError('Expected a legal action for this decision state.')
+        key = repr(action)
+        if key in self._cache:
+            return deepcopy(self._cache[key])
+        env = deepcopy(self._environment)
+        width = len(self._observation['board'][0])
+        created = {}
+        combined = False
+        if action['type'] == 'activate':
+            at = action['at']
+            affected = env.effect(env.specials[at[0]][at[1]], at[0]*width+at[1])
+            positions = [at]
+        else:
+            a, b = action['from'], action['to']
+            positions = [a, b]
+            ka, kb = env.specials[a[0]][a[1]], env.specials[b[0]][b[1]]
+            env.swap(a, b)
+            ai, bi = a[0]*width+a[1], b[0]*width+b[1]
+            if ka and kb:
+                combined = True
+                env.board[a[0]][a[1]] = env.board[b[0]][b[1]] = None
+                env.specials[a[0]][a[1]] = env.specials[b[0]][b[1]] = None
+                affected = env.combination(ka, kb, ai, bi) | {ai, bi}
+            elif ka or kb:
+                at = bi if ka else ai
+                color = env.board[a[0]][a[1]] if ka else env.board[b[0]][b[1]]
+                affected = env.effect(ka or kb, at, color)
+            else:
+                groups = env.runs()
+                created = env.creations(groups, [bi, ai])
+                affected = {i for _, cells in groups for i in cells} - set(created)
+        obstacle_positions = {tuple(o['position']) for p in positions for o in self.adjacent_obstacles(p)}
+        result = {
+            'immediateClearCount': sum(self._observation['board'][r][c] is not None
+                                       for r,c in (divmod(i,width) for i in affected)),
+            'affectedCells': [list(divmod(i,width)) for i in sorted(affected)],
+            'createdSpecials': [{'position': list(divmod(i,width)), 'type': kind}
+                                for i,kind in sorted(created.items())],
+            'combinesSpecials': combined,
+            'adjacentObstacleCount': len(obstacle_positions),
+        }
+        self._cache[key] = result
+        return deepcopy(result)
+
+    def created_specials(self, action):
+        """Specials created by the immediate match; excludes refill cascades."""
+        return self.analyze_action(action)['createdSpecials']
+
+    def will_create_special(self, action, kind=None):
+        """True if immediate match creates any special (or the requested type)."""
+        return any(kind is None or item['type'] == kind for item in self.created_specials(action))
