@@ -3,22 +3,22 @@ from copy import deepcopy
 import random
 
 N = 8
-RULES = ('Royal Match-inspired research rules v0.4.0: 8x8, 5 colors, 28 moves; '
-         'collect 18 each of colors 0/1/2 and clear 8 two-layer crates. '
+RULES = ('Royal Match-inspired research rules v0.5.0: 8x8, 5 colors, 32 moves; '
+         'Obstacle-only goals: 4 two-layer crates, 2 three-hit stones, 12 two-layer grass cells and 4 chains. No color collection goals. Stones need direct power-up hits; chains lock tiles until a direct power-up hit releases them; grass loses a layer from a match or direct blast on its cell. '
          '4-line creates directional rocket, 2x2 square propeller, T/L creates TNT, '
          '5+-line light ball. Specials are colorless and excluded from normal matches. '
          'Tap (activate action) or swap specials. TNT radius 2, TNT+TNT radius 4 '
          '(square/Chebyshev areas). Rocket+rocket clears cross; rocket+TNT clears '
          '3 rows and 3 columns. Propeller clears orthogonal neighbors then a seeded '
-         'random target (crate if available); propeller+propeller flies to 3 targets; '
+         'random target (obstacle if available); propeller+propeller flies to 3 targets; '
          'propeller+rocket/TNT carries that effect to its target. Light ball+normal '
          'clears that color; tap or chain activation chooses most common normal color '
          '(lowest color index breaks ties); light ball+special transforms most common '
          'normal color to that special and activates all; rocket orientations seeded. '
-         'Double light ball clears all tiles and one layer of all crates. '
-         'Crates take at most one hit per resolution wave; adjacency damage comes '
+         'Double light ball clears all tiles and one layer of all obstacles. '
+         'Obstacle layers take at most one hit per resolution wave; adjacency damage comes '
          'from matches, blast damage only from directly covered cells. Gravity refills '
-         'segments separated by crates. Dead boards regenerate tiles, keeping crates. '
+         'segments separated by solid obstacles and chains. Dead boards regenerate tiles, keeping obstacle progress. '
          'Creation priority: light ball > TNT > rocket > propeller; anchor at swapped '
          'destination when possible, otherwise sorted middle cell. These tie-breaking, '
          'targeting, geometry and damage-timing details are explicit prototype conventions.')
@@ -29,7 +29,7 @@ def grid():
 
 
 class Match3:
-    metadata = {'id': 'match3', 'version': '0.4.0', 'rules': RULES,
+    metadata = {'id': 'match3', 'version': '0.5.0', 'rules': RULES,
                 'actionSchema': {'swap': {'type':'swap','from':'[row,column]','to':'[row,column]'},
                                  'activate': {'type':'activate','at':'[row,column]'},
                                  'coordinates':'zero-based'}}
@@ -38,15 +38,27 @@ class Match3:
         self.seed = str(seed)
         self.rng = random.Random(self.seed)
         self.board, self.specials, self.obstacles = grid(), grid(), grid()
-        self.moves, self.collected, self.targets = 28, [0]*5, [18,18,18,0,0]
-        self.crates_cleared, self.crate_target, self.status = 0, 8, 'playing'
-        for r,c in [(2,2),(2,3),(2,4),(2,5),(5,2),(5,3),(5,4),(5,5)]:
-            self.obstacles[r][c] = 2
+        self.moves, self.collected, self.targets = 32, [0]*5, [0]*5
+        self.obstacle_types, self.grass, self.chains = grid(), grid(), grid()
+        self.goal_targets={'crate':4,'stone':2,'grass':12,'chain':4}
+        self.goal_cleared={kind:0 for kind in self.goal_targets}
+        self.crates_cleared, self.crate_target, self.status = 0, 4, 'playing'
+        for r,c in [(2,2),(2,5),(5,2),(5,5)]:
+            self.obstacles[r][c]=2
+            self.obstacle_types[r][c]='crate'
+        for r,c in [(3,3),(4,4)]:
+            self.obstacles[r][c]=3
+            self.obstacle_types[r][c]='stone'
+        for r,c in [(0,2),(0,3),(0,4),(0,5),(3,0),(3,1),(4,6),(4,7),(7,2),(7,3),(7,4),(7,5)]:
+            self.grass[r][c]=2
+        for r,c in [(1,3),(1,4),(6,3),(6,4)]:
+            self.chains[r][c]=1
         self.fresh()
 
     def observe(self):
         return deepcopy({'board':self.board, 'specials':self.specials,
-                         'obstacles':self.obstacles, 'moves':self.moves,
+                         'obstacles':self.obstacles, 'obstacleTypes':self.obstacle_types,
+                         'grass':self.grass,'chains':self.chains,'goals':self.goals(), 'moves':self.moves,
                          'collected':self.collected, 'targets':self.targets,
                          'cratesCleared':self.crates_cleared, 'crateTarget':self.crate_target})
 
@@ -54,7 +66,17 @@ class Match3:
         return {'terminated':self.status != 'playing',
                 'success':None if self.status == 'playing' else self.status == 'won',
                 'status':self.status, 'metrics':{k:v for k,v in self.observe().items()
-                                               if k not in ('board','specials','obstacles')}}
+                                               if k not in ('board','specials','obstacles','obstacleTypes','grass','chains')}}
+
+    def goals(self):
+        return [{'type':kind,'target':target,'cleared':self.goal_cleared[kind]}
+                for kind,target in self.goal_targets.items()]
+
+    def obstacle_kind(self,r,c):
+        return self.obstacle_types[r][c] or 'crate'
+
+    def locked(self,r,c):
+        return bool(self.obstacles[r][c] or self.chains[r][c])
 
     @staticmethod
     def valid(p):
@@ -83,7 +105,7 @@ class Match3:
         return out
 
     def match_color(self,r,c):
-        return None if self.specials[r][c] else self.board[r][c]
+        return None if self.specials[r][c] or self.chains[r][c] else self.board[r][c]
 
     def swap(self,a,b):
         for layer in (self.board,self.specials):
@@ -92,12 +114,12 @@ class Match3:
     def legal_actions(self):
         if self.status!='playing':
             return []
-        out=[{'type':'activate','at':[r,c]} for r in range(N) for c in range(N) if self.specials[r][c]]
+        out=[{'type':'activate','at':[r,c]} for r in range(N) for c in range(N) if self.specials[r][c] and not self.chains[r][c]]
         for r in range(N):
             for c in range(N):
                 for dr,dc in ((0,1),(1,0)):
                     a,b=[r,c],[r+dr,c+dc]
-                    if not self.valid(b) or self.obstacles[r][c] or self.obstacles[b[0]][b[1]]:
+                    if not self.valid(b) or self.locked(r,c) or self.locked(b[0],b[1]):
                         continue
                     special=self.specials[r][c] or self.specials[b[0]][b[1]]
                     self.swap(a,b)
@@ -127,11 +149,11 @@ class Match3:
         for c in range(N):
             bottom=N-1
             while bottom>=0:
-                if self.obstacles[bottom][c]:
+                if self.locked(bottom,c):
                     bottom-=1
                     continue
                 top=bottom
-                while top>=0 and not self.obstacles[top][c]:
+                while top>=0 and not self.locked(top,c):
                     top-=1
                 vals=[(self.board[r][c],self.specials[r][c]) for r in range(top+1,bottom+1)
                       if self.board[r][c] is not None]
@@ -183,7 +205,7 @@ class Match3:
         return max(range(5),key=lambda v:counts[v])
 
     def target(self,excluded):
-        crates=[r*N+c for r in range(N) for c in range(N) if self.obstacles[r][c] and r*N+c not in excluded]
+        crates=[r*N+c for r in range(N) for c in range(N) if (self.obstacles[r][c] or self.grass[r][c] or self.chains[r][c]) and r*N+c not in excluded]
         tiles=[r*N+c for r in range(N) for c in range(N) if self.board[r][c] is not None and r*N+c not in excluded]
         options=crates or tiles
         return self.rng.choice(options) if options else None
@@ -239,31 +261,31 @@ class Match3:
 
     def step(self,action):
         if self.status!='playing':
-            return {'ok':False,'message':'Bu bölüm tamamlandı.'}
+            return {'ok':False,'message':'This level has ended.'}
         if not isinstance(action,dict) or action.get('type') not in ('swap','activate'):
-            return {'ok':False,'message':'Geçersiz aksiyon türü.'}
+            return {'ok':False,'message':'Invalid action type.'}
         color_targets={}
         consumed=set()
         combo=False
         if action['type']=='activate':
             at=action.get('at')
-            if not self.valid(at) or not self.specials[at[0]][at[1]]:
-                return {'ok':False,'message':'Etkinleştirmek için özel bir taş seç.'}
+            if not self.valid(at) or self.locked(at[0],at[1]) or not self.specials[at[0]][at[1]]:
+                return {'ok':False,'message':'Select a power-up to activate.'}
             ai=bi=at[0]*N+at[1]
             groups=[]
             forced={ai}
         else:
             a,b=action.get('from'),action.get('to')
             if (not self.valid(a) or not self.valid(b) or abs(a[0]-b[0])+abs(a[1]-b[1])!=1 or
-                    self.obstacles[a[0]][a[1]] or self.obstacles[b[0]][b[1]]):
-                return {'ok':False,'message':'Sandık olmayan iki komşu taşı seç.'}
+                    self.locked(a[0],a[1]) or self.locked(b[0],b[1])):
+                return {'ok':False,'message':'Select two adjacent unlocked tiles.'}
             ka,kb=self.specials[a[0]][a[1]],self.specials[b[0]][b[1]]
             self.swap(a,b)
             ai,bi=a[0]*N+a[1],b[0]*N+b[1]
             groups=[] if ka or kb else self.runs()
             if not (ka or kb or groups):
                 self.swap(a,b)
-                return {'ok':False,'message':'Bu değişim eşleşme oluşturmuyor. Hamlen harcanmadı.'}
+                return {'ok':False,'message':'This swap does not create a match. No move was spent.'}
             forced=set()
             if ka and kb:
                 combo=True
@@ -276,6 +298,7 @@ class Match3:
                 special_at=bi if ka else ai
                 forced={special_at}
                 color_targets[special_at]=self.board[a[0]][a[1]] if ka else self.board[b[0]][b[1]]
+        initial_blast=set(forced)
         stats=dict(cleared=0,cascades=0,activated=2 if combo else 0,created=0,damaged=0,combined=combo)
         while groups or forced:
             stats['cascades']+=1
@@ -283,6 +306,8 @@ class Match3:
             affected=set(forced)
             for _,cells in groups:
                 affected.update(cells)
+            blasted=set(initial_blast)
+            initial_blast=set()
             queue=sorted(affected)
             triggered=set(consumed)
             consumed=set()
@@ -295,6 +320,7 @@ class Match3:
                 stats['activated']+=1
                 made.pop(i,None)
                 blast=self.effect(kind,i,color_targets.get(i))
+                blasted.update(blast)
                 for j in blast:
                     if j not in affected:
                         affected.add(j)
@@ -304,12 +330,26 @@ class Match3:
             for i in sorted(affected):
                 r,c=divmod(i,N)
                 if self.obstacles[r][c]:
-                    hit.add(i)
+                    if self.obstacle_kind(r,c)=='crate' or i in blasted:
+                        hit.add(i)
                     continue
                 for dr,dc in ((1,0),(-1,0),(0,1),(0,-1)):
                     y,x=r+dr,c+dc
-                    if i in matched and 0<=y<N and 0<=x<N and self.obstacles[y][x]:
+                    if i in matched and 0<=y<N and 0<=x<N and self.obstacles[y][x] and self.obstacle_kind(y,x)=='crate':
                         hit.add(y*N+x)
+                if self.chains[r][c]:
+                    if i in blasted:
+                        self.chains[r][c]=None
+                        self.goal_cleared['chain']+=1
+                        stats['damaged']+=1
+                    # The hit releases the item; it is not consumed in this wave.
+                    continue
+                if self.grass[r][c] and (i in matched or i in blasted):
+                    self.grass[r][c]-=1
+                    stats['damaged']+=1
+                    if not self.grass[r][c]:
+                        self.grass[r][c]=None
+                        self.goal_cleared['grass']+=1
                 if i in made:
                     continue
                 if self.board[r][c] is not None:
@@ -321,8 +361,11 @@ class Match3:
                 self.obstacles[r][c]-=1
                 stats['damaged']+=1
                 if not self.obstacles[r][c]:
+                    kind=self.obstacle_kind(r,c)
                     self.obstacles[r][c]=None
-                    self.crates_cleared+=1
+                    self.obstacle_types[r][c]=None
+                    self.goal_cleared[kind]+=1
+                    if kind=='crate':self.crates_cleared+=1
             for i,kind in made.items():
                 r,c=divmod(i,N)
                 self.specials[r][c]=kind
@@ -330,7 +373,7 @@ class Match3:
             self.gravity()
             groups,forced=self.runs(),[]
         self.moves-=1
-        if all(c>=t for c,t in zip(self.collected,self.targets)) and self.crates_cleared==self.crate_target:
+        if all(self.goal_cleared[kind]>=target for kind,target in self.goal_targets.items()):
             self.status='won'
         elif not self.moves:
             self.status='lost'

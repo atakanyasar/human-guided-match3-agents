@@ -1,14 +1,14 @@
-# Ortak deney sözleşmesi
+# Common experiment contract
 
-Ortak session/kayıt katmanı Python'a taşındı: `backend/server.py` içindeki `Session`.
+The common session/recording layer is Python: `Session` in `backend/server.py`.
 
-Environment arayüzü:
+Environment interface:
 
-- `metadata`: JSON uyumlu `id`, `version`, `rules`, `actionSchema`.
-- `reset(seed)`: aynı sürüm/seed/aksiyon sırasıyla tekrarlanabilir başlangıç.
-- `observe()`: yalnızca oyuncunun görebildiği, JSON uyumlu durum.
-- `legal_actions()`: terminal durumda boş liste.
-- `step(action)`: geçerliyse `{ok: True, ...}`; geçersizse durumu değiştirmeden `{ok: False, message: ...}`.
-- `outcome()`: `terminated`, `success` (devam ederken None), `status`, oyuna özgü `metrics`.
+- `metadata`: JSON-compatible `id`, `version`, `rules`, `actionSchema`.
+- `reset(seed)`: reproducible given the same version, seed and action sequence.
+- `observe()`: JSON-compatible player-visible state only.
+- `legal_actions()`: empty list in terminal states.
+- `step(action)`: `{ok: True, ...}` on success; `{ok: False, message: ...}` without mutation on invalid input.
+- `outcome()`: `terminated`, `success` (None while playing), `status`, environment-specific `metrics`.
 
-Snapshot ve transition kopyalanır. Gerekçe environment adımından önce alınır. Dosya yazımı başarısızsa RNG dahil environment geri alınır. Yeni environment Python deepcopy ile kopyalanabilir olmalıdır. Skill'lerin oyunlar arasında doğrudan aktarılacağı varsayılmaz.
+Snapshots and transitions are copied. Explanations are captured before stepping. Failed disk writes roll back the environment including RNG. Environments must support Python deepcopy. Skills are not assumed to transfer directly across games.

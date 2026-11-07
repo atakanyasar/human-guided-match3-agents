@@ -5,6 +5,7 @@ from match3 import Match3
 def board():
     env=Match3();env.reset('rules')
     env.obstacles=[[None]*8 for _ in range(8)]
+    env.grass=[[None]*8 for _ in range(8)];env.chains=[[None]*8 for _ in range(8)];env.obstacle_types=[[None]*8 for _ in range(8)]
     env.specials=[[None]*8 for _ in range(8)]
     env.board=[[(r+c)%5 for c in range(8)] for r in range(8)]
     return env
@@ -41,7 +42,7 @@ class RoyalRules(unittest.TestCase):
         action={'type':'activate','at':[0,1]}
         self.assertIn(action,env.legal_actions())
         self.assertTrue(env.step(action)['ok'])
-        self.assertEqual(env.moves,27)
+        self.assertEqual(env.moves,31)
         before=env.observe()
         self.assertFalse(env.step({'type':'activate','at':[-1,0]})['ok'])
         self.assertEqual(env.observe(),before)
@@ -67,7 +68,7 @@ class RoyalRules(unittest.TestCase):
                     self.assertTrue(result['ok'])
                     self.assertTrue(result['combined'])
                     self.assertGreaterEqual(result['activated'],2)
-                    self.assertEqual(env.moves,27)
+                    self.assertEqual(env.moves,31)
 
     def test_double_light_ball_crate_layer(self):
         env=board()

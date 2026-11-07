@@ -1,27 +1,36 @@
-# Royal Match referanslı kurallar — environment 0.4.0
+# Royal Match-inspired rules — environment 0.5.0
 
-Resmi yardım sayfaları 7 Kasım 2026 tarihinde incelendi:
+Official help pages reviewed on November 7, 2026:
 
-- [Özel taş oluşturma ve kullanma](https://dreamgames.helpshift.com/hc/en/3-royal-match/faq/6-creating-and-using-the-power-ups/)
-- [Özel taş birleşimleri](https://dreamgames.helpshift.com/hc/en/3-royal-match/faq/7-power-up-combinations/)
-- [Sandık](https://dreamgames.helpshift.com/hc/en/3-royal-match/faq/351-box/)
+- [Creating and using power-ups](https://dreamgames.helpshift.com/hc/en/3-royal-match/faq/6-creating-and-using-the-power-ups/)
+- [Power-up combinations](https://dreamgames.helpshift.com/hc/en/3-royal-match/faq/7-power-up-combinations/)
+- [Box](https://dreamgames.helpshift.com/hc/en/3-royal-match/faq/351-box/)
 
-Oluşum: düz 4 roket, kare 4 pervane, T/L 5 TNT, düz 5 ışık topu. Etkinleştirme dokunma veya değiştirmeyle yapılır. Roket kendi yönünde satır/sütun; TNT iki kare yarıçapı; pervane kalkış komşuları ve hedef; ışık topu bir renk temizler.
+Creation: line of four produces a rocket; square of four a propeller; T/L of five TNT; line of five a light ball. Tap or swap to activate. Rockets clear a row/column in their direction; TNT has a two-tile radius; propellers clear takeoff neighbors and a target; light balls clear one color.
 
-Birleşimler: roket+roket çapraz; roket+TNT üç satır ve üç sütun; TNT+TNT dört kare yarıçapı. İki pervane üç hedefe gider. Pervane+roket/TNT taşıdığı etkiyi hedefte uygular. Işık topu+özel taş en yaygın renkteki normal taşları özel taşlara dönüştürüp etkinleştirir. Çift ışık topu tahtayı temizler ve sandıklardan bir katman kaldırır.
+Combinations: two rockets clear a cross; rocket+TNT clears three rows and columns; double TNT has a four-tile radius. Two propellers fly to three targets. Propeller+rocket/TNT carries that effect to a target. Light ball+power-up converts the most common normal color into that power-up and activates them. Double light ball clears tiles and one layer of crates.
 
-## Resmi sayfaların ayrıntılandırmadığı prototip kararları
+## Explicit prototype conventions
 
-Bu ortam birebir Royal Match motoru değildir. Aşağıdaki uygulama ayrıntıları açık ve tekrarlanabilir varsayımlardır:
+This is not an exact Royal Match engine. The following details are explicit reproducible assumptions where official pages do not specify implementation:
 
-- TNT yarıçapları kare/Chebyshev geometriyle uygulanır (merkezde 5×5, çift TNT 9×9, tahta sınırında kesilir).
-- Pervane kalkışta dört dik komşuyu temizler; hedefi varsa sandıklardan, yoksa taşlardan seed ile rastgele seçer. Çoklu pervaneler aynı etki alanında yeniden hedef seçmez.
-- Dokunma veya zincirleme patlamayla tetiklenen ışık topu en yaygın normal rengi seçer; eşitlikte küçük renk indeksi. Normal taşla değiştirilirse o taşın rengini seçer.
-- Işık topu+roket birleşiminde dönüşen roket yönleri seed ile belirlenir.
-- Özel taşlar normal renk eşleşmelerine katılmaz; JSON board alanındaki alt renk, özel taş varken eşleştirme için kullanılmaz.
-- Çakışan oluşum önceliği: ışık topu > TNT > roket > pervane. Bir bağlı eşleşme grubundan bir özel taş çıkar. Yerleşim mümkünse değişimin hedef hücresidir; değilse sıralı hücrelerin ortasıdır. Roket yönü eşleşme yönüdür.
-- Sandık dalga başına en fazla bir hasar alır. Birleşim aynı dalgada çözülür; sonraki düşüş eşleşmeleri yeni dalgadır. Komşuluk hasarı yalnızca eşleşmelerden, patlama hasarı doğrudan etki alanından gelir.
-- Yerçekimi sandıklarla ayrılmış sütun parçalarını doldurur; çapraz kayma yoktur. Hamlesiz tahta, sandık ilerlemesi korunarak yeniden üretilir.
-- Etkinleştirme ve birleşim bir hamle harcar. Araştırma bölümü 8×8, 5 renk, 28 hamle, üç renkten 18'er taş ve 8 iki katmanlı sandık hedefi kullanır.
+- TNT uses square/Chebyshev geometry (5×5 for single, 9×9 for double, clipped by board edges).
+- Propellers clear four orthogonal takeoff neighbors, then choose a seeded random crate if available, otherwise a tile. Multiple propellers avoid targets already covered by the same effect.
+- Tapped or chain-triggered light balls select the most common normal color, breaking ties by lowest color index. Swapping with a normal tile selects its color.
+- Light ball+rocket transformations receive seeded random orientations.
+- Power-ups do not participate in normal color matching. Their underlying JSON board color is ignored while a power-up occupies the cell.
+- Creation priority: light ball > TNT > rocket > propeller. One power-up per connected match component. Placement prefers the swap destination, otherwise the middle sorted cell. Rocket direction follows the match line.
+- Crates take at most one hit per wave. A combination resolves in one wave; subsequent falling matches form new waves. Only matches cause adjacency damage; blasts must directly cover a crate.
+- Gravity fills column segments separated by crates, without diagonal sliding. Dead boards regenerate tiles while preserving crate progress.
+- Activations and combinations spend one move. The research level uses an 8×8 board, five colors, 32 moves, four two-layer crates, two three-hit stones, twelve two-layer grass patches and four chains. Color collection is no longer a win condition.
 
-Bu kararlar değişirse environment sürümü artırılmalı ve deney koşulları ayrılmalıdır.
+Changes to these conventions require a new environment version and separate experiment conditions.
+
+## Obstacle-only level (v0.5.0)
+
+- Crates occupy cells and block gravity. Adjacent matches or direct power-up hits remove one layer.
+- Stones occupy cells and block gravity. Only direct power-up hits remove a layer; three hits clear a stone. [Official Stone rules](https://dreamgames.helpshift.com/hc/en/3-royal-match/section/56-game-elements-1732263700/)
+- Grass stays below a tile at a fixed position. Matching on that cell or a direct power-up hit removes one of two layers; adjacent matches do not count. [Official Grass rules](https://dreamgames.helpshift.com/hc/en/3-royal-match/faq/352-grass/)
+- Chains lock the item in place: it cannot be swapped or matched while locked. A direct power-up hit removes the chain, preserving the item in that wave. Gravity subsequently resumes. [Official Chain rules](https://dreamgames.helpshift.com/hc/en/3-royal-match/section/56-game-elements-1732263700/)
+
+Lock matching behavior, preserving the released item for the current wave, blast damage to grass and at most one hit per layer per wave are explicit prototype conventions. All obstacle layers survive dead-board regeneration. Propellers prioritize any remaining obstacle type. Colors remain tile attributes and collection counters for compatibility, but `targets` is all zeros; `goals` exclusively determines success. Layers/cleared counts are exposed separately for all four types. This level is not difficulty-calibrated.

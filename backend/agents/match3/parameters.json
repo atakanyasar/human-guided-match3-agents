@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "weights": {
+    "immediate_clear": 1.0,
+    "create_special": 0.0,
+    "combine_specials": 0.0,
+    "adjacent_crates": 0.0
+  },
+  "thresholds": {}
+}

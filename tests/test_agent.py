@@ -1,6 +1,6 @@
 import unittest
-from agent import recommend, score_move
-from agent_helpers import Match3Features
+from agents.match3.policy import recommend, score_move
+from agents.match3.helpers import Match3Features
 from match3 import Match3
 
 
@@ -32,6 +32,7 @@ class AgentTests(unittest.TestCase):
     def test_special_creation_sensor(self):
         env=Match3();env.reset('special')
         env.obstacles=[[None]*8 for _ in range(8)]
+        env.grass=[[None]*8 for _ in range(8)];env.chains=[[None]*8 for _ in range(8)];env.obstacle_types=[[None]*8 for _ in range(8)]
         env.specials=[[None]*8 for _ in range(8)]
         env.board=[[(r+c)%5 for c in range(8)] for r in range(8)]
         env.board[0][:4]=[0,0,1,0];env.board[1][2]=0

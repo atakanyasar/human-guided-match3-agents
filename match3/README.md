@@ -1,11 +1,11 @@
-# Tarayıcı arayüzü
+# Browser UI
 
-Proje kökünden `python3 backend/server.py` çalıştırın; http://127.0.0.1:8000 adresini açın. Dosyayı doğrudan açmayın. Ayrıntılar kökteki README.md dosyasındadır.
+Run `python3 backend/server.py` from the project root and open http://127.0.0.1:8000. Do not open the HTML file directly. See the root README for details.
 
-8×8 tahta, 5 renk, 28 hamle. Hedef ilk üç renkten 18'er taş ve 8 iki katmanlı sandık.
+8×8 board, 5 colors, 32 moves. Clear 4 two-layer crates, 2 three-hit stones, 12 two-layer grass cells and 4 chains; no color collection goals.
 
-- Düz 4: roket. 2×2 kare: pervane. T/L: TNT. Düz 5+: ışık topu.
-- Özel taşlar renksizdir ve normal eşleşmelere katılmaz. Seçip etkinleştirme düğmesine basın veya aynı taşa yeniden dokunun; komşusuyla değiştirmek de etkinleştirir.
-- İki özel taşı değiştirmek birleşim oluşturur. Roket+roket çapraz; roket+TNT üç satır ve üç sütun; TNT+TNT dört kare yarıçapı. Pervane diğer özel taşı hedefe taşır. Işık topu+özel taş en yaygın rengi o özel taşa dönüştürür. Çift ışık topu tüm tahtayı ve sandıklardan bir katmanı temizler.
+- Line of 4: rocket. 2×2 square: propeller. T/L: TNT. Line of 5+: light ball.
+- Power-ups are colorless and excluded from normal matches. Select one and press Activate, tap it again, or swap with a neighbor.
+- Swap two power-ups to combine them. Two rockets clear a cross; rocket+TNT clears three rows and columns; double TNT has a four-tile radius. Propellers carry the other power-up to a target. Light ball+power-up transforms the most common color. Double light ball clears the board and one crate layer.
 
-Resmi kaynaklar ve prototipin açık varsayımları kökteki RULES.md dosyasındadır. Sürüm 0.4.0; eski sürümlerle aynı deney grubunda değerlendirmeyin.
+See RULES.md in the root for official references and explicit prototype conventions. Environment version is 0.5.0; keep versions separate in experiments.

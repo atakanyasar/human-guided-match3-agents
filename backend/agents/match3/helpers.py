@@ -2,7 +2,7 @@
 
 LLM EDIT CONTRACT: existing functions and field meanings are stable. Add new
 helpers/fields when needed; do not change existing ones to tune a policy.
-Scoring belongs in agent.py. Engine rule changes may require a versioned update.
+Scoring belongs in policy.py. Engine rule changes may require a versioned update.
 All analysis uses private copies: never advances the real board or its RNG.
 """
 from copy import deepcopy
@@ -46,11 +46,28 @@ class Match3Features:
     def adjacent_obstacles(self, position):
         """Distinct neighboring crates, with remaining layer counts."""
         return [{'position': p, 'layers': self._observation['obstacles'][p[0]][p[1]]}
-                for p in self.neighbors(position) if self._observation['obstacles'][p[0]][p[1]]]
+                for p in self.neighbors(position) if self._observation['obstacles'][p[0]][p[1]]
+                and (self._observation.get('obstacleTypes', [[None]*8 for _ in range(8)])[p[0]][p[1]] or 'crate')=='crate']
 
     def count_adjacent_obstacles(self, position):
         """Count crates, not their layers."""
         return len(self.adjacent_obstacles(position))
+
+    def adjacent_game_elements(self, position):
+        """All neighboring obstacle layers, including overlays (v0.5+).
+
+        Existing crate-only helpers keep their original contract.
+        """
+        found=[]
+        for p in self.neighbors(position):
+            r,c=p
+            layers=self._observation['obstacles'][r][c]
+            if layers:
+                found.append({'position':p,'type':self._observation['obstacleTypes'][r][c] or 'crate','layers':layers})
+            for key,kind in [('grass','grass'),('chains','chain')]:
+                layers=self._observation[key][r][c]
+                if layers:found.append({'position':p,'type':kind,'layers':layers})
+        return found
 
     def analyze_action(self, action):
         """Immediate effects BEFORE gravity/refill; not a full rollout.

@@ -5,15 +5,15 @@ from uuid import uuid4
 
 PATH=Path(__file__).resolve().parents[1]/'data'/'reasons.json'
 DEFAULTS=[
- ('objective','Bölüm hedefine doğrudan ilerlemek istiyorum.'),
- ('obstacle','Bir engeli temizlemek veya katmanını azaltmak istiyorum.'),
- ('create-special','Özel taş oluşturmak istiyorum.'),
- ('combine-special','Özel taşları birleştirmek istiyorum.'),
- ('prepare','Sonraki hamle için daha iyi bir durum hazırlamak istiyorum.'),
- ('cascade','Zincirleme eşleşme oluşturmayı hedefliyorum.'),
- ('preserve','Özel taşı daha iyi bir fırsat için saklamak istiyorum.'),
- ('limited-moves','Az hamle kaldığı için daha doğrudan sonuç almak istiyorum.'),
- ('explore','Sonucundan emin değilim; bu hamleyi denemek istiyorum.')]
+ ('objective','I want to make direct progress toward the level objective.'),
+ ('obstacle','I want to clear an obstacle or remove one of its layers.'),
+ ('create-special','I want to create a power-up.'),
+ ('combine-special','I want to combine power-ups.'),
+ ('prepare','I want to set up a better next move.'),
+ ('cascade','I am aiming for a cascade.'),
+ ('preserve','I want to save the power-up for a better opportunity.'),
+ ('limited-moves','With few moves left, I want a more immediate result.'),
+ ('explore','I am unsure of the outcome and want to try this move.')]
 
 
 def options():
@@ -23,7 +23,7 @@ def options():
 
 def add(text):
     if not isinstance(text,str) or not text.strip() or len(text.strip())>1000:
-        raise ValueError('1–1000 karakterlik bir gerekçe yaz.')
+        raise ValueError('Enter a reason between 1 and 1000 characters.')
     text=text.strip()
     existing=options()
     match=next((o for o in existing if o['text'].casefold()==text.casefold()),None)
@@ -37,13 +37,13 @@ def add(text):
     return item
 
 REJECTION_OPTIONS=[
-    'Bölüm hedefine daha az katkı sağlıyor.',
-    'Engellere ulaşmak için daha az faydalı.',
-    'Özel taş oluşturma veya birleştirme fırsatını kaçırıyor.',
-    'Sonraki hamleleri daha kötü hale getiriyor.',
-    'Özel taşı erken harcıyor.',
-    'Daha fazla taş temizlese de stratejik olarak daha zayıf.',
-    'Getirisi belirsiz veya riskli.',
-    'Bu alternatifi fark etmemiştim.',
-    'İki hamleyi eşdeğer görüyorum.'
+    'It contributes less to the level objective.',
+    'It is less useful for reaching obstacles.',
+    'It misses an opportunity to create or combine power-ups.',
+    'It leaves a worse position for subsequent moves.',
+    'It uses a power-up too early.',
+    'It clears more tiles but is strategically weaker.',
+    'Its payoff is uncertain or risky.',
+    'I had not noticed this alternative.',
+    'I consider the two moves equivalent.'
 ]

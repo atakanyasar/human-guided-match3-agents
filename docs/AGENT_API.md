@@ -1,0 +1,66 @@
+# Agent development contract
+
+## File boundaries
+
+- `match3.py`: game rules; do not edit to improve strategy.
+- `helpers.py`: stable engine-facing sensors, API version 1. Preserve existing signatures and meanings while game rules remain unchanged. LLM changes may add helpers/features but must not rewrite existing behavior.
+- `policy.py`: editable scoring policy. Strategy changes belong in `score_move`; add public helper calls to `recommend` when needed. Increment `POLICY_ID` whenever scoring or ordering changes.
+- `server.py`: inject the policy with `Session(environment, seed, agent=recommend)`. Use `agent=None` to disable recommendations. A different environment needs its own compatible helper/policy.
+
+This is a development contract, not an enforced filesystem restriction or an automated LLM integration.
+
+## Public helper API
+
+Create a new `Match3Features(environment)` for each decision. It copies the environment privately and returns copies of collections. Analysis never mutates the real game or its RNG.
+
+| Call | Result |
+| --- | --- |
+| `observation()` | JSON-compatible player-visible state |
+| `legal_actions()` | Legal swap/activate actions |
+| `neighbors([r,c])` | In-bounds orthogonal neighbors |
+| `adjacent_obstacles([r,c])` | Neighboring crate coordinates and remaining layers |
+| `count_adjacent_obstacles([r,c])` | Number of crates, not total layers |
+| `analyze_action(action)` | Feature dictionary described below |
+| `created_specials(action)` | Power-ups created by the immediate match |
+| `will_create_special(action, kind=None)` | Whether the immediate match creates any/the specified power-up |
+| `tie_break_seed()` | Reproducible policy tie-breaking key |
+
+Coordinates are zero-based `[row,column]`. Invalid coordinates or actions raise `ValueError`. Types: `rocket-h`, `rocket-v`, `bomb`, `propeller`, `color`.
+
+`analyze_action` fields:
+
+- `immediateClearCount`: baseline-v1 count of existing tiles in the first effect; excludes new power-up anchors and includes consumed combination pair tiles.
+- `affectedCells`: first match/power-up footprint; may include crate cells.
+- `createdSpecials`: `{position, type}` list for the first normal match, excluding light-ball transformations and cascade products.
+- `combinesSpecials`: whether the action combines two power-ups.
+- `adjacentObstacleCount`: distinct crates adjacent to source/destination cells, not the number reached by a blast.
+
+Analysis excludes gravity/refill and chained explosions. Random special targets use a private copy of the engine RNG: one realization, not an expected value or a full future rollout.
+
+## Suggested LLM instruction
+
+> Improve `score_move(features)` in `policy.py`. Do not call the engine directly or access helper private fields. If a sensor is missing, add it to `helpers.py` without breaking the public API, document its scope, expose the new feature through `analyze_action`, and test it. Preserve existing helper behavior, game rules and recording schemas. Increment `POLICY_ID`. Verify deterministic rankings and that analysis never mutates the real game.
+
+Example experiment (not currently applied):
+
+```python
+def score_move(features, parameters):
+    weights = parameters['weights']
+    return (weights['immediate_clear'] * features['immediateClearCount']
+            + weights['create_special'] * len(features['createdSpecials'])
+            + weights['adjacent_crates'] * features['adjacentObstacleCount'])
+```
+
+Weights do not belong in helpers. The current policy still scores only immediate tile count with seeded random ties. Records include policy ID, helper API version and per-action features.
+
+## Additional obstacle sensor (environment 0.5+)
+
+`adjacent_game_elements([r,c])` returns neighboring crate, stone, grass and chain layers as `{position,type,layers}`. Existing `adjacent_obstacles` / `count_adjacent_obstacles` preserve their crate-only meaning; `adjacentObstacleCount` also remains crate-only. Use the new method for a policy that needs all obstacle types. `observation()['goals']` contains obstacle progress; color targets are zero. The baseline scoring policy remains unchanged.
+
+## Configuration boundary
+
+Files are under `backend/agents/match3/`. Numeric strategy parameters belong in `parameters.json` (`weights` and `thresholds`), not as magic numbers in `policy.py` or helpers. Add new parameter keys as needed and consume them in `score_move(features, parameters)`. The default config has immediate_clear=1 and other weights=0, preserving the original greedy baseline. `thresholds` starts empty. Geometric constants inside helpers are game rules, not strategy parameters.
+
+`config.py` provides `load_parameters`, `validate_parameters`, `parameter_hash`. `create_policy()` freezes one validated config for an episode. New episodes load the file again; existing episodes retain their original parameters. Snapshots store parameters and their hash for reproducibility. Change POLICY_ID for logic changes; parameter-only changes are distinguished by hash.
+
+After an edit run `python3 scripts/check.py` from the repository root. Tests are in `tests/`. Keep checks passing and do not modify runtime data or historical demonstrations. See root AGENTS.md for the repeatable development workflow.

@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from match3 import Match3
-from agent import recommend
+from agents.match3.policy import recommend, create_policy
 import reasons
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -25,7 +25,7 @@ def now():
 class Session:
     """Game-independent snapshots and decision recording."""
     def __init__(self,environment,seed,agent=recommend):
-        self.agent=agent
+        self.agent=create_policy() if agent is recommend else agent
         self.environment=environment
         self.seed=str(seed)
         self.index=0
@@ -47,27 +47,27 @@ class Session:
                 or len(chosen)>50 or any(not isinstance(o,dict) or
                     not all(isinstance(o.get(k),str) for k in ('id','text','source')) or
                     not o['text'].strip() or len(o['text'])>1000 or o['source'] not in ('preset','custom') for o in chosen)):
-            return {'ok':False,'message':'Geçersiz gerekçe bilgisi.'}
+            return {'ok':False,'message':'Invalid explanation data.'}
         rationale='\n'.join([o['text'].strip() for o in chosen]+([note.strip()] if note.strip() else []))
         if not rationale:
-            return {'ok':False,'message':'En az bir sebep seç veya kendi gerekçeni yaz.'}
+            return {'ok':False,'message':'Select at least one reason or write your own explanation.'}
         if type(body.get('expectedStep')) is not int or body['expectedStep']!=self.index:
-            return {'ok':False,'message':'Oyun durumu değişti. Sayfayı yenileyip yeniden dene.'}
+            return {'ok':False,'message':'The game state has changed. Refresh the page and try again.'}
         annotations=body.get('rejectedAlternatives',[])
         if not isinstance(annotations,list) or len(annotations)>3:
-            return {'ok':False,'message':'Geçersiz alternatif etiketleri.'}
+            return {'ok':False,'message':'Invalid alternative annotations.'}
         before=self.snapshot()
         verified=[]
         for annotation in annotations:
             if not isinstance(annotation,dict):
-                return {'ok':False,'message':'Geçersiz alternatif etiketi.'}
+                return {'ok':False,'message':'Invalid alternative annotation.'}
             match=next((item for item in (before.get('agent') or {}).get('ranking',[]) if item['action']==annotation.get('action')),None)
             labels=annotation.get('reasons',[])
             note=annotation.get('note','')
             if (match is None or match['action']==body.get('action') or not isinstance(labels,list) or
                     any(not isinstance(label,str) or label not in reasons.REJECTION_OPTIONS for label in labels) or
                     not isinstance(note,str) or len(note)>10000):
-                return {'ok':False,'message':'Geçersiz alternatif etiketi.'}
+                return {'ok':False,'message':'Invalid alternative annotation.'}
             if labels or note.strip():
                 verified.append(dict(match,reasons=labels,note=note.strip()))
         backup=deepcopy(self.environment)
@@ -92,7 +92,7 @@ class Session:
             self.environment=backup
             self.index-=1
             self.episode['decisions'].pop()
-            return {'ok':False,'message':'Dosyaya kayıt yapılamadı; hamle uygulanmadı. Disk izinlerini kontrol et.'}
+            return {'ok':False,'message':'Could not save the file; the move was rolled back. Check disk permissions.'}
         return dict(result,persisted=True,snapshot=transition['after'])
 
 
@@ -121,18 +121,18 @@ class Handler(SimpleHTTPRequestHandler):
             try:
                 self.send_json({'options':reasons.options(),'rejectionOptions':reasons.REJECTION_OPTIONS})
             except (OSError,ValueError):
-                self.send_json({'ok':False,'message':'Gerekçe seçenekleri okunamadı.'},500)
+                self.send_json({'ok':False,'message':'Could not read reason options.'},500)
         elif path=='/api/export':
             try:
                 self.send_json({'schemaVersion':1,'exportedAt':now(),'episodes':episodes()})
             except (OSError,ValueError):
-                self.send_json({'ok':False,'message':'Kayıt dosyaları okunamadı.'},500)
+                self.send_json({'ok':False,'message':'Could not read record files.'},500)
         elif path=='/api/summary':
             try:
                 data=episodes()
                 self.send_json({'episodes':len(data),'decisions':sum(len(e['decisions']) for e in data)})
             except (OSError,ValueError,KeyError):
-                self.send_json({'ok':False,'message':'Kayıt dosyaları okunamadı.'},500)
+                self.send_json({'ok':False,'message':'Could not read record files.'},500)
         elif path=='/' or path=='/index.html' or path in ('/app.js','/theme.css') or (path.startswith('/assets/') and path.endswith('.svg') and '..' not in path):
             super().do_GET()
         else:
@@ -141,7 +141,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_POST(self):
         # Same-origin JSON only; the service binds to loopback.
         if self.headers.get('Origin') and self.headers['Origin']!='http://'+self.headers.get('Host',''):
-            self.send_json({'ok':False,'message':'Geçersiz kaynak.'},403)
+            self.send_json({'ok':False,'message':'Invalid origin.'},403)
             return
         try:
             length=int(self.headers.get('Content-Length','0'))
@@ -151,7 +151,7 @@ class Handler(SimpleHTTPRequestHandler):
             if not isinstance(body,dict):
                 raise ValueError()
         except (ValueError,TypeError):
-            self.send_json({'ok':False,'message':'Geçersiz JSON isteği.'},400)
+            self.send_json({'ok':False,'message':'Invalid JSON request.'},400)
             return
         path=urlsplit(self.path).path
         if path=='/api/reasons':
@@ -161,13 +161,17 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError as exc:
                 self.send_json({'ok':False,'message':str(exc)},400)
             except OSError:
-                self.send_json({'ok':False,'message':'Gerekçe seçeneği diske kaydedilemedi.'},500)
+                self.send_json({'ok':False,'message':'Could not save the reason option to disk.'},500)
         elif path=='/api/start':
             seed=body.get('seed','pilot-001')
             if not isinstance(seed,str) or len(seed)>200:
-                self.send_json({'ok':False,'message':'Geçersiz seed.'},400)
+                self.send_json({'ok':False,'message':'Invalid seed.'},400)
                 return
-            session=Session(Match3(),seed)
+            try:
+                session=Session(Match3(),seed)
+            except (OSError,ValueError) as exc:
+                self.send_json({'ok':False,'message':'Invalid agent configuration: '+str(exc)},400)
+                return
             sid=session.episode['episodeId']
             SESSIONS[sid]=session
             self.send_json({'ok':True,'sessionId':sid,'snapshot':session.snapshot()})
@@ -175,7 +179,7 @@ class Handler(SimpleHTTPRequestHandler):
             sid=body.get('sessionId')
             session=SESSIONS.get(sid) if isinstance(sid,str) else None
             if session is None:
-                self.send_json({'ok':False,'message':'Oturum bulunamadı. Bölümü yeniden başlat.'},404)
+                self.send_json({'ok':False,'message':'Session not found. Restart the level.'},404)
                 return
             self.send_json(session.commit(body))
         else:
@@ -186,7 +190,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--port',type=int,default=8000)
     args=parser.parse_args()
-    print(f'Oyunu aç: http://127.0.0.1:{args.port}',flush=True)
+    print(f'Open the game: http://127.0.0.1:{args.port}',flush=True)
     try:
         HTTPServer(('127.0.0.1',args.port),Handler).serve_forever()
     except KeyboardInterrupt:
