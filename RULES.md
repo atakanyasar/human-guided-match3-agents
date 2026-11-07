@@ -34,3 +34,9 @@ Changes to these conventions require a new environment version and separate expe
 - Chains lock the item in place: it cannot be swapped or matched while locked. A direct power-up hit removes the chain, preserving the item in that wave. Gravity subsequently resumes. [Official Chain rules](https://dreamgames.helpshift.com/hc/en/3-royal-match/section/56-game-elements-1732263700/)
 
 Lock matching behavior, preserving the released item for the current wave, blast damage to grass and at most one hit per layer per wave are explicit prototype conventions. All obstacle layers survive dead-board regeneration. Propellers prioritize any remaining obstacle type. Colors remain tile attributes and collection counters for compatibility, but `targets` is all zeros; `goals` exclusively determines success. Layers/cleared counts are exposed separately for all four types. This level is not difficulty-calibrated.
+
+## Curtain profile — environment 0.6.0
+
+The original pilot remains selectable. The Hidden Garden uses the same 8×8 mechanics plus a curtain across rows 4–7 (zero-based). Collect 12 coral tiles to unlock it within the shared 36-move budget, then complete its obstacle goals. Source mechanic: https://dreamgames.helpshift.com/hc/en/3-royal-match/faq/367-curtain/ . This is an original layout, not official Level 181.
+
+Prototype conventions: covered cells are immune, block movement/gravity and are excluded from normal matching and propeller targets. Their hidden contents are masked in observations; aggregate goals are visible. Quota is checked after each resolution wave; opening then fills empty revealed cells and allows subsequent cascades. Opening alone does not damage hidden obstacles. No separate move is charged for opening.

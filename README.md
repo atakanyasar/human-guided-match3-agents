@@ -76,3 +76,17 @@ data/                  # Local records (ignored by Git)
 ```
 
 Run `make check` (or `python3 scripts/check.py`) for parameter validation, SVG/UI asset checks and all Python tests. Run `make run` for the local server. Checks use only the Python standard library. CI runs the same command on pushes and pull requests. The check command does not perform browser UX testing.
+
+## Two-stage curtain level (v0.6.0)
+
+The browser now defaults to **The Hidden Garden**, an original Curtain-inspired layout defined in `levels/curtain-garden.json`. It is not a reconstruction of Royal Match Level 181. The level selector also retains the original obstacle pilot.
+
+Stage 1: collect 12 coral tiles in the open upper half. Stage 2: the lower four rows open, revealing 4 crates, 2 stones, 6 grass patches and 2 chains. The 36-move budget is shared. Final victory requires both the open curtain and completed obstacle goals. This is a progression gate, not a separate color-collection win objective. Difficulty has not been calibrated.
+
+Covered cells cannot be swapped, matched, damaged or targeted by propellers. Their contents are removed from observations; overall goal counts remain known. Revealing occurs after a resolution wave, before gravity; the same move may cascade into the revealed area. A power-up effect that crossed the curtain before it opened does not retroactively damage it. Layout edits require a new episode. Historical records remain unchanged.
+
+## Playable Classic 46 Royal adaptation (v0.7.0)
+
+The default browser level is now **Classic 46 · Royal adaptation**, configured in `levels/candy-46-royal.json` using the verified reference. The engine supports 8×8 and 9×9 square boards. Break nine central chains within 15 moves; sixteen single-hit crates preserve the surrounding historical blocker positions. Source double jelly is omitted, so this adaptation contains no grass. The previous pilot and curtain level remain selectable.
+
+This preserves the historical layout, not Candy Crush behavior or calibrated difficulty. See [the conversion notes](docs/CANDY_CLASSIC_46.md) for mappings and differences. Observation `width`/`height` drive board rendering and agent overlay indexing. No historical decision records are rewritten.

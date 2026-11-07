@@ -1,0 +1,12 @@
+{
+  "id": "curtain-garden",
+  "name": "The Hidden Garden",
+  "moves": 36,
+  "curtain": {"rows": [4,5,6,7], "color": 0, "required": 12},
+  "crates": [[4,1],[4,6],[6,2],[6,5]],
+  "stones": [[5,3],[5,4]],
+  "grass": [[4,2],[4,5],[5,1],[5,6],[7,2],[7,5]],
+  "chains": [[6,3],[6,4]],
+  "provenance": "Original research layout inspired by Royal Match Curtain mechanics; not a reproduction of Level 181.",
+  "source": "https://dreamgames.helpshift.com/hc/en/3-royal-match/faq/367-curtain/"
+}

@@ -43,11 +43,14 @@ class Match3Features:
         return [[y, x] for y, x in ((r-1,c),(r+1,c),(r,c-1),(r,c+1))
                 if 0 <= y < rows and 0 <= x < cols]
 
+    def _empty_layer(self):
+        return [[None for _ in row] for row in self._observation['board']]
+
     def adjacent_obstacles(self, position):
         """Distinct neighboring crates, with remaining layer counts."""
         return [{'position': p, 'layers': self._observation['obstacles'][p[0]][p[1]]}
                 for p in self.neighbors(position) if self._observation['obstacles'][p[0]][p[1]]
-                and (self._observation.get('obstacleTypes', [[None]*8 for _ in range(8)])[p[0]][p[1]] or 'crate')=='crate']
+                and (self._observation.get('obstacleTypes', self._empty_layer())[p[0]][p[1]] or 'crate')=='crate']
 
     def count_adjacent_obstacles(self, position):
         """Count crates, not their layers."""

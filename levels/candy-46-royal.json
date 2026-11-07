@@ -1,0 +1,20 @@
+{
+  "id": "candy-46-royal",
+  "name": "Classic 46 · Royal adaptation",
+  "reference": "reference/candy-classic-46.json",
+  "mapping": {
+    "regularFrosting": {
+      "type": "crate",
+      "layers": 1
+    },
+    "doubleJelly": {
+      "type": "ignored"
+    },
+    "liquoriceLock": {
+      "type": "chain",
+      "layers": 1
+    }
+  },
+  "goal": "chain",
+  "provenance": "Historical Candy Crush Flash Level 46 geometry, adapted to Royal Match-style rules. Not an exact Candy Crush simulation."
+}

@@ -2,7 +2,8 @@
 import argparse
 from copy import deepcopy
 from datetime import datetime, timezone
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from threading import RLock
 import json
 from pathlib import Path
 import sys
@@ -16,6 +17,7 @@ import reasons
 ROOT=Path(__file__).resolve().parents[1]
 DATA=ROOT/'data'/'episodes'
 SESSIONS={}
+STATE_LOCK=RLock()
 
 
 def now():
@@ -139,6 +141,11 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
+        # Serialize mutations while allowing browsers to keep idle connections open.
+        with STATE_LOCK:
+            self.handle_post()
+
+    def handle_post(self):
         # Same-origin JSON only; the service binds to loopback.
         if self.headers.get('Origin') and self.headers['Origin']!='http://'+self.headers.get('Host',''):
             self.send_json({'ok':False,'message':'Invalid origin.'},403)
@@ -168,7 +175,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'ok':False,'message':'Invalid seed.'},400)
                 return
             try:
-                session=Session(Match3(),seed)
+                session=Session(Match3(body.get('levelId','candy-46-royal')),seed)
             except (OSError,ValueError) as exc:
                 self.send_json({'ok':False,'message':'Invalid agent configuration: '+str(exc)},400)
                 return
@@ -192,6 +199,6 @@ if __name__=='__main__':
     args=parser.parse_args()
     print(f'Open the game: http://127.0.0.1:{args.port}',flush=True)
     try:
-        HTTPServer(('127.0.0.1',args.port),Handler).serve_forever()
+        ThreadingHTTPServer(('127.0.0.1',args.port),Handler).serve_forever()
     except KeyboardInterrupt:
         sys.exit(0)
