@@ -1,5 +1,5 @@
 import unittest
-from agents.match3.policy import recommend, score_move
+from agents.match3.policy import recommend, greedy_score_move
 from agents.match3.helpers import Match3Features
 from match3 import Match3
 
@@ -11,7 +11,7 @@ class AgentTests(unittest.TestCase):
         helpers=Match3Features(env)
         for action in helpers.legal_actions():
             features=helpers.analyze_action(action)
-            self.assertEqual(score_move(features),features['immediateClearCount'])
+            self.assertEqual(greedy_score_move(features),features['immediateClearCount'])
             features['affectedCells'].append([-1,-1])
             self.assertNotIn([-1,-1],helpers.analyze_action(action)['affectedCells'])
         observation=helpers.observation();observation['board'][0][0]=99

@@ -133,3 +133,33 @@ class Match3Features:
     def will_create_special(self, action, kind=None):
         """True if immediate match creates any special (or the requested type)."""
         return any(kind is None or item['type'] == kind for item in self.created_specials(action))
+
+    def strategic_features(self, action):
+        """Visible first-effect estimates with independent policy randomness.
+
+        No refill, cascades or hidden RNG access. Footprint overlap is a proxy,
+        not exact damage; chained special effects are excluded.
+        """
+        sensor = Match3Features(self._environment)
+        sensor._environment.rng.seed('feature-estimate:' + repr(action) + repr(self._observation))
+        features = sensor.analyze_action(action)
+        state = self.observation()
+        cells = {tuple(p) for p in features['affectedCells']}
+        active = {g['type'] for g in state['goals'] if g['cleared'] < g['target']}
+        positions = [action['at']] if action['type']=='activate' else [action['from'], action['to']]
+        blast = any(state['specials'][r][c] for r,c in positions)
+        hits = set()
+        for r,c in cells:
+            if state.get('covered', self._empty_layer())[r][c]:continue
+            if blast:
+                if state['chains'][r][c]:hits.add(('chain',r,c));continue
+                kind=state['obstacleTypes'][r][c]
+                if state['obstacles'][r][c]:hits.add((kind,r,c))
+            if state['grass'][r][c]:hits.add(('grass',r,c))
+            if not blast:
+                for item in self.adjacent_obstacles([r,c]):
+                    y,x=item['position'];hits.add(('crate',y,x))
+        features.update(goalHitEstimate=sum(k in active for k,r,c in hits),
+                        blockerHitEstimate=len(hits), movesLeft=state['moves'],
+                        usesSpecial=bool(blast))
+        return features

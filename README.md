@@ -90,3 +90,12 @@ Covered cells cannot be swapped, matched, damaged or targeted by propellers. The
 The default browser level is now **Classic 46 · Royal adaptation**, configured in `levels/candy-46-royal.json` using the verified reference. The engine supports 8×8 and 9×9 square boards. Break nine central chains within 15 moves; sixteen single-hit crates preserve the surrounding historical blocker positions. Source double jelly is omitted, so this adaptation contains no grass. The previous pilot and curtain level remain selectable.
 
 This preserves the historical layout, not Candy Crush behavior or calibrated difficulty. See [the conversion notes](docs/CANDY_CLASSIC_46.md) for mappings and differences. Observation `width`/`height` drive board rendering and agent overlay indexing. No historical decision records are rewritten.
+
+## Human strategy pilot
+
+The default agent now starts with no strategies: all legal moves score zero,
+with reproducible random tie-breaking. Human strategies will be added on request
+as named functions in `policy.py`; their weights stay in `parameters.json`.
+Per-action contribution records explain the total score. The previous greedy
+baseline remains callable as `recommend_greedy`. See `docs/AGENT_API.md` for the
+current strategy contract; earlier greedy descriptions above describe the baseline.

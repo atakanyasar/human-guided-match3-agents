@@ -5,7 +5,7 @@ from unittest.mock import patch
 from pathlib import Path
 import unittest
 from agents.match3.config import load_parameters, validate_parameters, parameter_hash
-from agents.match3.policy import score_move, recommend, create_policy
+from agents.match3.policy import greedy_score_move, recommend, create_policy
 from match3 import Match3
 
 
@@ -13,9 +13,9 @@ class ParameterTests(unittest.TestCase):
     def test_weight_changes_scoring(self):
         parameters = load_parameters()
         features = dict(immediateClearCount=3, createdSpecials=[{'type':'bomb'}], combinesSpecials=True, adjacentObstacleCount=2)
-        self.assertEqual(score_move(features, parameters), 3)
+        self.assertEqual(greedy_score_move(features, parameters), 3)
         parameters['weights'].update(create_special=5, combine_specials=7, adjacent_crates=2)
-        self.assertEqual(score_move(features, parameters), 19)
+        self.assertEqual(greedy_score_move(features, parameters), 19)
 
     def test_invalid_parameters(self):
         base = load_parameters()

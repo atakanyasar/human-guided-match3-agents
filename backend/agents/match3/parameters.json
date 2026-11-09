@@ -4,7 +4,21 @@
     "immediate_clear": 1.0,
     "create_special": 0.0,
     "combine_specials": 0.0,
-    "adjacent_crates": 0.0
+    "adjacent_crates": 0.0,
+    "objective_progress": 10,
+    "open_board": 3,
+    "build_special": 4,
+    "efficient_clear": 1,
+    "conserve_special": 1
   },
-  "thresholds": {}
+  "thresholds": {
+    "hit_scale": 3,
+    "clear_scale": 20,
+    "planning_moves": 4,
+    "value_rocket-h": 0.6,
+    "value_rocket-v": 0.6,
+    "value_bomb": 0.8,
+    "value_propeller": 0.5,
+    "value_color": 1
+  }
 }

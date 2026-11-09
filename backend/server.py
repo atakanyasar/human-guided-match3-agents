@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from match3 import Match3
 from agents.match3.policy import recommend, create_policy
+from agents.match3.registry import create_agent, agent_options, DEFAULT_AGENT
 import reasons
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -175,13 +176,14 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'ok':False,'message':'Invalid seed.'},400)
                 return
             try:
-                session=Session(Match3(body.get('levelId','candy-46-royal')),seed)
+                session=Session(Match3(body.get('levelId','candy-46-royal')),seed,
+                                agent=create_agent(body.get('agentId',DEFAULT_AGENT)))
             except (OSError,ValueError) as exc:
                 self.send_json({'ok':False,'message':'Invalid agent configuration: '+str(exc)},400)
                 return
             sid=session.episode['episodeId']
             SESSIONS[sid]=session
-            self.send_json({'ok':True,'sessionId':sid,'snapshot':session.snapshot()})
+            self.send_json({'ok':True,'sessionId':sid,'snapshot':session.snapshot(),'agents':agent_options()})
         elif path=='/api/step':
             sid=body.get('sessionId')
             session=SESSIONS.get(sid) if isinstance(sid,str) else None

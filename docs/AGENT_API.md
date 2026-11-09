@@ -64,3 +64,44 @@ Files are under `backend/agents/match3/`. Numeric strategy parameters belong in 
 `config.py` provides `load_parameters`, `validate_parameters`, `parameter_hash`. `create_policy()` freezes one validated config for an episode. New episodes load the file again; existing episodes retain their original parameters. Snapshots store parameters and their hash for reproducibility. Change POLICY_ID for logic changes; parameter-only changes are distinguished by hash.
 
 After an edit run `python3 scripts/check.py` from the repository root. Tests are in `tests/`. Keep checks passing and do not modify runtime data or historical demonstrations. See root AGENTS.md for the repeatable development workflow.
+
+## Human strategy collection (current default)
+
+The active policy is `human-strategies-v1`. `STRATEGIES` in `policy.py` starts
+empty: every move scores zero and seeded random ties determine recommendations.
+`recommend_greedy` preserves the previous configurable greedy baseline; its four
+original weights remain reserved for that baseline, not the active strategy sum.
+
+Add a pure named function in `policy.py`, then register `(strategy_id, function)`
+in `STRATEGIES`. It receives `(features, parameters)` and returns a finite value
+in `[-1, 1]` (zero when inapplicable). Add its weight under that same strategy ID
+in `parameters.json`. Keep thresholds there as well. Increment POLICY_ID for
+strategy additions or logic changes. Do not register strategies until requested
+from human examples. Record source decision IDs, applicability and exceptions
+in the function documentation; preserve original demonstrations.
+
+Each ranked action records `contributions`: strategy ID, raw value, weight and
+weighted score. Their sum is the action score. The UI exposes the breakdown in
+candidate tooltips. Empty strategies are explicitly identified in the UI.
+Strategy addition, code refinement and parameter tuning are separate experimental
+steps; keep evaluation seeds held out and retain each policy version in Git.
+
+## Prior-knowledge baseline (current default)
+
+`prior-knowledge-v1` is authored without demonstrations. It rewards estimated
+objective hits, blocker hits, special creation (discounted near the last move),
+and immediate clearing; spending specials without hitting blockers is penalized.
+Weights are initial hypotheses, not optimized values. `strategic_features`
+provides first-effect proxies using independent policy randomness rather than
+the game's future RNG. No cascades/refill/search are evaluated. Goal hits and
+blocker hits intentionally overlap: the goal weight is an additional priority.
+`recommend_greedy` remains available; the human strategy experiment has not begun.
+
+## Multiple selectable agents
+
+`registry.py` lists available agents and constructs a fresh policy with frozen
+parameters per episode. Current selection IDs: `prior`, `greedy`, `random`.
+Add new entries and factory dispatch there; keep scoring implementations in
+`policy.py`. `/api/start` accepts `agentId` (default `prior`) and returns the
+available agents. Each snapshot stores `selectionId`, policy version and parameter
+hash. The UI applies agent selection on Load/Restart, starting a new episode.
