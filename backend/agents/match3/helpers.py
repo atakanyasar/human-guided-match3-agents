@@ -163,3 +163,33 @@ class Match3Features:
                         blockerHitEstimate=len(hits), movesLeft=state['moves'],
                         usesSpecial=bool(blast))
         return features
+
+    def sample_transition(self, action, sample_id=0):
+        """Independent full transition. Returns a new sensor, never the live game.
+
+        Covered layouts are deliberately unsupported: cloning them would expose
+        hidden contents. Callers must fall back to visible-state scoring there.
+        """
+        if any(any(row) for row in self._observation['covered']):
+            raise ValueError('Cannot simulate hidden cells.')
+        if action not in self._actions:raise ValueError('Expected legal action.')
+        env=deepcopy(self._environment)
+        env.rng.seed('planning:' + str(sample_id) + repr(self._observation))
+        env.step(action)
+        return Match3Features(env)
+
+    def planning_state(self):
+        """Visible progress, remaining layers, mobility and special inventory."""
+        s=self.observation()
+        active={g['type'] for g in s['goals'] if g['cleared']<g['target']}
+        layers=0
+        for r,row in enumerate(s['board']):
+            for c,_ in enumerate(row):
+                if s['obstacleTypes'][r][c] in active:layers+=s['obstacles'][r][c] or 0
+                if 'chain' in active:layers+=s['chains'][r][c] or 0
+                if 'grass' in active:layers+=s['grass'][r][c] or 0
+        return dict(cleared=sum(g['cleared'] for g in s['goals']), remainingLayers=layers,
+                    blockers=sum(v or 0 for row in s['obstacles'] for v in row),
+                    specials=sum(bool(v) for row in s['specials'] for v in row),
+                    moves=s['moves'], mobility=len(self._actions),
+                    won=not active, lost=not self._actions and bool(active))

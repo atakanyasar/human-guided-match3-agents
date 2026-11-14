@@ -3,3 +3,8 @@ __pycache__/
 data/episodes/
 data/reasons.json
 .DS_Store
+
+# Local exports and document build intermediates
+cmpe492-python-decisions.json
+tmp/
+output/pdf/*.log

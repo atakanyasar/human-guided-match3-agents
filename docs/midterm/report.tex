@@ -1,0 +1,288 @@
+\documentclass[12pt,a4paper,oneside]{report}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage[left=3.5cm,right=2.5cm,top=2.7cm,bottom=2.7cm]{geometry}
+\usepackage{setspace,booktabs,array,tabularx,enumitem,amsmath}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+\usepackage{listings}
+\onehalfspacing
+\setlength{\parindent}{1.2em}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{3em}
+\widowpenalty=10000
+\clubpenalty=10000
+\setlist{nosep,leftmargin=*}
+\renewcommand{\contentsname}{TABLE OF CONTENTS}
+\renewcommand{\bibname}{REFERENCES}
+\titleformat{\chapter}[block]{\normalfont\large\bfseries\centering}{\thechapter.}{0.7em}{}
+\titlespacing*{\chapter}{0pt}{0pt}{22pt}
+\titleformat{\section}{\normalfont\normalsize\bfseries}{\thesection.}{0.6em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection.}{0.6em}{}
+\makeatletter
+\renewcommand*{\l@chapter}[2]{\vspace{0.25em}\@dottedtocline{0}{0em}{1.8em}{\bfseries #1}{#2}}
+\makeatother
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\studentname}{Student Name Surname}
+\newcommand{\studentnumber}{Student Number}
+\newcommand{\advisorname}{Advisor Name Surname}
+\newcommand{\projecttitle}{Human-Guided Evolutionary Heuristic Discovery for Match-3}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,columns=fullflexible,frame=single,showstringspaces=false}
+\begin{document}
+\begin{titlepage}
+\centering
+\vspace*{1cm}
+{\Large CMPE 492\par}
+\vspace{1.8cm}
+{\Large\bfseries \projecttitle\par}
+\vspace{0.7cm}
+{\large Midterm Report\par}
+\vspace{1.8cm}
+{\large \studentname\par}
+{\studentnumber\par}
+\vspace{1.5cm}
+{\large Advisor:\par}
+{\large \advisorname\par}
+\vfill
+Department of Computer Engineering\\
+Bo\u{g}azi\c{c}i University\\[0.5cm]
+November 2026
+\end{titlepage}
+\pagenumbering{roman}
+{\small\singlespacing\tableofcontents}
+\clearpage
+\pagenumbering{arabic}
+
+\chapter{INTRODUCTION}
+\enlargethispage{3\baselineskip}
+Designing an effective game-playing heuristic requires selecting useful state features, expressing strategic conditions, and assigning appropriate priorities. Immediate rewards may be misleading: in Match-3, a move that removes fewer pieces can create a power-up or open access to an otherwise inaccessible objective. Human players can describe these intentions, whereas a state--action pair alone does not explicitly reveal them.
+
+This project investigates whether human action rationales help a large language model (LLM) discover and improve executable game-playing heuristics. The central question is whether explanations accelerate improvement relative to optimization driven only by simulation feedback. The intended output is reusable scoring code, rather than an LLM query for every game move. The generated policy can subsequently be evaluated over many episodes without further model calls.
+
+A local Match-3 research environment and demonstration interface have been implemented. The current system supports human decisions with explanations, alternative-action annotations, configurable scoring policies, and a shallow planning agent. Human-guided synthesis, systematic weight optimization, and evolutionary code improvement remain subsequent research stages. Accordingly, this midterm report distinguishes completed engineering work from proposed experiments; it does not claim a demonstrated performance benefit from human rationales.
+
+\section{Broad Impact}
+The approach could make domain knowledge easier to incorporate into inspectable decision systems. Small scoring programs expose individual contributions and separate strategic choices from environment mechanics. Transfer to scheduling or resource allocation is a possible motivation, not an evaluated outcome. The immediate contribution is a platform for studying how explanations affect heuristic discovery.
+
+\section{Ethical Considerations}
+The pilot stores free-form explanations locally. Any broader participant study requires informed consent; dataset release would require removal of identifying text. Explanations are fallible evidence rather than optimal-strategy labels. Preset reasons and visible suggestions can bias participants and must be controlled experimentally. Original interface artwork and documented level adaptations are used; the prototype is not an official commercial game or an exact rule replica. LLM assistance in development and writing should be disclosed according to course requirements.
+
+\chapter{PROJECT DEFINITION AND PLANNING}
+\section{Project Definition}
+The system consists of a headless Match-3 engine, a browser-based demonstration interface, an agent registry, a stable feature API, and persistent episode records. An agent assigns values to legal actions and selects the highest-ranked action, with reproducible random tie-breaking. The research layer will use demonstrations and optional rationales to propose changes to the scoring policy, validate those changes, and evaluate candidates on a fixed training protocol.
+
+The primary research question is: \emph{Do human action rationales accelerate heuristic discovery and iterative improvement compared with autonomous optimization using simulation feedback alone?} A second question isolates the value of language by comparing identical human actions with and without their explanations. A third compares numeric weight optimization with structural changes to features and conditional rules. Matching human choices and winning levels are separate objectives; neither is assumed to imply the other.
+
+\section{Project Planning}
+\subsection{Project Time and Resource Estimation}
+Table~\ref{tab:plan} gives a proposed sequence after the midterm. Durations are estimates, not completed work or fixed submission dates. A standard development computer is sufficient for the existing Python engine and browser interface. Model access will initially be manual; API automation is not required for the pilot. Model, prompt, candidate count, evaluated episodes, and token usage should be recorded whenever LLM-assisted candidates are compared.
+
+\begin{table}[ht]
+\centering\small
+\caption{Proposed remaining work and relative effort.}\label{tab:plan}
+\begin{tabularx}{\textwidth}{p{2.1cm}Yp{2.8cm}}
+\toprule Stage & Deliverable & Estimate \\\midrule
+Data quality & Repair rationale-field issue; compact export; schema tests & 1 week \\
+Pilot & 20--30 explained decisions and baseline evaluation & 1 week \\
+Synthesis & Action-only and rationale-guided candidate policies & 1--2 weeks \\
+Optimization & Numeric search; bounded code-edit iterations & 1--2 weeks \\
+Evaluation & Held-out experiments, analysis and final report & 1--2 weeks \\\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Success Criteria}
+Engineering success requires legal and reproducible agent behavior, faithful pre-action rationale capture, traceable policy versions, and repeatable evaluation. Research success requires a controlled comparison with held-out seeds and explicit development budgets. Improvement over a strong baseline is desirable but is not a prerequisite for a valid result. Evidence that explanations add no benefit, or help only early in optimization, is also informative.
+
+\subsection{Risk Analysis}
+Major risks are overfitting to a small level set, weak baselines, ambiguous explanations, unequal optimization budgets, and accidental use of future random outcomes. Mitigations include separate training/validation/test sets, action-only ablation, a no-human-data heuristic, independent simulation randomness, and reporting both computation and model costs. Generated code will need restricted execution and time limits before an autonomous synthesis loop is introduced. Current module boundaries and tests are development safeguards, not a security sandbox.
+
+\subsection{Team Work (if applicable)}
+Responsibilities and contributor details will be finalized with the cover information. The work is organized into environment/UI engineering, demonstration design, policy synthesis, evaluation, and reporting. LLM-assisted edits remain subject to developer review and automated checks; model output is not treated as verified evidence.
+
+\chapter{RELATED WORK}
+LLM-assisted heuristic design provides the methodological starting point. Evolution of Heuristics (EoH) represents heuristic ideas in natural language and translates them into executable programs within an evolutionary framework~\cite{eoh}. This project adopts the separation between a heuristic description and its implementation, but proposes human action rationales as an additional source of ideas. EoH results on combinatorial optimization do not establish that rationales improve Match-3 play.
+
+FunSearch combines LLM-generated program variations with a systematic evaluator and evolutionary selection~\cite{funsearch}. It motivates restricting edits to a small scoring component while keeping the evaluation procedure fixed. The relevance here is the generate--evaluate--select loop, not a claim that the present prototype implements FunSearch or reproduces its results.
+
+Code as Policies demonstrates the use of language-model-generated code over existing control and perception APIs~\cite{cap}. Although its domain is robotics, it supports the design choice of exposing stable functions to generated policy code. In this project, the feature API provides engine-facing measurements and the editable policy combines them into scores.
+
+These works establish useful precedents for executable heuristics and iterative program improvement. The proposed study focuses on a different experimental variable: whether human explanations add information beyond demonstrated actions and ordinary simulation feedback. A controlled comparison must also account for knowledge already present in the LLM. Consequently, the no-human-data condition receives the same rules and compatible development budget as the human-guided condition. Novelty is treated as a research question; a comprehensive literature review is still needed before making a broader novelty claim.
+
+\chapter{METHODOLOGY}
+\section{Demonstrations and Hypotheses}
+A demonstration contains a player-visible state $s$, a legal action $a_h$, and a rationale $r$ captured before the transition is applied. Where provided, explicit reasons for rejecting an agent alternative are stored as additional annotations. An unchosen action is not automatically labeled as bad. Initial collection targets 20--30 decisions to test the workflow, with expansion toward 100--150 only if data quality and time permit.
+
+The hypotheses are that explanations may improve early sample efficiency, suggest features absent from action-only fitting, and provide a better starting point for subsequent optimization. These are not current findings. An opposing possibility is that the LLM already knows the relevant strategies or that simulation feedback suffices.
+
+\section{Executable Scoring}
+For legal actions $\mathcal A(s)$, the basic policy is
+\begin{equation}
+\pi(s)=\arg\max_{a\in\mathcal A(s)} S_\theta(s,a),\qquad
+S_\theta(s,a)=\sum_{k=1}^{K}w_k f_k(s,a).
+\end{equation}
+Strategy functions can include state-dependent conditions and negative contributions. The current prior-knowledge heuristic rewards estimated objective hits, blocker hits, special creation and immediate clearing, while penalizing some unproductive special uses. Values and thresholds reside outside policy code. They are initial manually selected hypotheses, not learned or calibrated values.
+
+A separate planning policy samples first-step outcomes using independent random streams, then evaluates a small beam of continuation actions. Its current configuration uses two samples per root action and at most two continuations per sample. It scores objective progress, remaining target layers, crate access, special inventory, mobility, move cost, terminal outcomes and disagreement between samples. This is a two-ply approximation: it does not reliably solve long preparation sequences. While cells are hidden by a curtain, it falls back to the visible-state heuristic.
+
+\section{Synthesis and Iterative Improvement}
+The proposed synthesis protocol provides a fixed rule description, helper contract and training examples to the LLM. The action-only condition omits rationales; the rationale condition includes them. Accepted candidates must preserve game rules, produce finite scores and select only legal actions. Strategy changes increment the policy version; parameter changes are tracked by a hash.
+
+The first optimization stage will vary numeric weights with fixed features. A later stage may maintain a population of policy programs, propose mutations through LLM code edits, evaluate candidates, and retain strong candidates with elitism. Numeric search and program evolution will be reported separately. Manual LLM prompting is sufficient for the first iteration; no autonomous model integration currently exists.
+
+\section{Evaluation Protocol}
+Training seeds are used for candidate selection, validation seeds for development decisions, and held-out test seeds only for final evaluation. Where sufficient layouts exist, held-out levels will test generalization beyond new random fills. The core comparison includes fixed handcrafted scoring, autonomous improvement, action-only guidance, and action-plus-rationale guidance. All learned conditions must use comparable candidate and evaluation budgets.
+
+Primary metrics are episode win rate and objective progress. Secondary metrics are remaining moves on successful episodes, agreement with human actions, evaluation time, invalid candidate rate and model cost. Paired seeds reduce variability, but do not replace repeated runs and uncertainty intervals. Win-rate differences should be reported with confidence intervals rather than inferred from a few episodes. Discovery budget (candidates and training episodes) and decision-time search budget (simulation calls per move) must be reported separately.
+
+\chapter{REQUIREMENTS SPECIFICATION}
+\section{Functional Requirements}
+The environment shall expose reset, observation, legal-action, step and outcome operations. The interface shall allow level/seed/agent selection, tile swaps, special activation, pre-action explanation entry and cancellation of an unconfirmed selection. The recording system shall preserve chosen reasons, free text, rejected alternatives, state transitions and policy identity. Agent recommendations shall be previews: viewing them must not apply a move.
+
+The policy system shall support multiple registered agents and freeze parameters for each episode. Invalid actions and stale step indices shall be rejected. Persistent writes shall be atomic, with the move rolled back on write failure. A future evaluator shall run policies on specified seed sets and emit comparable aggregate metrics.
+
+\section{Nonfunctional Requirements}
+Reproducibility requires a fixed environment version, Python version, seed and action sequence. Feature extraction must not mutate the live game or its random generator. The environment should remain replaceable through the API boundary. Data formats and policy versions must support historical interpretation. Runtime gameplay uses the Python standard library and a build-free browser frontend. Interactive latency must be measured, especially for the planner; current tests do not establish a latency guarantee.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=9mm, every node/.style={font=\small}, use/.style={draw,rounded corners,align=center,text width=4.4cm,minimum height=8mm}, >=Stealth]
+\node (human) {Human player};
+\node[use,right=16mm of human] (choose) {Select a legal move};
+\node[use,below=of choose] (explain) {Explain or reject alternatives};
+\node[use,below=of explain] (confirm) {Confirm or cancel selection};
+\node[use,below=of confirm] (export) {Export episode records};
+\draw[->] (human)--(choose);
+\draw[->] (human)|-(explain);
+\draw[->] (human)|-(confirm);
+\draw[->] (human)|-(export);
+\end{tikzpicture}
+\caption{Implemented human interaction use cases. Candidate synthesis and batch evaluation are planned extensions.}
+\end{figure}
+
+\chapter{DESIGN}
+\section{Information Structure}
+The current episode contains metadata, an initial snapshot and a list of decisions. Snapshots include observation, legal actions, outcome and agent ranking. Explanation data are conceptually separate from the environment observation. Selected reason IDs, text and source distinguish preset and custom choices; input mode distinguishes free text, selections and mixed entry.
+
+The current representation is verbose: observations use separate matrices for tile colors, specials, solid obstacles and overlay layers, and snapshots repeat across transitions. A compact format has been agreed as a design direction but is not implemented. In that format, episode metadata and agent configuration are stored once, each state uses one grid of cell objects, and decisions refer to state IDs. This distinction is important: the proposed schema must not be described as the current on-disk format.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[every node/.style={draw,rounded corners,align=center,font=\small,minimum height=11mm},>=Stealth]
+\node (e) {Episode\\seed, environment, agent config};
+\node[below left=12mm and 3mm of e] (s) {State\\ID, grid, goals, moves};
+\node[below right=12mm and 3mm of e] (d) {Decision\\action, rationale, timestamps};
+\draw[->] (e)--node[left,draw=none]{1:N}(s);
+\draw[->] (e)--node[right,draw=none]{1:N}(d);
+\draw[->] (d)--node[below,draw=none]{before / after IDs}(s);
+\end{tikzpicture}
+\caption{Proposed compact record structure; not the current storage schema.}
+\end{figure}
+
+\section{Information Flow}
+The browser requests a seeded episode and receives the initial state and selected agent's ranking. The human chooses an action, enters a rationale and confirms. The server validates the request, captures the pre-action record, applies the action and persists the episode. Only after successful persistence does the browser receive the updated state. A failed write restores the previous game state. Cancellation is a local interface operation and does not consume a move.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=7mm,box/.style={draw,rounded corners,text width=10.5cm,align=center,font=\small,minimum height=8mm},>=Stealth]
+\node[box] (a) {Load level, seed and agent; obtain observation and recommendations};
+\node[box,below=of a] (b) {Select action; record explanation before outcome};
+\node[box,below=of b] (c) {Validate action, rationale and expected step};
+\node[box,below=of c] (d) {Apply transition; atomically persist episode};
+\node[box,below=of d] (e) {Return updated state, or roll back on persistence failure};
+\draw[->](a)--(b);\draw[->](b)--(c);\draw[->](c)--(d);\draw[->](d)--(e);
+\end{tikzpicture}
+\caption{Current decision and persistence flow.}
+\end{figure}
+
+\section{System Design}
+The engine in \texttt{backend/match3.py} owns rules and transitions. \texttt{helpers.py} supplies stable sensors over private copies; \texttt{policy.py} contains editable scoring and planning logic. \texttt{parameters.json} holds numeric strategy values, and \texttt{registry.py} maps selectable IDs to episode-scoped policies. The server manages sessions, validation and storage; the browser renders states and collects human input. This boundary is intended to let strategy code evolve without altering environment rules.
+
+\section{User Interface Design (if applicable)}
+The interface presents the board, objectives, remaining moves, agent selection and ranked action previews. Arrows show swap direction and rings show special activation. Human reasons can be entered as text or selected through a compact context menu. Up to three agent alternatives can be annotated. A visible cancel control and Escape key dismiss an unconfirmed selection. Agent suggestions are intentionally visible in the current pilot, which introduces a possible anchoring effect; future experimental conditions should control whether suggestions are shown.
+
+\chapter{IMPLEMENTATION AND TESTING}
+\section{Implementation}
+The custom Python environment supports seeded 8-by-8 and 9-by-9 boards, normal matches, gravity, cascades, power-up creation and combinations. Obstacles include crates, stones, grass and chains; a curtain level hides cells until a collection quota is met. Rules are explicit prototype conventions inspired by commercial Match-3 games, not verified replicas of every commercial mechanic.
+
+Three layouts are available. The default historical Classic 46 adaptation uses a 9-by-9 board, five colors and 15 moves, with nine central chains and sixteen single-hit crates. Its original double-jelly layer is deliberately omitted; the adaptation contains no grass and victory requires breaking the chains. The other layouts are an obstacle pilot and a two-stage curtain garden. Difficulty equivalence to the source games has not been established.
+
+Four selectable agents are implemented: random, greedy, prior-knowledge scoring and shallow planning. Ranking records include policy identity, parameter hash and individual contributions where applicable. The planner uses full sampled transitions through the engine, while the prior heuristic uses first-effect estimates and excludes refill cascades. These agents therefore have different decision-time costs and cannot be compared as equal-budget methods without an explicit control.
+
+\section{Testing}
+The repeatable entry point is \texttt{python3 scripts/check.py}. It validates parameter data, SVG assets and frontend asset references, then runs the Python tests. The suite covers engine rules, obstacle damage, deterministic episodes, read-only helpers, policy selection, parameter freezing, rationale handling and persistence behavior. On 14 November 2026, all 41 tests passed using the standard check command. This is a software-validation result, not a measured gameplay-performance result.
+
+These tests establish specific software properties, not game-playing strength or full experimental validity. Browser behavior has not undergone a complete end-to-end regression. Planner performance and latency need dedicated measurement. The present test suite also does not establish comprehensive protection against arbitrary generated code or all forms of hidden-information leakage.
+
+A storage review identified repeated snapshot content and a potential variable-shadowing defect: processing an alternative explanation can overwrite the variable subsequently used for the main free-text field. The combined rationale is assembled earlier, but the structured free-text metadata may be wrong in affected cases. This must be fixed and regression-tested before collecting the main research dataset. Historical records should be preserved rather than silently rewritten.
+
+\section{Deployment}
+The application runs locally with \texttt{python3 backend/server.py} and is accessed at \url{http://127.0.0.1:8000/}. The server uses threaded HTTP handling with serialized mutation operations. No cloud deployment, external model service or container orchestration is required for the pilot. Numeric parameter changes apply to new episodes; Python source changes require restarting the server. Episode JSON files remain local, and export is available through the interface. Public deployment would require additional authentication, access control and operational hardening.
+
+\chapter{RESULTS}
+The completed work is primarily an engineering result: a common environment now supports human play, rationale capture and multiple reproducible agents. Table~\ref{tab:status} distinguishes available capabilities from research outcomes that remain unmeasured.
+
+\begin{table}[ht]
+\centering\small
+\caption{Midterm implementation and evaluation status.}\label{tab:status}
+\begin{tabularx}{\textwidth}{Yp{3.1cm}}
+\toprule Capability or claim & Status \\\midrule
+Seeded engine and three selectable layouts & Implemented \\
+Pre-action explanations and rejected alternatives & Implemented; data-quality fix pending \\
+Random, greedy, prior and planning agents & Implemented \\
+Versioned policies and frozen parameters & Implemented \\
+Compact single-grid storage & Designed, not implemented \\
+Manual rationale-guided synthesis protocol & Proposed \\
+Automated evolutionary optimization & Not implemented \\
+Baseline win-rate benchmark & Not measured \\
+Benefit of rationales / held-out generalization & Not measured \\\bottomrule
+\end{tabularx}
+\end{table}
+
+No win-rate or human-level performance result is reported, because a controlled evaluation has not yet been completed. Passing correctness tests must not be interpreted as evidence that the prior or planning agent is stronger than greedy. Initial parameter weights are unoptimized, and the shallow planner has a larger simulation cost.
+
+The data review also yielded a concrete infrastructure finding: duplicated states and per-action feature records substantially inflate episode files. Consolidating each state into a single grid and referencing it from decisions should reduce redundancy and make LLM inputs easier to inspect. The reduction has not yet been implemented or quantitatively evaluated. The next measurable milestone is a clean pilot dataset and a common seeded evaluator, followed by matched-budget action-only and rationale-guided synthesis trials.
+
+\chapter{CONCLUSION}
+This project studies human explanations as a source of strategic knowledge for executable Match-3 heuristics. The midterm implementation establishes the environment, demonstration interface, policy boundaries, configuration tracking and selectable baselines needed for that study. It also exposes practical limitations: verbose recordings, a rationale-metadata issue, uncalibrated heuristic weights, limited level diversity and an absence of controlled performance measurements.
+
+The remaining work should prioritize reliable data and evaluation before adding more heuristic complexity. First, the recording format and explanation-field defect must be addressed. Second, baseline and human performance should be measured on fixed seed sets. Third, matched action-only and rationale-guided candidates should be produced and compared under equal discovery budgets. Finally, numeric optimization and a bounded program-improvement loop can test whether human guidance changes early improvement speed, final performance, or generalization.
+
+The intended contribution is a reproducible investigation of the marginal value of human rationales. A negative outcome would remain useful if it is supported by appropriate controls and a clear account of budgets and limitations. Claims of human-level play, successful autonomous evolution, or general superiority are deferred until measured evidence is available.
+
+\begin{thebibliography}{9}
+\addcontentsline{toc}{chapter}{REFERENCES}
+\bibitem{eoh} F. Liu, T. Xialiang, M. Yuan, X. Lin, F. Luo, Z. Wang, Z. Lu, and Q. Zhang, ``Evolution of Heuristics: Towards Efficient Automatic Algorithm Design Using Large Language Model,'' in \emph{Proceedings of the 41st International Conference on Machine Learning}, PMLR, vol. 235, pp. 32201--32223, 2024. \url{https://proceedings.mlr.press/v235/liu24bs.html}.
+\bibitem{funsearch} B. Romera-Paredes et al., ``Mathematical discoveries from program search with large language models,'' \emph{Nature}, vol. 625, pp. 468--475, 2024. doi: \href{https://doi.org/10.1038/s41586-023-06924-6}{10.1038/s41586-023-06924-6}.
+\bibitem{cap} J. Liang, W. Huang, F. Xia, P. Xu, K. Hausman, B. Ichter, P. Florence, and A. Zeng, ``Code as Policies: Language Model Programs for Embodied Control,'' arXiv:2209.07753, 2022. \url{https://code-as-policies.github.io/}.
+\end{thebibliography}
+
+\appendix
+\chapter{REPRODUCIBILITY AND RECORD EXAMPLE}
+\section*{Development and execution}
+Run the project from its root directory:
+\begin{lstlisting}
+python3 scripts/check.py
+python3 backend/server.py
+\end{lstlisting}
+For every experiment, retain the code revision and working-tree changes, Python/environment versions, level configuration, seed split, selected agent, policy version, parameter hash and complete parameters. Preserve synthesis prompts, model identity, candidate history and evaluation budgets. Reproduce trajectories with the same environment version, seed and actions; cross-version equality is not guaranteed.
+
+\section*{Proposed compact state example}
+The following is illustrative, not the current JSON schema. Each cell contains only present properties; a hidden cell must not expose underlying contents.
+\begin{lstlisting}
+{
+  "stateId": "s0",
+  "moves": 15,
+  "goals": [{"type": "chain", "remaining": 9}],
+  "grid": [
+    [{"tile": "blue"},
+     {"special": "rocket-h"},
+     {"obstacle": "crate", "layers": 1},
+     {"tile": "gold", "chain": true}]
+  ]
+}
+\end{lstlisting}
+Actual states would contain the complete board. Decisions would reference before/after state IDs, retain the chosen action and explanation input, and record relevant agent scores. Any schema migration must be versioned, with legacy records left unchanged.
+\end{document}

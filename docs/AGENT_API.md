@@ -105,3 +105,15 @@ Add new entries and factory dispatch there; keep scoring implementations in
 `policy.py`. `/api/start` accepts `agentId` (default `prior`) and returns the
 available agents. Each snapshot stores `selectionId`, policy version and parameter
 hash. The UI applies agent selection on Load/Restart, starting a new episode.
+
+## Planning agent
+
+Select `planning` to use `planning-v1`: two independent first-step samples per
+legal action, then at most two heuristic-ranked continuation actions per sample.
+Scores measure goal completion, remaining target layers, crate access, special
+inventory, mobility, move cost, terminal outcomes and sample disagreement.
+Positions/directions and combinations enter through engine transitions, including
+refill/cascades. This is shallow sampled planning, not an exhaustive search or a
+calibrated win probability. It cannot reliably find longer setup sequences.
+Simulation call counts are recorded; beam/sample settings and weights are in JSON.
+Samples use independent RNG; covered boards fall back to the visible prior policy.

@@ -22,3 +22,5 @@ body{background:radial-gradient(ellipse at 50% 0,#477cdc 0,#2553a5 45%,#162e6f 1
 .tile.grass-cell>img{width:88%;height:88%}
 
 #agent-select{width:100%;padding:10px;margin:8px 0 15px;border:2px solid #d5c49d;border-radius:9px;background:#fffdf5;color:#284a80;font:inherit}
+
+#cancel-selection{margin-bottom:10px}#cancel-selection[hidden]{display:none}
