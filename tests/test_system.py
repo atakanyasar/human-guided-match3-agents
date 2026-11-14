@@ -40,8 +40,10 @@ class SystemTests(unittest.TestCase):
                 request['rationale']='Hedefe ilerlemek için'
                 self.assertTrue(session.commit(request)['ok'])
                 decision=server.episodes()[0]['decisions'][0]
-                self.assertEqual(decision['before'],before)
-                self.assertEqual(decision['transition']['after']['step'],1)
+                self.assertEqual(decision['beforeStateId'],'s0')
+                self.assertEqual(server.episodes()[0]['states'][0],server.compact_state(before))
+                self.assertEqual(decision['afterStateId'],'s1')
+                self.assertEqual(len(server.episodes()[0]['states']),2)
                 self.assertFalse(session.commit(request)['ok'])
                 server.DATA=Path(directory)/'blocked'
                 server.DATA.write_text('not a directory')
@@ -50,6 +52,7 @@ class SystemTests(unittest.TestCase):
                 self.assertFalse(result['ok'])
                 self.assertEqual(session.snapshot(),before)
                 self.assertEqual(len(session.episode['decisions']),1)
+                self.assertEqual(len(session.episode['states']),2)
             finally:
                 server.DATA=old
 

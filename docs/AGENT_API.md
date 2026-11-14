@@ -51,7 +51,7 @@ def score_move(features, parameters):
             + weights['adjacent_crates'] * features['adjacentObstacleCount'])
 ```
 
-Weights do not belong in helpers. The current policy still scores only immediate tile count with seeded random ties. Records include policy ID, helper API version and per-action features.
+Weights do not belong in helpers. The greedy baseline scores immediate tile count with seeded random ties. The default prior policy combines strategy contributions. Runtime snapshots expose features; compact disk records retain scores/contributions and episode-level configuration.
 
 ## Additional obstacle sensor (environment 0.5+)
 
@@ -59,16 +59,16 @@ Weights do not belong in helpers. The current policy still scores only immediate
 
 ## Configuration boundary
 
-Files are under `backend/agents/match3/`. Numeric strategy parameters belong in `parameters.json` (`weights` and `thresholds`), not as magic numbers in `policy.py` or helpers. Add new parameter keys as needed and consume them in `score_move(features, parameters)`. The default config has immediate_clear=1 and other weights=0, preserving the original greedy baseline. `thresholds` starts empty. Geometric constants inside helpers are game rules, not strategy parameters.
+Files are under `backend/agents/match3/`. Numeric strategy parameters belong in `parameters.json` (`weights` and `thresholds`), not as magic numbers in `policy.py` or helpers. Add new parameter keys as needed and consume them in `score_move(features, parameters)`. The four legacy weights configure the greedy baseline; named strategy weights and thresholds configure the prior and planning policies. Geometric constants inside helpers are game rules, not strategy parameters.
 
 `config.py` provides `load_parameters`, `validate_parameters`, `parameter_hash`. `create_policy()` freezes one validated config for an episode. New episodes load the file again; existing episodes retain their original parameters. Snapshots store parameters and their hash for reproducibility. Change POLICY_ID for logic changes; parameter-only changes are distinguished by hash.
 
 After an edit run `python3 scripts/check.py` from the repository root. Tests are in `tests/`. Keep checks passing and do not modify runtime data or historical demonstrations. See root AGENTS.md for the repeatable development workflow.
 
-## Human strategy collection (current default)
+## Human strategy extension contract
 
-The active policy is `human-strategies-v1`. `STRATEGIES` in `policy.py` starts
-empty: every move scores zero and seeded random ties determine recommendations.
+An empty strategy registry yields zero scores with seeded random ties. The current
+registry contains prior-knowledge strategies, not learned human strategies.
 `recommend_greedy` preserves the previous configurable greedy baseline; its four
 original weights remain reserved for that baseline, not the active strategy sum.
 
@@ -100,7 +100,7 @@ blocker hits intentionally overlap: the goal weight is an additional priority.
 ## Multiple selectable agents
 
 `registry.py` lists available agents and constructs a fresh policy with frozen
-parameters per episode. Current selection IDs: `prior`, `greedy`, `random`.
+parameters per episode. Current selection IDs: `prior`, `greedy`, `random`, `planning`.
 Add new entries and factory dispatch there; keep scoring implementations in
 `policy.py`. `/api/start` accepts `agentId` (default `prior`) and returns the
 available agents. Each snapshot stores `selectionId`, policy version and parameter
@@ -117,3 +117,18 @@ refill/cascades. This is shallow sampled planning, not an exhaustive search or a
 calibrated win probability. It cannot reliably find longer setup sequences.
 Simulation call counts are recorded; beam/sample settings and weights are in JSON.
 Samples use independent RNG; covered boards fall back to the visible prior policy.
+
+## Recording schema v2
+
+New disk episodes use schemaVersion 2. Environment, seed and agentConfig are
+stored once; states contain one observation grid and each decision references
+beforeStateId/afterStateId. Grid cells contain tile (color name), special,
+obstacle/layers, grass and chain only when present. Hidden cells contain only
+covered=true. Dimensions follow grid shape. Goals, moves, collected counters and
+curtain progress remain available. Status replaces duplicated outcome metrics.
+Legal actions and ranking scores/contributions are retained once per state;
+per-action feature dumps, random tie scores and duplicate preferred actions are
+omitted. Rejected alternatives reference actions in that state's ranking.
+Browser API snapshots remain unchanged. Exports may contain both v1 and v2
+historical episodes: inspect each episode's schemaVersion. Legacy files are not
+rewritten. JSON on disk is compact; use a JSON formatter for human inspection.

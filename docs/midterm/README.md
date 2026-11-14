@@ -32,10 +32,15 @@ Current deliverable: `output/pdf/report.pdf`.
 - No win rates or human-level performance results are claimed.
 - Single-grid records and evolutionary optimization are identified as planned.
 - The rationale metadata issue is disclosed as pending, not described as fixed.
-- Sources: updated research summary, current implementation and agent API guide;
+- Sources: docs/research/advisor-update-2026-11-09.md, implementation and agent API guide;
   primary publications for EoH, FunSearch and Code as Policies.
 - This follows the supplied chapter structure, but is not a certified exact
   reproduction of any university LaTeX class or submission formatting rules.
 
 Final PDF: 17 pages. Rendered pages were visually reviewed; no overfull boxes
 or undefined references remain in the final build log.
+
+The temporary Overleaf ZIP and rendering previews were removed during cleanup.
+Upload `report.tex` directly as `main.tex` to Overleaf; the source is standalone.
+The PDF describes the midterm checkpoint: compact storage and the rationale fix
+were implemented subsequently, so its status descriptions are historical.

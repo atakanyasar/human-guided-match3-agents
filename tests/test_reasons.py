@@ -45,8 +45,9 @@ class ReasonTests(unittest.TestCase):
                 self.assertTrue(result['ok'])
                 record=server.episodes()[0]['decisions'][0]
                 self.assertEqual(record['rejectedAlternatives'][0]['reasons'],annotation['reasons'])
-                self.assertEqual(record['rejectedAlternatives'][0]['score'],ranking[1]['score'])
-                self.assertEqual(record['before']['agent'],before['agent'])
+                self.assertEqual(record['rationaleInput']['freeText'],'Test')
+                self.assertEqual(record['rationaleInput']['mode'],'free-text')
+                self.assertEqual(server.episodes()[0]['states'][0]['agent']['ranking'][1]['score'],ranking[1]['score'])
             finally:server.DATA=original
 
     def test_custom_options_persist_and_deduplicate(self):

@@ -14,6 +14,7 @@ from match3 import Match3
 from agents.match3.policy import recommend, create_policy
 from agents.match3.registry import create_agent, agent_options, DEFAULT_AGENT
 import reasons
+from recording import compact_state, agent_config
 
 ROOT=Path(__file__).resolve().parents[1]
 DATA=ROOT/'data'/'episodes'
@@ -33,8 +34,11 @@ class Session:
         self.seed=str(seed)
         self.index=0
         environment.reset(self.seed)
-        self.episode={'schemaVersion':1,'episodeId':uuid4().hex,'startedAt':now(),
-                      'initial':self.snapshot(),'decisions':[]}
+        initial=self.snapshot()
+        self.episode={'schemaVersion':2,'episodeId':uuid4().hex,'startedAt':now(),
+                      'environment':deepcopy(initial['environment']),'seed':self.seed,
+                      'agentConfig':agent_config(initial['agent']), 'initialStateId':'s0',
+                      'states':[compact_state(initial)],'decisions':[]}
 
     def snapshot(self):
         return deepcopy({'environment':self.environment.metadata,'seed':self.seed,
@@ -66,16 +70,16 @@ class Session:
                 return {'ok':False,'message':'Invalid alternative annotation.'}
             match=next((item for item in (before.get('agent') or {}).get('ranking',[]) if item['action']==annotation.get('action')),None)
             labels=annotation.get('reasons',[])
-            note=annotation.get('note','')
+            alternative_note=annotation.get('note','')
             if (match is None or match['action']==body.get('action') or not isinstance(labels,list) or
                     any(not isinstance(label,str) or label not in reasons.REJECTION_OPTIONS for label in labels) or
-                    not isinstance(note,str) or len(note)>10000):
+                    not isinstance(alternative_note,str) or len(alternative_note)>10000):
                 return {'ok':False,'message':'Invalid alternative annotation.'}
-            if labels or note.strip():
-                verified.append(dict(match,reasons=labels,note=note.strip()))
+            if labels or alternative_note.strip():
+                verified.append({'action':deepcopy(match['action']),'reasons':labels,'note':alternative_note.strip()})
         backup=deepcopy(self.environment)
         # Capture the explanation before advancing the game.
-        decision={'before':before,'action':deepcopy(body.get('action')),
+        decision={'beforeStateId':'s'+str(self.index),'afterStateId':'s'+str(self.index+1),'action':deepcopy(body.get('action')),
                   'rationale':rationale,'rationaleInput':{'selectedReasons':deepcopy(chosen),'freeText':note.strip(),
                     'mode':'mixed' if chosen and note.strip() else 'selection' if chosen else 'free-text'},'context':deepcopy(body.get('context',{})),
                   'rejectedAlternatives':verified,'selectedAt':body.get('selectedAt'),'confirmedAt':now()}
@@ -83,20 +87,22 @@ class Session:
         if not result['ok']:
             return result
         self.index+=1
-        transition={'schemaVersion':1,'before':before,'action':decision['action'],'after':self.snapshot()}
-        self.episode['decisions'].append(dict(decision,transition=transition))
+        after=self.snapshot()
+        self.episode['states'].append(compact_state(after))
+        self.episode['decisions'].append(decision)
         try:
             DATA.mkdir(parents=True,exist_ok=True)
             path=DATA/(self.episode['episodeId']+'.json')
             temp=path.with_suffix('.tmp')
-            temp.write_text(json.dumps(self.episode,ensure_ascii=False,indent=2),encoding='utf8')
+            temp.write_text(json.dumps(self.episode,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf8')
             temp.replace(path)
         except OSError:
             self.environment=backup
             self.index-=1
             self.episode['decisions'].pop()
+            self.episode['states'].pop()
             return {'ok':False,'message':'Could not save the file; the move was rolled back. Check disk permissions.'}
-        return dict(result,persisted=True,snapshot=transition['after'])
+        return dict(result,persisted=True,snapshot=after)
 
 
 def episodes():
@@ -127,7 +133,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'ok':False,'message':'Could not read reason options.'},500)
         elif path=='/api/export':
             try:
-                self.send_json({'schemaVersion':1,'exportedAt':now(),'episodes':episodes()})
+                self.send_json({'schemaVersion':2,'exportedAt':now(),'episodes':episodes()})
             except (OSError,ValueError):
                 self.send_json({'ok':False,'message':'Could not read record files.'},500)
         elif path=='/api/summary':

@@ -8,3 +8,4 @@ data/reasons.json
 cmpe492-python-decisions.json
 tmp/
 output/pdf/*.log
+output/pdf/*.zip
