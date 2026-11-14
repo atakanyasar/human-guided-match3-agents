@@ -24,8 +24,8 @@ class RoyalRules(unittest.TestCase):
         self.assertTrue(any('propeller' in row for row in env.specials))
 
     def test_match_creation_shapes(self):
-        cases=[([(0,c) for c in range(4)],'rocket-h'),
-               ([(r,0) for r in range(4)],'rocket-v'),
+        cases=[([(0,c) for c in range(4)],'rocket-v'),
+               ([(r,0) for r in range(4)],'rocket-h'),
                ([(0,c) for c in range(5)],'color'),
                ([(0,0),(0,1),(0,2),(1,0),(2,0)],'bomb')]
         for cells,kind in cases:

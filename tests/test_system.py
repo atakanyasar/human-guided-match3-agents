@@ -6,6 +6,14 @@ import server
 
 
 class SystemTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        self.reason_dir=tempfile.TemporaryDirectory()
+        self.addCleanup(self.reason_dir.cleanup)
+        self.reason_patch=patch('reasons.PATH',Path(self.reason_dir.name)/'reasons.json')
+        self.reason_patch.start()
+        self.addCleanup(self.reason_patch.stop)
+
     def test_deterministic_games(self):
         for seed in range(20):
             a,b=Match3(),Match3()

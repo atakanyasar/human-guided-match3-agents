@@ -1,6 +1,39 @@
 {
-  "smoke": ["smoke-001"],
-  "train": ["train-001", "train-002", "train-003", "train-004", "train-005"],
-  "validation": ["validation-001", "validation-002", "validation-003"],
-  "test": ["test-001", "test-002", "test-003", "test-004", "test-005"]
+  "smoke": [
+    "smoke-001"
+  ],
+  "train": [
+    "train-001",
+    "train-002",
+    "train-003",
+    "train-004",
+    "train-005",
+    "train-006",
+    "train-007",
+    "train-008",
+    "train-009",
+    "train-010",
+    "train-011",
+    "train-012",
+    "train-013",
+    "train-014",
+    "train-015",
+    "train-016",
+    "train-017",
+    "train-018",
+    "train-019",
+    "train-020"
+  ],
+  "validation": [
+    "validation-001",
+    "validation-002",
+    "validation-003"
+  ],
+  "test": [
+    "test-001",
+    "test-002",
+    "test-003",
+    "test-004",
+    "test-005"
+  ]
 }

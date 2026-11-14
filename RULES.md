@@ -19,7 +19,7 @@ This is not an exact Royal Match engine. The following details are explicit repr
 - Tapped or chain-triggered light balls select the most common normal color, breaking ties by lowest color index. Swapping with a normal tile selects its color.
 - Light ball+rocket transformations receive seeded random orientations.
 - Power-ups do not participate in normal color matching. Their underlying JSON board color is ignored while a power-up occupies the cell.
-- Creation priority: light ball > TNT > rocket > propeller. One power-up per connected match component. Placement prefers the swap destination, otherwise the middle sorted cell. Rocket direction follows the match line.
+- Creation priority: light ball > TNT > rocket > propeller. One power-up per connected match component. Placement prefers the swap destination, otherwise the middle sorted cell. As of environment 0.8.0, rocket direction is perpendicular to the match line: horizontal four-match creates a vertical rocket, vertical four-match creates a horizontal rocket. Previous versions used the incorrect parallel direction.
 - Crates take at most one hit per wave. A combination resolves in one wave; subsequent falling matches form new waves. Only matches cause adjacency damage; blasts must directly cover a crate.
 - Gravity fills column segments separated by crates, without diagonal sliding. Dead boards regenerate tiles while preserving crate progress.
 - Activations and combinations spend one move. The research level uses an 8×8 board, five colors, 32 moves, four two-layer crates, two three-hit stones, twelve two-layer grass patches and four chains. Color collection is no longer a win condition.

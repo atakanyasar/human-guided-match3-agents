@@ -7,7 +7,7 @@ from pathlib import Path
 N = 8
 RULES = ('Royal Match-inspired research rules v0.5.0: 8x8, 5 colors, 32 moves; '
          'Obstacle-only goals: 4 two-layer crates, 2 three-hit stones, 12 two-layer grass cells and 4 chains. No color collection goals. Stones need direct power-up hits; chains lock tiles until a direct power-up hit releases them; grass loses a layer from a match or direct blast on its cell. '
-         '4-line creates directional rocket, 2x2 square propeller, T/L creates TNT, '
+         '4-line creates a perpendicular rocket (horizontal match -> vertical rocket; vertical match -> horizontal rocket), 2x2 square propeller, T/L creates TNT, '
          '5+-line light ball. Specials are colorless and excluded from normal matches. '
          'Tap (activate action) or swap specials. TNT radius 2, TNT+TNT radius 4 '
          '(square/Chebyshev areas). Rocket+rocket clears cross; rocket+TNT clears '
@@ -42,9 +42,9 @@ class Match3:
         self.size=9 if level_id=='candy-46-royal' else 8
         self.level_id=level_id
         self.metadata=deepcopy(type(self).metadata)
-        self.metadata['version']='0.7.1'
+        self.metadata['version']='0.8.0'
         self.metadata['levelId']=level_id
-        self.metadata['rules']=self.metadata['rules'].replace('v0.5.0','v0.7.0')
+        self.metadata['rules']=self.metadata['rules'].replace('v0.5.0','v0.8.0')
         self.metadata['rules']+=' Curtain levels: covered cells are inaccessible and immune to effects; collect the displayed color quota to reveal them. The same move may continue cascading after reveal. Hidden contents are excluded from observations. Layout is an original adaptation, not official Level 181.'
 
     def covered(self,r,c):
@@ -277,7 +277,7 @@ class Match3:
             longest=max(lines,key=lambda g:len(g[1]),default=(2,[]))
             kind=('color' if len(longest[1])>=5 else
                   'bomb' if len({g[0] for g in lines})>1 else
-                  ('rocket-v' if longest[0] else 'rocket-h') if len(longest[1])==4 else
+                  ('rocket-h' if longest[0] else 'rocket-v') if len(longest[1])==4 else
                   'propeller' if any(g[0]==2 for g in component) else None)
             if kind:
                 ordered=sorted(cells)

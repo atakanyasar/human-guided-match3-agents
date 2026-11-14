@@ -7,6 +7,14 @@ from match3 import Match3
 
 
 class ReasonTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        self.reason_dir=tempfile.TemporaryDirectory()
+        self.addCleanup(self.reason_dir.cleanup)
+        self.reason_patch=patch('reasons.PATH',Path(self.reason_dir.name)/'reasons.json')
+        self.reason_patch.start()
+        self.addCleanup(self.reason_patch.stop)
+
     def test_selection_and_mixed_recording(self):
         original=server.DATA
         with tempfile.TemporaryDirectory() as directory:
@@ -22,7 +30,11 @@ class ReasonTests(unittest.TestCase):
                     self.assertEqual(record['rationaleInput']['mode'],mode)
                     self.assertEqual(record['rationaleInput']['selectedReasons'],chosen)
                     self.assertIn(chosen[0]['text'],record['rationale'])
-                    if note:self.assertIn(note,record['rationale'])
+                    self.assertIn(chosen[0]['text'],[o['text'] for o in result['reasonOptions']])
+                    if note:
+                        self.assertIn(note,record['rationale'])
+                        self.assertIn(note,[o['text'] for o in result['reasonOptions']])
+                        self.assertIn(note,[o['text'] for o in reasons.options()])
                 before=session.snapshot()
                 result=session.commit({'expectedStep':2,'action':before['legalActions'][0],'selectedReasons':[],'rationale':' '})
                 self.assertFalse(result['ok'])
@@ -55,6 +67,7 @@ class ReasonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             try:
                 reasons.PATH=Path(directory)/'reasons.json'
+                self.assertEqual(reasons.options(),[])
                 item=reasons.add('Sonraki roketi hazırlıyorum.')
                 self.assertEqual(item['source'],'custom')
                 self.assertIn(item,reasons.options())

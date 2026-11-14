@@ -10,3 +10,4 @@ tmp/
 output/pdf/*.log
 output/pdf/*.zip
 output/evaluations/
+output/exports/

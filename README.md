@@ -106,3 +106,14 @@ Runs a one-seed headless smoke comparison of all four agents; JSON/CSV results
 are written to a new `output/evaluations/` directory. No human records are written.
 See [evaluation protocol and commands](docs/EVALUATION.md) for seed splits,
 metrics, timeout handling and interpretation limits.
+
+Reason menus contain only user-saved explanations, without built-in suggestions.
+After a move is successfully persisted, the server automatically saves nonempty
+free-text reasons and alternative notes to the reusable vocabulary and returns
+the refreshed options. A vocabulary write failure is reported without replaying
+the move. Duplicate text is reused
+case-insensitively. The separate save button can save a reason without playing.
+
+Export all records writes a timestamped JSON snapshot into `output/exports/`
+on the server computer and shows its absolute path. It does not start a browser
+download. Export is manual; per-move episode/reason persistence is automatic.

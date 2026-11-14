@@ -73,7 +73,7 @@ class Session:
             labels=annotation.get('reasons',[])
             alternative_note=annotation.get('note','')
             if (match is None or match['action']==body.get('action') or not isinstance(labels,list) or
-                    any(not isinstance(label,str) or label not in reasons.REJECTION_OPTIONS for label in labels) or
+                    any(not isinstance(label,str) or label not in reasons.REJECTION_OPTIONS+[o['text'] for o in reasons.options()] for label in labels) or
                     not isinstance(alternative_note,str) or len(alternative_note)>10000):
                 return {'ok':False,'message':'Invalid alternative annotation.'}
             if labels or alternative_note.strip():
@@ -103,7 +103,16 @@ class Session:
             self.episode['decisions'].pop()
             self.episode['states'].pop()
             return {'ok':False,'message':'Could not save the file; the move was rolled back. Check disk permissions.'}
-        return dict(result,persisted=True,snapshot=after)
+        saved_options=[]
+        warning=None
+        try:
+            texts=[decision['rationaleInput']['freeText']]+[x['text'] for x in chosen]+[x['note'] for x in verified]
+            for text in dict.fromkeys(texts):
+                if text.strip():reasons.add(text)
+            saved_options=reasons.options()
+        except (OSError,ValueError):
+            warning='Move saved, but could not save reusable explanations.'
+        return dict(result,persisted=True,snapshot=after,reasonOptions=saved_options,reasonWarning=warning)
 
 
 def episodes():
@@ -116,11 +125,15 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,directory=str(ROOT/'match3'),**kwargs)
 
+    def end_headers(self):
+        # Prevent old HTML/JS from surviving across development restarts.
+        self.send_header('Cache-Control','no-store')
+        super().end_headers()
+
     def send_json(self,value,status=200):
         data=json.dumps(value,ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header('Content-Type','application/json; charset=utf-8')
-        self.send_header('Cache-Control','no-store')
         self.send_header('Content-Length',str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -135,7 +148,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'ok':False,'message':'Cannot read evaluation results.'},404)
         elif path=='/api/reasons':
             try:
-                self.send_json({'options':reasons.options(),'rejectionOptions':reasons.REJECTION_OPTIONS})
+                self.send_json({'options':reasons.options(),'rejectionOptions':[o['text'] for o in reasons.options()]})
             except (OSError,ValueError):
                 self.send_json({'ok':False,'message':'Could not read reason options.'},500)
         elif path=='/api/export':
@@ -175,7 +188,20 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({'ok':False,'message':'Invalid JSON request.'},400)
             return
         path=urlsplit(self.path).path
-        if path=='/api/reasons':
+        if path=='/api/export':
+            try:
+                payload={'schemaVersion':2,'exportedAt':now(),'episodes':episodes()}
+                directory=ROOT/'output'/'exports'
+                directory.mkdir(parents=True,exist_ok=True)
+                filename='records-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')+'-'+uuid4().hex[:8]+'.json'
+                target=directory/filename
+                with target.open('x',encoding='utf8') as stream:
+                    json.dump(payload,stream,ensure_ascii=False,separators=(',',':'))
+                self.send_json({'ok':True,'path':str(target),'episodes':len(payload['episodes']),
+                                'decisions':sum(len(e['decisions']) for e in payload['episodes'])})
+            except (OSError,ValueError):
+                self.send_json({'ok':False,'message':'Could not save export to output/exports.'},500)
+        elif path=='/api/reasons':
             try:
                 item=reasons.add(body.get('text'))
                 self.send_json({'ok':True,'option':item})

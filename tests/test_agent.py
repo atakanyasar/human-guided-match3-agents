@@ -39,9 +39,9 @@ class AgentTests(unittest.TestCase):
         action={'type':'swap','from':[1,2],'to':[0,2]}
         helpers=Match3Features(env)
         self.assertTrue(helpers.will_create_special(action))
-        self.assertTrue(helpers.will_create_special(action,'rocket-h'))
+        self.assertTrue(helpers.will_create_special(action,'rocket-v'))
         self.assertFalse(helpers.will_create_special(action,'color'))
-        self.assertIn({'position':[0,2],'type':'rocket-h'},helpers.created_specials(action))
+        self.assertIn({'position':[0,2],'type':'rocket-v'},helpers.created_specials(action))
         with self.assertRaises(ValueError):helpers.analyze_action({'type':'activate','at':[-1,0]})
 
     def test_policy_injection(self):
