@@ -95,3 +95,14 @@ data/                  Local research records (ignored)
 
 Research notes and the midterm report describe dated checkpoints. The current
 implementation and API guides are authoritative for runtime behavior.
+
+## Evaluate agents
+
+```sh
+python3 scripts/evaluate.py
+```
+
+Runs a one-seed headless smoke comparison of all four agents; JSON/CSV results
+are written to a new `output/evaluations/` directory. No human records are written.
+See [evaluation protocol and commands](docs/EVALUATION.md) for seed splits,
+metrics, timeout handling and interpretation limits.

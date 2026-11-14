@@ -5,3 +5,7 @@ check:
 
 run:
 	python3 backend/server.py
+
+.PHONY: evaluate
+evaluate:
+	python3 scripts/evaluate.py

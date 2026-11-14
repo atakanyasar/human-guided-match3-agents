@@ -1,0 +1,6 @@
+{
+  "smoke": ["smoke-001"],
+  "train": ["train-001", "train-002", "train-003", "train-004", "train-005"],
+  "validation": ["validation-001", "validation-002", "validation-003"],
+  "test": ["test-001", "test-002", "test-003", "test-004", "test-005"]
+}

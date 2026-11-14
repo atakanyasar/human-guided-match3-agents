@@ -7,13 +7,14 @@ from threading import RLock
 import json
 from pathlib import Path
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 from uuid import uuid4
 
 from match3 import Match3
 from agents.match3.policy import recommend, create_policy
 from agents.match3.registry import create_agent, agent_options, DEFAULT_AGENT
 import reasons
+import evaluation_results
 from recording import compact_state, agent_config
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -126,7 +127,13 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path=urlsplit(self.path).path
-        if path=='/api/reasons':
+        if path=='/api/evaluations':
+            try:
+                run_id=parse_qs(urlsplit(self.path).query).get('run',[None])[0]
+                self.send_json(evaluation_results.read_run(run_id) if run_id else {'runs':evaluation_results.runs()})
+            except (OSError,ValueError) as exc:
+                self.send_json({'ok':False,'message':'Cannot read evaluation results.'},404)
+        elif path=='/api/reasons':
             try:
                 self.send_json({'options':reasons.options(),'rejectionOptions':reasons.REJECTION_OPTIONS})
             except (OSError,ValueError):
@@ -142,7 +149,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'episodes':len(data),'decisions':sum(len(e['decisions']) for e in data)})
             except (OSError,ValueError,KeyError):
                 self.send_json({'ok':False,'message':'Could not read record files.'},500)
-        elif path=='/' or path=='/index.html' or path in ('/app.js','/theme.css') or (path.startswith('/assets/') and path.endswith('.svg') and '..' not in path):
+        elif path=='/' or path=='/index.html' or path in ('/app.js','/theme.css','/results.html','/results.js','/results.css') or (path.startswith('/assets/') and path.endswith('.svg') and '..' not in path):
             super().do_GET()
         else:
             self.send_error(404)
