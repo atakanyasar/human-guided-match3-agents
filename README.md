@@ -117,3 +117,6 @@ case-insensitively. The separate save button can save a reason without playing.
 Export all records writes a timestamped JSON snapshot into `output/exports/`
 on the server computer and shows its absolute path. It does not start a browser
 download. Export is manual; per-move episode/reason persistence is automatic.
+
+**Human rationales · v1** is the first demonstration-guided experimental agent,
+kept separate from Prior. See [its source evidence and hypotheses](docs/HUMAN_AGENT_V1.md).

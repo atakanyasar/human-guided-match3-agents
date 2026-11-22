@@ -132,3 +132,13 @@ omitted. Rejected alternatives reference actions in that state's ranking.
 Browser API snapshots remain unchanged. Exports may contain both v1 and v2
 historical episodes: inspect each episode's schemaVersion. Legacy files are not
 rewritten. JSON on disk is compact; use a JSON formatter for human inspection.
+
+## Human-rationale pilot
+
+Selection `human-v1` / policy `human-rationale-v1` adds rationale-derived
+contributions to Prior; it does not change Prior's logic. Public helper
+`human_strategy_features(action)` extends `strategic_features` with
+`createdGoalReach` (distinct currently visible goal positions inside newly
+created specials' engine footprints) and `createsColorBall`. No rollout or
+future RNG is used. Existing helper contracts are unchanged. See
+[provenance and limitations](HUMAN_AGENT_V1.md). Numeric values live in JSON.

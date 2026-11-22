@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const names={random:'Random',greedy:'Greedy',prior:'Prior knowledge',planning:'Planning'};
+const names={'human-v1':'Human rationales v1',random:'Random',greedy:'Greedy',prior:'Prior knowledge',planning:'Planning'};
 let data=null,downloadUrl=null,requestId=0;
 const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
 async function get(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('Could not load evaluation artifacts.');return r.json();}

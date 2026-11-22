@@ -193,3 +193,27 @@ class Match3Features:
                     specials=sum(bool(v) for row in s['specials'] for v in row),
                     moves=s['moves'], mobility=len(self._actions),
                     won=not active, lost=not self._actions and bool(active))
+
+    def human_strategy_features(self, action):
+        """Current-board reach of newly created specials; no gravity prediction.
+
+        Uses the engine footprint API on a private independent-RNG copy. Counts
+        visible goal-layer positions, not expected clears or guaranteed future hits.
+        """
+        f=self.strategic_features(action)
+        env=deepcopy(self._environment)
+        env.rng.seed('human-footprint:'+repr(self._observation))
+        active={g['type'] for g in self._observation['goals'] if g['cleared']<g['target']}
+        reach=set()
+        for special in f['createdSpecials']:
+            r,c=special['position']
+            for i in env.effect(special['type'],r*env.size+c):
+                y,x=divmod(i,env.size)
+                if self._observation['covered'][y][x]:continue
+                if ('chain' in active and self._observation['chains'][y][x] or
+                    'grass' in active and self._observation['grass'][y][x] or
+                    self._observation['obstacleTypes'][y][x] in active and self._observation['obstacles'][y][x]):
+                    reach.add((y,x))
+        f['createdGoalReach']=len(reach)
+        f['createsColorBall']=any(x['type']=='color' for x in f['createdSpecials'])
+        return f

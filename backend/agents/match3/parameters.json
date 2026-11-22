@@ -18,7 +18,10 @@
     "plan_tempo": 1,
     "plan_win": 200,
     "plan_loss": 100,
-    "plan_risk": 0.2
+    "plan_risk": 0.2,
+    "human_aimed_special": 5,
+    "human_color_ball": 5,
+    "human_defer_special": 2
   },
   "thresholds": {
     "hit_scale": 3,
@@ -30,6 +33,7 @@
     "value_propeller": 0.5,
     "value_color": 1,
     "plan_samples": 2,
-    "plan_beam": 2
+    "plan_beam": 2,
+    "human_direct_goal_min": 1
   }
 }
