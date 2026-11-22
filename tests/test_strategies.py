@@ -1,8 +1,9 @@
 import unittest
 from unittest.mock import patch
-from agents.match3 import policy
+from agents.match3.prior_v1 import policy
 from agents.match3.config import load_parameters
 from match3 import Match3
+from agents.match3.greedy_v1.policy import recommend_greedy
 
 
 class StrategyTests(unittest.TestCase):
@@ -14,7 +15,7 @@ class StrategyTests(unittest.TestCase):
             self.assertEqual(result, policy.recommend(env))
         self.assertEqual(result['strategyIds'], [])
         self.assertTrue(all(x['score'] == 0 and x['contributions'] == [] for x in result['ranking']))
-        self.assertTrue(any(x['score'] > 0 for x in policy.recommend_greedy(env)['ranking']))
+        self.assertTrue(any(x['score'] > 0 for x in recommend_greedy(env)['ranking']))
         self.assertEqual(before, env.observe()); self.assertEqual(rng, env.rng.getstate())
 
     def test_weighted_contributions_and_invalid_values(self):

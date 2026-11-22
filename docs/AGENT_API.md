@@ -4,7 +4,7 @@
 
 - `match3.py`: game rules; do not edit to improve strategy.
 - `helpers.py`: stable engine-facing sensors, API version 1. Preserve existing signatures and meanings while game rules remain unchanged. LLM changes may add helpers/features but must not rewrite existing behavior.
-- `policy.py`: editable scoring policy. Strategy changes belong in `score_move`; add public helper calls to `recommend` when needed. Increment `POLICY_ID` whenever scoring or ordering changes.
+- `<agent_version>/policy.py`: editable scoring policy owned by that version. Strategy changes belong in `score_move`; add public helper calls to `recommend` when needed. Increment `POLICY_ID` whenever scoring or ordering changes.
 - `server.py`: inject the policy with `Session(environment, seed, agent=recommend)`. Use `agent=None` to disable recommendations. A different environment needs its own compatible helper/policy.
 
 This is a development contract, not an enforced filesystem restriction or an automated LLM integration.
@@ -39,7 +39,7 @@ Analysis excludes gravity/refill and chained explosions. Random special targets 
 
 ## Suggested LLM instruction
 
-> Improve `score_move(features)` in `policy.py`. Do not call the engine directly or access helper private fields. If a sensor is missing, add it to `helpers.py` without breaking the public API, document its scope, expose the new feature through `analyze_action`, and test it. Preserve existing helper behavior, game rules and recording schemas. Increment `POLICY_ID`. Verify deterministic rankings and that analysis never mutates the real game.
+> Improve `score_move(features)` in the selected version’s `policy.py`. Do not call the engine directly or access helper private fields. If a sensor is missing, add it to `helpers.py` without breaking the public API, document its scope, expose the new feature through `analyze_action`, and test it. Preserve existing helper behavior, game rules and recording schemas. Increment `POLICY_ID`. Verify deterministic rankings and that analysis never mutates the real game.
 
 Example experiment (not currently applied):
 
@@ -59,7 +59,7 @@ Weights do not belong in helpers. The greedy baseline scores immediate tile coun
 
 ## Configuration boundary
 
-Files are under `backend/agents/match3/`. Numeric strategy parameters belong in `parameters.json` (`weights` and `thresholds`), not as magic numbers in `policy.py` or helpers. Add new parameter keys as needed and consume them in `score_move(features, parameters)`. The four legacy weights configure the greedy baseline; named strategy weights and thresholds configure the prior and planning policies. Geometric constants inside helpers are game rules, not strategy parameters.
+Files are under `backend/agents/match3/`. Numeric strategy parameters belong in the selected version’s `parameters.json` (`weights` and `thresholds`), not as magic numbers in the selected version’s `policy.py` or helpers. Add new parameter keys as needed and consume them in `score_move(features, parameters)`. The four legacy weights configure the greedy baseline; named strategy weights and thresholds configure the prior and planning policies. Geometric constants inside helpers are game rules, not strategy parameters.
 
 `config.py` provides `load_parameters`, `validate_parameters`, `parameter_hash`. `create_policy()` freezes one validated config for an episode. New episodes load the file again; existing episodes retain their original parameters. Snapshots store parameters and their hash for reproducibility. Change POLICY_ID for logic changes; parameter-only changes are distinguished by hash.
 
@@ -72,10 +72,10 @@ registry contains prior-knowledge strategies, not learned human strategies.
 `recommend_greedy` preserves the previous configurable greedy baseline; its four
 original weights remain reserved for that baseline, not the active strategy sum.
 
-Add a pure named function in `policy.py`, then register `(strategy_id, function)`
+Add a pure named function in the selected version’s `policy.py`, then register `(strategy_id, function)`
 in `STRATEGIES`. It receives `(features, parameters)` and returns a finite value
 in `[-1, 1]` (zero when inapplicable). Add its weight under that same strategy ID
-in `parameters.json`. Keep thresholds there as well. Increment POLICY_ID for
+in the selected version’s `parameters.json`. Keep thresholds there as well. Increment POLICY_ID for
 strategy additions or logic changes. Do not register strategies until requested
 from human examples. Record source decision IDs, applicability and exceptions
 in the function documentation; preserve original demonstrations.
@@ -142,3 +142,62 @@ contributions to Prior; it does not change Prior's logic. Public helper
 created specials' engine footprints) and `createsColorBall`. No rollout or
 future RNG is used. Existing helper contracts are unchanged. See
 [provenance and limitations](HUMAN_AGENT_V1.md). Numeric values live in JSON.
+
+## Kingdom 69 compatibility
+
+The `royal-kingdom-69` adaptation exposes a rectangular 9×11 observation and
+an `absent` mask. Index stride remains the board width. Sensors account for
+lantern adjacency, ivy removal and birdhouse owl collection on this environment;
+existing level semantics and policy formulas are preserved. See
+[KINGDOM_69.md](KINGDOM_69.md) for the explicit rule assumptions.
+
+## Rationale-only v2
+
+Selection `human-v2`, policy `human-rationale-v2`, does not call the Prior policy.
+Additive sensors `rationale_features(action)` expose obstacle contacts/finishes,
+owl release estimates, combo types and pre-gravity special proximity.
+`rationale_transition(action, sample_id)` samples an independent full transition,
+allows board holes and rejects closed curtains. Policy code shortlists four
+root actions and evaluates two samples each for next-turn special creation.
+Existing helper contracts and game rules remain unchanged. Full rationale-to-score
+mapping: `agent-reviews/human-rationale-v2.md` at the repository root.
+
+### Unordered swaps (environment 0.10.0)
+
+A swap is an unordered pair of adjacent cells: A–B and B–A are one action.
+`legal_actions()` emits it once, with endpoints ordered lexicographically by
+(row, column). `normalize_action()` accepts either direction and returns this
+representation. Execution, special creation anchors, combo centers and feature
+sampling all use the canonical action. Activation actions are unchanged.
+Historical 0.8.0/0.9.0 trajectories replay with their original directional semantics
+to reconstruct saved states; inspection then ranks current unordered actions.
+Earlier benchmark results therefore describe the earlier environment and must
+be rerun for comparisons with 0.10.0. Historical records are not rewritten.
+
+### Adding human-agent versions
+
+Human policies now own separate directories:
+`backend/agents/match3/human_v1/` and `human_v2/`, each containing
+`policy.py` and `parameters.json`. Edit the selected version only. Shared stable
+sensors remain in `helpers.py`; baseline policies likewise own `prior_v1/`, `greedy_v1/`, `random_v1/` and
+`planning_v1/`. There is no root policy or shared parameter file. This version-specific
+layout supersedes the earlier instruction to put all scoring in one file.
+
+To add V3, create `human_v3/` with its own policy and parameter snapshot, assign a
+new policy ID, and register its label and (recommendation, parameter loader) in
+`registry.py`. Evaluation replay uses the same registry. Episode parameters are
+frozen at creation, and saved runs still replay with their saved parameters.
+The initial per-version parameter snapshots retain the full existing schema and
+hash for compatibility; future edits affect only that version's file.
+`python3 scripts/check.py` validates every version's parameter file.
+
+V1's inherited prior scoring is frozen in `human_v1/prior_snapshot.py`. It never
+calls the live prior agent. This intentional copy preserves the original policy
+behavior while allowing future prior changes independently. V2 has no prior
+scoring dependency. Policy IDs remain unchanged for a behavior-preserving move.
+
+Planning V1 also owns its prior snapshot, so changes to the live prior do not
+alter its beam ordering or fallback scoring. Each registry entry selects its
+version-specific policy and parameter loader. Shared root files contain sensors,
+configuration parsing and dispatch only. Default `config.load_parameters()`
+loads `prior_v1/parameters.json` for callers that omit an explicit path.

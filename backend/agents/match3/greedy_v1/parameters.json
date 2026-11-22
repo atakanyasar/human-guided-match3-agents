@@ -21,7 +21,21 @@
     "plan_risk": 0.2,
     "human_aimed_special": 5,
     "human_color_ball": 5,
-    "human_defer_special": 2
+    "human_defer_special": 2,
+    "v2_color_combo": 18,
+    "v2_combo": 8,
+    "v2_color_create": 8,
+    "v2_aimed_create": 5,
+    "v2_special_create": 3,
+    "v2_finish": 6,
+    "v2_special_hits": 4,
+    "v2_owl": 4,
+    "v2_near_create": 4,
+    "v2_approach_color": 3,
+    "v2_setup": 4,
+    "v2_defer_color": 4,
+    "v2_clear_opportunity": 1,
+    "v2_fallback_hits": 2
   },
   "thresholds": {
     "hit_scale": 3,
@@ -34,6 +48,11 @@
     "value_color": 1,
     "plan_samples": 2,
     "plan_beam": 2,
-    "human_direct_goal_min": 1
+    "human_direct_goal_min": 1,
+    "v2_horizon": 4,
+    "v2_hit_scale": 3,
+    "v2_clear_scale": 20,
+    "v2_setup_candidates": 4,
+    "v2_setup_samples": 2
   }
 }

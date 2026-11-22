@@ -26,6 +26,16 @@ RULES = ('Royal Match-inspired research rules v0.5.0: 8x8, 5 colors, 32 moves; '
          'targeting, geometry and damage-timing details are explicit prototype conventions.')
 
 
+def canonical_action(action):
+    """Stable unordered swap representation; leave malformed input for validation."""
+    if isinstance(action,dict) and action.get('type')=='swap':
+        a,b=action.get('from'),action.get('to')
+        if all(isinstance(p,list) and len(p)==2 and all(type(v) is int for v in p) for p in (a,b)):
+            a,b=sorted((a,b))
+            return dict(action,**{'from':list(a),'to':list(b)})
+    return deepcopy(action)
+
+
 def grid(size=N):
     return [[None for _ in range(size)] for _ in range(size)]
 
@@ -36,19 +46,24 @@ class Match3:
                                  'activate': {'type':'activate','at':'[row,column]'},
                                  'coordinates':'zero-based'}}
 
-    def __init__(self, level_id='pilot'):
-        if level_id not in ('pilot','curtain-garden','candy-46-royal'):
+    def __init__(self, level_id='pilot', *, directional_swaps=False):
+        self.directional_swaps=directional_swaps
+        if level_id not in ('pilot','curtain-garden','candy-46-royal','royal-kingdom-69'):
             raise ValueError('Unknown level.')
-        self.size=9 if level_id=='candy-46-royal' else 8
+        self.size=9 if level_id in ('candy-46-royal','royal-kingdom-69') else 8
+        self.height=11 if level_id=='royal-kingdom-69' else self.size
+        self.absent=set()
         self.level_id=level_id
         self.metadata=deepcopy(type(self).metadata)
-        self.metadata['version']='0.8.0'
+        self.metadata['version']='0.9.0' if level_id=='royal-kingdom-69' else '0.8.0'
+        if not directional_swaps:self.metadata['version']='0.10.0'
+        self.metadata['actionSchema']['swapSemantics']='directional legacy' if directional_swaps else 'unordered endpoints, lexicographic canonical order'
         self.metadata['levelId']=level_id
         self.metadata['rules']=self.metadata['rules'].replace('v0.5.0','v0.8.0')
         self.metadata['rules']+=' Curtain levels: covered cells are inaccessible and immune to effects; collect the displayed color quota to reveal them. The same move may continue cascading after reveal. Hidden contents are excluded from observations. Layout is an original adaptation, not official Level 181.'
 
     def covered(self,r,c):
-        return bool(self.curtain and not self.curtain['open'] and r in self.curtain['rows'])
+        return (r,c) in self.absent or bool(self.curtain and not self.curtain['open'] and r in self.curtain['rows'])
 
     def configure_curtain_level(self):
         path=Path(__file__).resolve().parents[1]/'levels'/'curtain-garden.json'
@@ -62,7 +77,7 @@ class Match3:
                 type(curtain['required']) is not int or curtain['required']<=0):
             raise ValueError('Invalid curtain configuration.')
         self.moves=level['moves']
-        self.obstacles,self.obstacle_types,self.grass,self.chains=grid(self.size),grid(self.size),grid(self.size),grid(self.size)
+        self.obstacles,self.obstacle_types,self.grass,self.chains=[[None for _ in range(self.size)] for _ in range(self.height)],[[None for _ in range(self.size)] for _ in range(self.height)],[[None for _ in range(self.size)] for _ in range(self.height)],[[None for _ in range(self.size)] for _ in range(self.height)]
         self.curtain=dict(curtain,open=False)
         occupied=set()
         for key,kind,layers in [('crates','crate',2),('stones','stone',3),('grass','grass',2),('chains','chain',1)]:
@@ -90,7 +105,7 @@ class Match3:
         if reference['width']!=reference['height'] or reference['width']!=self.size:
             raise ValueError('Expected the verified 9x9 reference.')
         self.moves=reference['moves']
-        self.obstacles,self.obstacle_types,self.grass,self.chains=grid(self.size),grid(self.size),grid(self.size),grid(self.size)
+        self.obstacles,self.obstacle_types,self.grass,self.chains=[[None for _ in range(self.size)] for _ in range(self.height)],[[None for _ in range(self.size)] for _ in range(self.height)],[[None for _ in range(self.size)] for _ in range(self.height)],[[None for _ in range(self.size)] for _ in range(self.height)]
         self.goal_targets={'crate':0,'stone':0,'grass':0,'chain':0}
         self.crate_target=0
         seen=set()
@@ -126,9 +141,9 @@ class Match3:
         self.curtain=None
         self.seed = str(seed)
         self.rng = random.Random(self.seed)
-        self.board, self.specials, self.obstacles = grid(self.size), grid(self.size), grid(self.size)
+        self.board, self.specials, self.obstacles = [[None for _ in range(self.size)] for _ in range(self.height)], [[None for _ in range(self.size)] for _ in range(self.height)], [[None for _ in range(self.size)] for _ in range(self.height)]
         self.moves, self.collected, self.targets = 32, [0]*5, [0]*5
-        self.obstacle_types, self.grass, self.chains = grid(self.size), grid(self.size), grid(self.size)
+        self.obstacle_types, self.grass, self.chains = [[None for _ in range(self.size)] for _ in range(self.height)], [[None for _ in range(self.size)] for _ in range(self.height)], [[None for _ in range(self.size)] for _ in range(self.height)]
         self.goal_targets={'crate':4,'stone':2,'grass':12,'chain':4}
         self.goal_cleared={kind:0 for kind in self.goal_targets}
         self.crates_cleared, self.crate_target, self.status = 0, 4, 'playing'
@@ -144,16 +159,58 @@ class Match3:
             self.chains[r][c]=1
         if self.level_id=='curtain-garden':self.configure_curtain_level()
         elif self.level_id=='candy-46-royal':self.configure_candy_level()
+        elif self.level_id=='royal-kingdom-69':self.configure_kingdom_level()
         self.fresh()
+        if self.level_id=='royal-kingdom-69':
+            for (r,c),v in self.fixed_tiles.items():self.board[r][c]=v
+            if self.runs():raise ValueError('Reference contains an initial match.')
+
+    def configure_kingdom_level(self):
+        path=Path(__file__).resolve().parents[1]/'levels'/'reference'/'royal-kingdom-69.json'
+        level=json.loads(path.read_text())
+        self.moves=level['moves']
+        self.goal_targets={'lantern':25,'crate':16,'ivy':28,'owl':40}
+        self.goal_cleared={k:0 for k in self.goal_targets}
+        self.crate_target=16
+        self.fixed_tiles={}
+        for key in ('obstacles','obstacle_types','grass','chains'):
+            setattr(self,key,[[None]*self.size for _ in range(self.height)])
+        for cell in level['cells']:
+            r,c=cell['position']
+            if cell.get('playable') is False:self.absent.add((r,c))
+            elif cell.get('item'):
+                kind={'box':'crate'}.get(cell['item'],cell['item'])
+                self.obstacle_types[r][c]=kind
+                self.obstacles[r][c]=2 if kind=='lantern' else 1
+            elif cell.get('overlay')=='ivy':self.grass[r][c]=1
+            elif cell.get('tile'):
+                self.fixed_tiles[(r,c)]={'red':0,'yellow':1,'green':2,'blue':4}[cell['tile']]
+        self.metadata['levelName']='Kingdom 69 · research adaptation'
+        self.metadata['rules']='9x11 masked board; 29 moves; lantern 25, crate 16, ivy 28, owl 40. Lanterns take two hits. Adjacent matches or direct blasts hit lanterns, crates, birdhouses and ivy once per wave. Birdhouses release one owl per hit until global quota; houses remain solid. Ivy locks an underlying tile until removed. Unknown tiles and refill use five prototype colors. Segments refill independently across holes/solid items. Existing prototype power-ups apply, not exact Royal Kingdom rules.'
+        self.metadata['adaptation']=True
+
+    def match_damageable(self,r,c):
+        return self.obstacle_kind(r,c) in ('crate','lantern','birdhouse')
+
+    def damage_obstacle(self,r,c):
+        kind=self.obstacle_kind(r,c)
+        if kind=='birdhouse':
+            self.goal_cleared['owl']=min(self.goal_targets['owl'],self.goal_cleared['owl']+1)
+            return
+        self.obstacles[r][c]-=1
+        if not self.obstacles[r][c]:
+            self.obstacles[r][c]=self.obstacle_types[r][c]=None
+            self.goal_cleared[kind]+=1
+            if kind=='crate':self.crates_cleared+=1
 
     def observe(self):
-        visible=lambda layer:[[None if self.covered(r,c) else layer[r][c] for c in range(self.size)] for r in range(self.size)]
+        visible=lambda layer:[[None if self.covered(r,c) else layer[r][c] for c in range(self.size)] for r in range(self.height)]
         curtain=deepcopy(self.curtain)
         if curtain:curtain['collected']=min(self.collected[curtain['color']],curtain['required'])
-        return deepcopy({'width':self.size,'height':self.size,'board':visible(self.board), 'specials':visible(self.specials),
+        return deepcopy({'width':self.size,'height':self.height,'board':visible(self.board), 'specials':visible(self.specials),
                          'obstacles':visible(self.obstacles), 'obstacleTypes':visible(self.obstacle_types),
-                         'grass':visible(self.grass),'chains':visible(self.chains),'curtain':curtain,
-                         'covered':[[self.covered(r,c) for c in range(self.size)] for r in range(self.size)],'goals':self.goals(), 'moves':self.moves,
+                         'absent':[[ (r,c) in self.absent for c in range(self.size)] for r in range(self.height)],'grass':visible(self.grass),'chains':visible(self.chains),'curtain':curtain,
+                         'covered':[[self.covered(r,c) for c in range(self.size)] for r in range(self.height)],'goals':self.goals(), 'moves':self.moves,
                          'collected':self.collected, 'targets':self.targets,
                          'cratesCleared':self.crates_cleared, 'crateTarget':self.crate_target})
 
@@ -171,26 +228,27 @@ class Match3:
         return self.obstacle_types[r][c] or 'crate'
 
     def locked(self,r,c):
-        return bool(self.covered(r,c) or self.obstacles[r][c] or self.chains[r][c])
+        return bool(self.covered(r,c) or self.obstacles[r][c] or self.chains[r][c] or (self.level_id=='royal-kingdom-69' and self.grass[r][c]))
 
     def valid(self,p):
-        return isinstance(p,list) and len(p)==2 and all(type(v) is int and 0<=v<self.size for v in p)
+        return isinstance(p,list) and len(p)==2 and type(p[0]) is int and type(p[1]) is int and 0<=p[0]<self.height and 0<=p[1]<self.size and tuple(p) not in self.absent
 
     def runs(self):
         out=[]
         for axis in range(2):
-            for line in range(self.size):
+            for line in range(self.size if axis else self.height):
+                length=self.height if axis else self.size
                 start=0
-                while start<self.size:
+                while start<length:
                     r,c=(start,line) if axis else (line,start)
                     v=self.match_color(r,c)
                     end=start+1
-                    while v is not None and end<self.size and self.match_color(end if axis else line,line if axis else end)==v:
+                    while v is not None and end<length and self.match_color(end if axis else line,line if axis else end)==v:
                         end+=1
                     if v is not None and end-start>=3:
                         out.append((axis,[(x*self.size+line if axis else line*self.size+x) for x in range(start,end)]))
                     start=end
-        for r in range(self.size-1):
+        for r in range(self.height-1):
             for c in range(self.size-1):
                 cells=[r*self.size+c,r*self.size+c+1,(r+1)*self.size+c,(r+1)*self.size+c+1]
                 color=self.match_color(r,c)
@@ -199,7 +257,7 @@ class Match3:
         return out
 
     def match_color(self,r,c):
-        return None if self.covered(r,c) or self.specials[r][c] or self.chains[r][c] else self.board[r][c]
+        return None if self.covered(r,c) or self.obstacles[r][c] or (self.level_id=='royal-kingdom-69' and self.grass[r][c]) or self.specials[r][c] or self.chains[r][c] else self.board[r][c]
 
     def swap(self,a,b):
         for layer in (self.board,self.specials):
@@ -208,8 +266,8 @@ class Match3:
     def legal_actions(self):
         if self.status!='playing':
             return []
-        out=[{'type':'activate','at':[r,c]} for r in range(self.size) for c in range(self.size) if self.specials[r][c] and not self.locked(r,c)]
-        for r in range(self.size):
+        out=[{'type':'activate','at':[r,c]} for r in range(self.height) for c in range(self.size) if self.specials[r][c] and not self.locked(r,c)]
+        for r in range(self.height):
             for c in range(self.size):
                 for dr,dc in ((0,1),(1,0)):
                     a,b=[r,c],[r+dr,c+dc]
@@ -219,14 +277,14 @@ class Match3:
                     self.swap(a,b)
                     if special or self.runs():
                         out.append({'type':'swap','from':a,'to':b})
-                        out.append({'type':'swap','from':b,'to':a})
+                        if self.directional_swaps:out.append({'type':'swap','from':b,'to':a})
                     self.swap(a,b)
         return out
 
     def fresh(self):
         while True:
-            self.board,self.specials=grid(self.size),grid(self.size)
-            for r in range(self.size):
+            self.board,self.specials=[[None for _ in range(self.size)] for _ in range(self.height)],[[None for _ in range(self.size)] for _ in range(self.height)]
+            for r in range(self.height):
                 for c in range(self.size):
                     if self.obstacles[r][c] or self.covered(r,c):
                         continue
@@ -241,7 +299,7 @@ class Match3:
 
     def gravity(self):
         for c in range(self.size):
-            bottom=self.size-1
+            bottom=self.height-1
             while bottom>=0:
                 if self.locked(bottom,c):
                     bottom-=1
@@ -287,31 +345,31 @@ class Match3:
 
     def area(self,i,radius):
         r,c=divmod(i,self.size)
-        return {y*self.size+x for y in range(max(0,r-radius),min(self.size,r+radius+1))
+        return {y*self.size+x for y in range(max(0,r-radius),min(self.height,r+radius+1))
                 for x in range(max(0,c-radius),min(self.size,c+radius+1))}
 
     def neighbors(self,i):
         r,c=divmod(i,self.size)
-        return {y*self.size+x for y,x in ((r-1,c),(r+1,c),(r,c-1),(r,c+1)) if 0<=y<self.size and 0<=x<self.size}
+        return {y*self.size+x for y,x in ((r-1,c),(r+1,c),(r,c-1),(r,c+1)) if 0<=y<self.height and 0<=x<self.size}
 
     def common_color(self):
-        counts=[sum(self.match_color(r,c)==v for r in range(self.size) for c in range(self.size)) for v in range(5)]
+        counts=[sum(self.match_color(r,c)==v for r in range(self.height) for c in range(self.size)) for v in range(5)]
         return max(range(5),key=lambda v:counts[v])
 
     def target(self,excluded):
-        crates=[r*self.size+c for r in range(self.size) for c in range(self.size) if not self.covered(r,c) and (self.obstacles[r][c] or self.grass[r][c] or self.chains[r][c]) and r*self.size+c not in excluded]
-        tiles=[r*self.size+c for r in range(self.size) for c in range(self.size) if self.board[r][c] is not None and r*self.size+c not in excluded]
+        crates=[r*self.size+c for r in range(self.height) for c in range(self.size) if not self.covered(r,c) and (self.obstacles[r][c] or self.grass[r][c] or self.chains[r][c]) and r*self.size+c not in excluded]
+        tiles=[r*self.size+c for r in range(self.height) for c in range(self.size) if self.board[r][c] is not None and r*self.size+c not in excluded]
         options=crates or tiles
         return self.rng.choice(options) if options else None
 
     def effect(self,kind,i,color=None):
         r,c=divmod(i,self.size)
         if kind=='rocket-h': return {r*self.size+x for x in range(self.size)}
-        if kind=='rocket-v': return {y*self.size+c for y in range(self.size)}
+        if kind=='rocket-v': return {y*self.size+c for y in range(self.height)}
         if kind=='bomb': return self.area(i,2)
         if kind=='color':
             color=self.common_color() if color is None else color
-            return {y*self.size+x for y in range(self.size) for x in range(self.size) if self.match_color(y,x)==color}|{i}
+            return {y*self.size+x for y in range(self.height) for x in range(self.size) if self.match_color(y,x)==color}|{i}
         if kind=='propeller':
             blast=self.neighbors(i)|{i}
             target=self.target(blast)
@@ -323,11 +381,11 @@ class Match3:
         kinds=[ka,kb]
         blast={ai,bi}
         if kinds.count('color')==2:
-            return set(range(self.size*self.size))
+            return set(range(self.height*self.size))
         if 'color' in kinds:
             other=kb if ka=='color' else ka
             color=self.common_color()
-            for r in range(self.size):
+            for r in range(self.height):
                 for c in range(self.size):
                     if self.match_color(r,c)==color:
                         self.specials[r][c]=self.rng.choice(['rocket-h','rocket-v']) if other.startswith('rocket') else other
@@ -338,7 +396,7 @@ class Match3:
             return blast|self.effect('rocket-h',bi)|self.effect('rocket-v',bi)
         if rockets and 'bomb' in kinds:
             r,c=divmod(bi,self.size)
-            return blast|{y*self.size+x for y in range(self.size) for x in range(self.size) if abs(y-r)<=1 or abs(x-c)<=1}
+            return blast|{y*self.size+x for y in range(self.height) for x in range(self.size) if abs(y-r)<=1 or abs(x-c)<=1}
         if kinds.count('bomb')==2:
             return blast|self.area(bi,4)
         if 'propeller' in kinds:
@@ -353,7 +411,11 @@ class Match3:
             return blast
         return blast
 
+    def normalize_action(self,action):
+        return deepcopy(action) if self.directional_swaps else canonical_action(action)
+
     def step(self,action):
+        action=self.normalize_action(action)
         if self.status!='playing':
             return {'ok':False,'message':'This level has ended.'}
         if not isinstance(action,dict) or action.get('type') not in ('swap','activate'):
@@ -421,17 +483,24 @@ class Match3:
                         affected.add(j)
                         queue.append(j)
             hit=set()
+            ivy_hit=set()
             matched={i for _,cells in groups for i in cells}
             for i in sorted(affected):
                 r,c=divmod(i,self.size)
                 if self.covered(r,c):continue
+                if self.level_id=='royal-kingdom-69':
+                    if self.grass[r][c] and i in blasted:ivy_hit.add((r,c))
+                    if i in matched:
+                        for j in self.neighbors(i):
+                            y,x=divmod(j,self.size)
+                            if self.grass[y][x]:ivy_hit.add((y,x))
                 if self.obstacles[r][c]:
-                    if self.obstacle_kind(r,c)=='crate' or i in blasted:
+                    if self.match_damageable(r,c) or i in blasted:
                         hit.add(i)
                     continue
                 for dr,dc in ((1,0),(-1,0),(0,1),(0,-1)):
                     y,x=r+dr,c+dc
-                    if i in matched and 0<=y<self.size and 0<=x<self.size and not self.covered(y,x) and self.obstacles[y][x] and self.obstacle_kind(y,x)=='crate':
+                    if i in matched and 0<=y<self.height and 0<=x<self.size and not self.covered(y,x) and self.obstacles[y][x] and self.match_damageable(y,x):
                         hit.add(y*self.size+x)
                 if self.chains[r][c]:
                     if i in blasted:
@@ -440,7 +509,7 @@ class Match3:
                         stats['damaged']+=1
                     # The hit releases the item; it is not consumed in this wave.
                     continue
-                if self.grass[r][c] and (i in matched or i in blasted):
+                if self.level_id!='royal-kingdom-69' and self.grass[r][c] and (i in matched or i in blasted):
                     self.grass[r][c]-=1
                     stats['damaged']+=1
                     if not self.grass[r][c]:
@@ -452,16 +521,14 @@ class Match3:
                     self.collected[self.board[r][c]]+=1
                     stats['cleared']+=1
                 self.board[r][c]=self.specials[r][c]=None
+            for r,c in ivy_hit:
+                self.grass[r][c]=None
+                self.goal_cleared['ivy']+=1
+                stats['damaged']+=1
             for i in sorted(hit):
                 r,c=divmod(i,self.size)
-                self.obstacles[r][c]-=1
+                self.damage_obstacle(r,c)
                 stats['damaged']+=1
-                if not self.obstacles[r][c]:
-                    kind=self.obstacle_kind(r,c)
-                    self.obstacles[r][c]=None
-                    self.obstacle_types[r][c]=None
-                    self.goal_cleared[kind]+=1
-                    if kind=='crate':self.crates_cleared+=1
             for i,kind in made.items():
                 r,c=divmod(i,self.size)
                 self.specials[r][c]=kind

@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-PARAMETERS_PATH = Path(__file__).with_name('parameters.json')
+PARAMETERS_PATH = Path(__file__).parent / 'prior_v1' / 'parameters.json'
 REQUIRED_WEIGHTS = {'immediate_clear', 'create_special', 'combine_specials', 'adjacent_crates'}
 
 

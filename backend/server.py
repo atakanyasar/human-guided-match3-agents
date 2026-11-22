@@ -11,10 +11,12 @@ from urllib.parse import urlsplit, parse_qs
 from uuid import uuid4
 
 from match3 import Match3
-from agents.match3.policy import recommend, create_policy
+from agents.match3.prior_v1.policy import recommend, create_policy
 from agents.match3.registry import create_agent, agent_options, DEFAULT_AGENT
 import reasons
 import evaluation_results
+import evaluation_replay
+import human_review
 from recording import compact_state, agent_config
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -65,6 +67,11 @@ class Session:
         if not isinstance(annotations,list) or len(annotations)>3:
             return {'ok':False,'message':'Invalid alternative annotations.'}
         before=self.snapshot()
+        body=deepcopy(body)
+        annotations=body.get('rejectedAlternatives',[])
+        body['action']=self.environment.normalize_action(body.get('action'))
+        for annotation in annotations:
+            if isinstance(annotation,dict):annotation['action']=self.environment.normalize_action(annotation.get('action'))
         verified=[]
         for annotation in annotations:
             if not isinstance(annotation,dict):
@@ -151,6 +158,8 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'options':reasons.options(),'rejectionOptions':[o['text'] for o in reasons.options()]})
             except (OSError,ValueError):
                 self.send_json({'ok':False,'message':'Could not read reason options.'},500)
+        elif path=='/api/human-episodes':
+            self.send_json({'episodes':human_review.episodes()})
         elif path=='/api/export':
             try:
                 self.send_json({'schemaVersion':2,'exportedAt':now(),'episodes':episodes()})
@@ -162,7 +171,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'episodes':len(data),'decisions':sum(len(e['decisions']) for e in data)})
             except (OSError,ValueError,KeyError):
                 self.send_json({'ok':False,'message':'Could not read record files.'},500)
-        elif path=='/' or path=='/index.html' or path in ('/app.js','/theme.css','/results.html','/results.js','/results.css') or (path.startswith('/assets/') and path.endswith('.svg') and '..' not in path):
+        elif path=='/' or path=='/index.html' or path in ('/app.js','/theme.css','/results.html','/results.js','/results.css','/replay.js') or (path.startswith('/assets/') and path.endswith('.svg') and '..' not in path):
             super().do_GET()
         else:
             self.send_error(404)
@@ -188,7 +197,12 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({'ok':False,'message':'Invalid JSON request.'},400)
             return
         path=urlsplit(self.path).path
-        if path=='/api/export':
+        if path=='/api/replay':
+            try:
+                self.send_json(human_review.inspect(body) if 'humanEpisode' in body else evaluation_replay.inspect(body))
+            except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
+                self.send_json({'ok':False,'message':str(exc)},400)
+        elif path=='/api/export':
             try:
                 payload={'schemaVersion':2,'exportedAt':now(),'episodes':episodes()}
                 directory=ROOT/'output'/'exports'

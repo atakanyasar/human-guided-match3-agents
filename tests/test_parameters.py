@@ -5,7 +5,8 @@ from unittest.mock import patch
 from pathlib import Path
 import unittest
 from agents.match3.config import load_parameters, validate_parameters, parameter_hash
-from agents.match3.policy import greedy_score_move, recommend, create_policy
+from agents.match3.greedy_v1.policy import greedy_score_move
+from agents.match3.prior_v1.policy import recommend, create_policy
 from match3 import Match3
 
 

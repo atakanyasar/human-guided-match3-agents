@@ -73,9 +73,13 @@ backend/
   recording.py         Compact disk serialization
   reasons.py           Explanation vocabulary
   agents/match3/
-    policy.py          Editable strategies and planning
+    prior_v1/          Prior policy and parameters
+    greedy_v1/         Greedy policy and parameters
+    random_v1/         Random policy and parameters
+    planning_v1/       Planning policy, frozen prior and parameters
+    human_v1/          Human V1 policy, frozen prior and parameters
+    human_v2/          Human V2 policy and parameters
     helpers.py         Stable engine-facing sensors
-    parameters.json    Weights and thresholds
     registry.py        Selectable agents
     config.py          Parameter validation and hashing
 match3/                Browser UI and SVG artwork
@@ -120,3 +124,15 @@ download. Export is manual; per-move episode/reason persistence is automatic.
 
 **Human rationales · v1** is the first demonstration-guided experimental agent,
 kept separate from Prior. See [its source evidence and hypotheses](docs/HUMAN_AGENT_V1.md).
+
+**Human rationales · v2 (no Prior)** is a separate rationale-only agent built
+from the Level 69 demonstrations and earlier explanations. It uses bounded sampled
+setup analysis. See [the detailed strategy mapping](agent-reviews/human-rationale-v2.md).
+
+Completed evaluation episodes support **Inspect decisions**: board replay,
+per-strategy score breakdown and temporary alternative-action simulations.
+See [Decision explorer](docs/DECISION_EXPLORER.md).
+
+Human agent versions own their scoring and parameter files in
+`backend/agents/match3/human_v1/` and `human_v2/`. Register future versions in
+`registry.py`; shared sensors stay in `helpers.py`. See [agent API](docs/AGENT_API.md).

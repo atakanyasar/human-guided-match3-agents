@@ -14,7 +14,7 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(result['selectionId'],option['id'])
             self.assertIn(result['preferredAction'],env.legal_actions())
             ids.add(result['id'])
-        self.assertEqual(len(ids),5)
+        self.assertEqual(len(ids),6)
         self.assertEqual(before,env.observe());self.assertEqual(rng,env.rng.getstate())
         for invalid in ('missing',None,[]):
             with self.assertRaises(ValueError):create_agent(invalid)

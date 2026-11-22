@@ -14,6 +14,8 @@ from agents.match3.config import load_parameters, parameter_hash
 def main():
     try:
         parameters = load_parameters()
+        for path in (ROOT / "backend/agents/match3").glob("*/parameters.json"):
+            load_parameters(path)
         for asset in (ROOT / 'match3' / 'assets').glob('*.svg'):
             ET.parse(asset)
         html = (ROOT / 'match3' / 'index.html').read_text()

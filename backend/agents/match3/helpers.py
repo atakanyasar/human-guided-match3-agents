@@ -2,7 +2,7 @@
 
 LLM EDIT CONTRACT: existing functions and field meanings are stable. Add new
 helpers/fields when needed; do not change existing ones to tune a policy.
-Scoring belongs in policy.py. Engine rule changes may require a versioned update.
+Scoring belongs in each agent version’s policy.py. Engine rule changes may require a versioned update.
 All analysis uses private copies: never advances the real board or its RNG.
 """
 from copy import deepcopy
@@ -50,7 +50,7 @@ class Match3Features:
         """Distinct neighboring crates, with remaining layer counts."""
         return [{'position': p, 'layers': self._observation['obstacles'][p[0]][p[1]]}
                 for p in self.neighbors(position) if self._observation['obstacles'][p[0]][p[1]]
-                and (self._observation.get('obstacleTypes', self._empty_layer())[p[0]][p[1]] or 'crate')=='crate']
+                and ((self._observation['obstacleTypes'] if 'obstacleTypes' in self._observation else self._empty_layer())[p[0]][p[1]] or 'crate')=='crate']
 
     def count_adjacent_obstacles(self, position):
         """Count crates, not their layers."""
@@ -81,6 +81,7 @@ class Match3Features:
         not an expectation). Cascades and chained specials are not expanded.
         Preserves baseline-v1 counting, including consumed combo pair tiles.
         """
+        action=self._environment.normalize_action(action)
         if action not in self._actions:
             raise ValueError('Expected a legal action for this decision state.')
         key = repr(action)
@@ -140,7 +141,14 @@ class Match3Features:
         No refill, cascades or hidden RNG access. Footprint overlap is a proxy,
         not exact damage; chained special effects are excluded.
         """
-        sensor = Match3Features(self._environment)
+        action=self._environment.normalize_action(action)
+        # The observation and legal action set are unchanged by reseeding a private
+        # RNG. Avoid recomputing legal_actions (a full board scan per swap).
+        sensor = object.__new__(Match3Features)
+        sensor._environment = deepcopy(self._environment)
+        sensor._observation = self._observation
+        sensor._actions = self._actions
+        sensor._cache = {}
         sensor._environment.rng.seed('feature-estimate:' + repr(action) + repr(self._observation))
         features = sensor.analyze_action(action)
         state = self.observation()
@@ -150,7 +158,7 @@ class Match3Features:
         blast = any(state['specials'][r][c] for r,c in positions)
         hits = set()
         for r,c in cells:
-            if state.get('covered', self._empty_layer())[r][c]:continue
+            if (state['covered'] if 'covered' in state else self._empty_layer())[r][c]:continue
             if blast:
                 if state['chains'][r][c]:hits.add(('chain',r,c));continue
                 kind=state['obstacleTypes'][r][c]
@@ -159,6 +167,19 @@ class Match3Features:
             if not blast:
                 for item in self.adjacent_obstacles([r,c]):
                     y,x=item['position'];hits.add(('crate',y,x))
+        if self._environment.level_id=='royal-kingdom-69':
+            for r,c in cells:
+                if blast:
+                    if state['grass'][r][c]:hits.add(('ivy',r,c))
+                    kind=state['obstacleTypes'][r][c]
+                    if kind=='birdhouse':hits.add(('owl',r,c))
+                else:
+                    for y,x in self.neighbors([r,c]):
+                        kind=state['obstacleTypes'][y][x]
+                        if kind=='lantern':hits.add(('lantern',y,x))
+                        if kind=='birdhouse':hits.add(('owl',y,x))
+                        if state['grass'][y][x]:hits.add(('ivy',y,x))
+            hits={h for h in hits if h[0] not in ('grass','birdhouse')}
         features.update(goalHitEstimate=sum(k in active for k,r,c in hits),
                         blockerHitEstimate=len(hits), movesLeft=state['moves'],
                         usesSpecial=bool(blast))
@@ -172,6 +193,8 @@ class Match3Features:
         """
         if any(any(row) for row in self._observation['covered']):
             raise ValueError('Cannot simulate hidden cells.')
+        action=self._environment.normalize_action(action)
+        action=self._environment.normalize_action(action)
         if action not in self._actions:raise ValueError('Expected legal action.')
         env=deepcopy(self._environment)
         env.rng.seed('planning:' + str(sample_id) + repr(self._observation))
@@ -201,8 +224,8 @@ class Match3Features:
         visible goal-layer positions, not expected clears or guaranteed future hits.
         """
         f=self.strategic_features(action)
-        env=deepcopy(self._environment)
-        env.rng.seed('human-footprint:'+repr(self._observation))
+        env=deepcopy(self._environment) if f['createdSpecials'] else None
+        if env is not None:env.rng.seed('human-footprint:'+repr(self._observation))
         active={g['type'] for g in self._observation['goals'] if g['cleared']<g['target']}
         reach=set()
         for special in f['createdSpecials']:
@@ -211,9 +234,75 @@ class Match3Features:
                 y,x=divmod(i,env.size)
                 if self._observation['covered'][y][x]:continue
                 if ('chain' in active and self._observation['chains'][y][x] or
-                    'grass' in active and self._observation['grass'][y][x] or
-                    self._observation['obstacleTypes'][y][x] in active and self._observation['obstacles'][y][x]):
+                    ('grass' in active or 'ivy' in active) and self._observation['grass'][y][x] or
+                    (self._observation['obstacleTypes'][y][x] in active or self._observation['obstacleTypes'][y][x]=='birdhouse' and 'owl' in active) and self._observation['obstacles'][y][x]):
                     reach.add((y,x))
         f['createdGoalReach']=len(reach)
         f['createsColorBall']=any(x['type']=='color' for x in f['createdSpecials'])
         return f
+
+    def rationale_features(self, action):
+        """Additive v2 sensors: first-wave obstacle contacts and special geometry.
+
+        No policy weights. Existing contracts are unchanged. Reach is pre-gravity;
+        adjacency potential is geometric, not a proven future combo.
+        """
+        action=self._environment.normalize_action(action)
+        f=self.human_strategy_features(action)
+        s=self._observation
+        active={g['type'] for g in s['goals'] if g['cleared']<g['target']}
+        kingdom=self._environment.level_id=='royal-kingdom-69'
+        contacts={}
+        for r,c in f['affectedCells']:
+            if s['covered'][r][c]:continue
+            points=[[r,c]]
+            if not f['usesSpecial']:points+=self.neighbors([r,c])
+            for y,x in points:
+                direct=(y,x)==(r,c)
+                kind=s['obstacleTypes'][y][x]
+                layers=s['obstacles'][y][x] or 0
+                if layers and (f['usesSpecial'] and direct or not f['usesSpecial'] and kind in ('crate','lantern','birdhouse')):
+                    if kind!='birdhouse' or 'owl' in active:contacts[(kind,y,x)]=layers
+                if s['grass'][y][x] and (kingdom or direct):contacts[('ivy' if kingdom else 'grass',y,x)]=s['grass'][y][x]
+                if direct and f['usesSpecial'] and s['chains'][y][x]:contacts[('chain',y,x)]=1
+        f['obstacleContacts']=len(contacts)
+        f['obstacleFinishes']=sum(layers==1 and kind!='birdhouse' for (kind,_,_),layers in contacts.items())
+        f['owlReleases']=sum(kind=='birdhouse' for kind,_,_ in contacts)
+        specials=[{'position':[r,c],'type':v} for r,row in enumerate(s['specials']) for c,v in enumerate(row) if v and not s['covered'][r][c]]
+        f['hasColorBall']=any(x['type']=='color' for x in specials)
+        f['colorCombo']=False
+        f['ordinaryCombo']=False
+        if action['type']=='swap':
+            a,b=action['from'],action['to']
+            ka,kb=s['specials'][a[0]][a[1]],s['specials'][b[0]][b[1]]
+            f['colorCombo']=bool(ka and kb and 'color' in (ka,kb))
+            f['ordinaryCombo']=bool(ka and kb and not f['colorCombo'])
+        # After swapping and inserting created specials, but before clearing/falling.
+        preview=deepcopy(s['specials'])
+        if action['type']=='swap':
+            a,b=action['from'],action['to'];preview[a[0]][a[1]],preview[b[0]][b[1]]=preview[b[0]][b[1]],preview[a[0]][a[1]]
+        for item in f['createdSpecials']:
+            r,c=item['position'];preview[r][c]=item['type']
+        def distance(layer):
+            colors=[(r,c) for r,row in enumerate(layer) for c,v in enumerate(row) if v=='color']
+            others=[(r,c) for r,row in enumerate(layer) for c,v in enumerate(row) if v and v!='color']
+            return min((abs(r-y)+abs(c-x) for r,c in colors for y,x in others),default=None)
+        f['colorDistanceBefore']=distance(s['specials'])
+        f['colorDistancePreview']=distance(preview)
+        f['createsNearSpecial']=any(any(abs(item['position'][0]-old['position'][0])+abs(item['position'][1]-old['position'][1])==1 for old in specials) for item in f['createdSpecials'])
+        return f
+
+    def rationale_transition(self, action, sample_id=0):
+        """Independent sampled transition; holes allowed, curtain contents forbidden.
+
+        Generated fills are hypothetical samples. Does not inspect future live RNG.
+        """
+        if self._observation.get('curtain') and not self._observation['curtain']['open']:
+            raise ValueError('Cannot sample a closed curtain.')
+        action=self._environment.normalize_action(action)
+        action=self._environment.normalize_action(action)
+        if action not in self._actions:raise ValueError('Expected a legal action.')
+        env=deepcopy(self._environment)
+        env.rng.seed('rationale-v2:'+str(sample_id)+repr(self._observation))
+        env.step(action)
+        return Match3Features(env)

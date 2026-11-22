@@ -1,5 +1,5 @@
 import unittest
-from agents.match3.policy import human_contributions
+from agents.match3.human_v1.policy import human_contributions
 from agents.match3.config import load_parameters
 
 

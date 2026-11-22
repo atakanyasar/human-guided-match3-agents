@@ -1,6 +1,6 @@
 import unittest
 from match3 import Match3
-from agents.match3.policy import recommend
+from agents.match3.prior_v1.policy import recommend
 
 
 class CurtainTests(unittest.TestCase):

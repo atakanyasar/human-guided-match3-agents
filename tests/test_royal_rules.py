@@ -17,7 +17,7 @@ class RoyalRules(unittest.TestCase):
         for r,c in [(0,0),(0,1),(1,0),(1,2)]:env.board[r][c]=0
         env.board[1][1]=3
         action={'type':'swap','from':[1,2],'to':[1,1]}
-        self.assertIn(action,env.legal_actions())
+        self.assertIn(env.normalize_action(action),env.legal_actions())
         result=env.step(action)
         self.assertTrue(result['ok'])
         self.assertGreaterEqual(result['created'],1)

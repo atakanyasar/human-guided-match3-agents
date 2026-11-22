@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / 'backend'))
 from match3 import Match3
 from agents.match3.registry import agent_options, create_agent
 
-LEVELS = ('candy-46-royal', 'pilot', 'curtain-garden')
+LEVELS = ('candy-46-royal', 'pilot', 'curtain-garden', 'royal-kingdom-69')
 
 
 def run_episode(agent_id, level, seed, move_limit=100):

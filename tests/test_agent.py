@@ -1,5 +1,6 @@
 import unittest
-from agents.match3.policy import recommend, greedy_score_move
+from agents.match3.prior_v1.policy import recommend
+from agents.match3.greedy_v1.policy import greedy_score_move
 from agents.match3.helpers import Match3Features
 from match3 import Match3
 

@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "candy-90-wiki-reference",
+  "playable": false,
+  "status": "Partial extraction; board coordinates unverified",
+  "source": {
+    "url": "https://candycrush.fandom.com/wiki/Level_90",
+    "accessed": "2026-11-22",
+    "method": "Search-index text; direct fetch failed",
+    "version": "Indexed redesign, not historical Flash"
+  },
+  "moves": 21,
+  "colorCount": 4,
+  "playableCellCount": 76,
+  "shape": "heart",
+  "mode": "candyOrder",
+  "goals": [
+    {
+      "type": "frostingLayers",
+      "count": 64
+    },
+    {
+      "type": "purpleCandy",
+      "count": 255
+    }
+  ],
+  "scoreTargets": [
+    3000,
+    20000,
+    30000,
+    60000
+  ],
+  "difficultyLabel": "Extremely Hard",
+  "reportedElements": [
+    "liquoriceSwirl",
+    "liquoriceLock",
+    "frosting3",
+    "frosting4",
+    "frosting5",
+    "horizontalStripedCandyCannon",
+    "candyCannon"
+  ],
+  "cells": null,
+  "unresolved": [
+    "Board mask and element coordinates",
+    "Frosting layer distribution",
+    "Cannon positions and spawning rules",
+    "Fixed initial candies",
+    "Video title says 22 moves; description says 21",
+    "Score footnote uses older goal counts"
+  ],
+  "limitations": [
+    "Indexed wiki specification may differ from current game",
+    "Not imported into runtime"
+  ]
+}
