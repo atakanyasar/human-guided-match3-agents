@@ -64,3 +64,30 @@ Timeout rows also record the requested moveLimit. Previous results retain their
 original budgets and should not be compared as identical configurations. This
 is an experimental budget override, not a change to the engine or level files.
 The wall-clock timeout still applies independently.
+
+## Compare a fitted parameter candidate
+
+Add a named parameter variant without editing the live agent:
+
+```sh
+python3 scripts/evaluate.py --agents human-v2 \
+  --variant human-v2-fitted=human-v2=output/weight-tuning/RUN_ID/candidate.parameters.json \
+  --levels royal-kingdom-69 --split train --move-limit 100 --timeout 900
+```
+
+Both entries run the same seeds and environment in one run. The manifest freezes
+variant parameters and their hash. Episode rows distinguish the display identity
+(`agent`) from the registered implementation (`policyAgent`); decision replay uses
+the implementation with the saved parameters. Results appear as separate rows in
+the existing results UI. Historical environment runs are not substitutes for a
+fresh baseline in the same comparison.
+
+## Show existing paired runs in one comparison
+
+`python3 scripts/compare_evaluations.py --source RUN_A:AGENT_A --source RUN_B:AGENT_B --seed-count 10 --title "Comparison"`
+
+This creates a new derived run; original artifacts are unchanged. It selects
+completed shared seeds, verifies matching engine hashes, environment metadata and
+move budgets, retains original episode provenance, and recomputes the summary.
+The results page lists the comparison by title. Times from separate runs remain
+approximate. Decision inspection still uses saved policy IDs and parameters.

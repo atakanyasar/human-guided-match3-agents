@@ -25,7 +25,7 @@ def episodes():
     return rows
 
 
-def inspect(body):
+def inspect(body, *, parameters=None, agent_id='human-v2'):
     x=read_episode(body.get('humanEpisode'));step=body.get('step',0)
     if x.get('schemaVersion')!=2:raise ValueError('Only schema-v2 human episodes are supported.')
     decisions=x['decisions']
@@ -35,11 +35,18 @@ def inspect(body):
     for d in decisions[:step]:
         if not env.step(d['action'])['ok']:raise ValueError('Recorded trajectory cannot be reconstructed.')
     d=decisions[step];saved=next(s for s in x['states'] if s['id']==d['beforeStateId'])
-    if compact_observation(env.observe())!=saved['observation']:raise ValueError('Reconstructed state differs from saved human observation.')
+    observation=compact_observation(env.observe())
+    # Legacy rectangular boards predate the optional absent-cell mask.
+    if 'absent' not in saved['observation'] and not any(any(row) for row in observation.get('absent',[])):
+        observation.pop('absent',None)
+    if observation!=saved['observation']:raise ValueError('Reconstructed state differs from saved human observation.')
     env.directional_swaps=False
-    result=recommend_human_v2(env,load_parameters());ranking=result['ranking']
+    from agents.match3.registry import IMPLEMENTATIONS
+    if agent_id not in ('human-v2','human-v2.2'):raise ValueError('Unsupported human-review agent.')
+    recommend,load=IMPLEMENTATIONS[agent_id]
+    result=recommend(env,load() if parameters is None else parameters);ranking=result['ranking']
     human=next((r for r in ranking if r['action']==canonical_action(d['action'])),None)
     if human is None:raise ValueError('Human action is not legal in the reconstructed state.')
     best=ranking[0];hm={t['id']:t for t in human['contributions']};am={t['id']:t for t in best['contributions']}
     comparison=[{'id':key,'human':hm[key]['score'],'agent':am[key]['score'],'difference':hm[key]['score']-am[key]['score'],'weight':hm[key]['weight'],'humanValue':hm[key]['value'],'agentValue':am[key]['value']} for key in hm]
-    return {'ok':True,'observation':env.observe(),'status':env.status,'ranking':ranking,'recordedAction':canonical_action(d['action']),'step':step,'branchLength':0,'totalSteps':len(decisions),'seed':x['seed'],'agent':'human-v2','note':'Current V2, current weights and unordered swaps evaluated on the verified recorded human state; not the agent shown during collection. Positive difference favors the human choice.', 'humanReview':{'reason':d.get('rationale',''),'rejectedAlternatives':d.get('rejectedAlternatives',[]),'humanAction':human['action'],'agentAction':best['action'],'humanScore':human['score'],'agentScore':best['score'],'rank':ranking.index(human)+1,'agreement':human['action']==best['action'],'terms':comparison,'humanFeatures':human['features'],'agentFeatures':best['features']}}
+    return {'ok':True,'observation':env.observe(),'status':env.status,'ranking':ranking,'policyId':result['id'],'recordedAction':canonical_action(d['action']),'step':step,'branchLength':0,'totalSteps':len(decisions),'seed':x['seed'],'agent':agent_id,'note':agent_id+' with supplied/current weights and unordered swaps evaluated on the verified recorded human state; not the agent shown during collection. Positive difference favors the human choice.', 'humanReview':{'reason':d.get('rationale',''),'rejectedAlternatives':d.get('rejectedAlternatives',[]),'humanAction':human['action'],'agentAction':best['action'],'humanScore':human['score'],'agentScore':best['score'],'rank':ranking.index(human)+1,'agreement':human['action']==best['action'],'terms':comparison,'humanFeatures':human['features'],'agentFeatures':best['features']}}

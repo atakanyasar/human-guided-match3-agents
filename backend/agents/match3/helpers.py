@@ -306,3 +306,49 @@ class Match3Features:
         env.rng.seed('rationale-v2:'+str(sample_id)+repr(self._observation))
         env.step(action)
         return Match3Features(env)
+
+    def structural_setup_context(self, action):
+        """Known-tile removal/gravity evidence for extensible setup detectors.
+
+        No sampled fills or rollouts. Unsupported effects/cascades are explicit,
+        never interpreted as evidence of absence. See pattern_sensors.py.
+        """
+        from .pattern_sensors import context
+        action=self._environment.normalize_action(action)
+        key=('structural-setup',repr(action))
+        if key not in self._cache:self._cache[key]=context(self._environment,action)
+        return deepcopy(self._cache[key])
+
+    def created_rocket_activation_options(self, action):
+        """Additive sensor: tap/one-swap footprints of newly created rockets.
+
+        Existing createdGoalReach keeps its original anchor-only semantics.
+        Returned footprints are before gravity, not guaranteed future positions.
+        """
+        from .pattern_sensors import rocket_activation_options
+        action=self._environment.normalize_action(action)
+        creations=self.analyze_action(action)['createdSpecials']
+        env=deepcopy(self._environment)
+        if action['type']=='swap':env.swap(action['from'],action['to'])
+        for item in creations:
+            r,c=item['position'];env.specials[r][c]=item['type']
+        result=[]
+        for item in creations:
+            if item['type'] not in ('rocket-h','rocket-v'):continue
+            options=rocket_activation_options(env,item['type'],item['position'])
+            best=max(options,key=lambda x:(x['obstacleReach'],x['goalReach']),default=None)
+            result.append(dict(item,activationOptions=options,bestActivation=best,
+                               bestObstacleReach=best['obstacleReach'] if best else 0))
+        return result
+
+    def focused_setup_contexts(self):
+        """Target/color-first selection; project only existing relevant clearers.
+
+        Returns target evidence, per-candidate contexts and pruning counters.
+        Does not alter the structural_setup_context contract or older policies.
+        """
+        from .local_setup import build
+        key=('focused-setups',)
+        if key not in self._cache:
+            self._cache[key]=build(self._environment,self._actions,self.structural_setup_context)
+        return deepcopy(self._cache[key])

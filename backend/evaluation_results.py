@@ -14,7 +14,7 @@ def runs():
             manifest = json.loads((directory/'manifest.json').read_text())
         except (OSError, ValueError):continue
         result.append({'id':directory.name, 'startedAt':manifest.get('startedAt'),
-                       'split':manifest.get('split'), 'complete':(directory/'summary.json').is_file()})
+                       'title':manifest.get('title'),'split':manifest.get('split'), 'complete':(directory/'summary.json').is_file()})
     return result
 
 

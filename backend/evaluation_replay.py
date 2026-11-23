@@ -25,7 +25,7 @@ def inspect(body):
         if not env.step(action)['ok']:raise ValueError('Invalid scenario action.')
     cfg=row['agentConfig'];parameters=validate_parameters(cfg['parameters'])
     if parameter_hash(parameters)!=cfg['parameterHash']:raise ValueError('Saved parameter hash mismatch.')
-    recommendation=recommend_agent(row['agent'],env,parameters)
+    recommendation=recommend_agent(row.get('policyAgent',row['agent']),env,parameters)
     if recommendation['id']!=cfg['id']:raise ValueError('Policy version differs from this run.')
     return {'ok':True,'observation':env.observe(),'status':env.status,'ranking':recommendation['ranking'],
             'recordedAction':canonical_action(actions[step]) if step<len(actions) and not branch else None,

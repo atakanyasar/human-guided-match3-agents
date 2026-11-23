@@ -136,3 +136,15 @@ See [Decision explorer](docs/DECISION_EXPLORER.md).
 Human agent versions own their scoring and parameter files in
 `backend/agents/match3/human_v1/` and `human_v2/`. Register future versions in
 `registry.py`; shared sensors stay in `helpers.py`. See [agent API](docs/AGENT_API.md).
+
+## Fit weights to human choices
+
+Run `python3 scripts/tune_weights.py` for an offline V2 fitting experiment.
+Candidates, cached features, iteration histories and generated reports are saved
+under `output/weight-tuning/`; live agent parameters are never overwritten.
+See the [developer method report](agent-reviews/weight-fitting-v2-method.md) and
+[first results with decision breakdowns](agent-reviews/weight-fitting-v2-results.md).
+
+**Human rationales · v2.2** adds extensible preparation detectors over known-tile
+removal and gravity, without sampled setup rollouts. It has independent parameters
+and is selectable as `human-v2.2`. See [the pattern architecture and evidence](agent-reviews/human-rationale-v2.2.md).

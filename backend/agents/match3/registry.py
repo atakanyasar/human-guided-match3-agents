@@ -6,9 +6,11 @@ from .random_v1 import policy as random_v1
 from .planning_v1 import policy as planning_v1
 from .human_v1 import policy as human_v1
 from .human_v2 import policy as human_v2
+from .human_v2_2 import policy as human_v2_2
 
 DEFAULT_AGENT = 'prior'
 AGENTS = (
+    {'id': 'human-v2.2', 'name': 'Human rationales · v2.2 (structural patterns)'},
     {'id': 'human-v2', 'name': 'Human rationales · v2 (no Prior)'},
     {'id': 'human-v1', 'name': 'Human rationales · v1'},
     {'id': 'planning', 'name': 'Planning · two moves'},
@@ -25,6 +27,7 @@ def agent_options():
 # Each entry owns recommendation and parameter loading. Add future versions here
 # without modifying earlier versions or adding a dispatch conditional elsewhere.
 IMPLEMENTATIONS = {
+    'human-v2.2': (human_v2_2.recommend_human_v2_2, human_v2_2.load_parameters),
     'prior': (prior_v1.recommend, load_parameters),
     'greedy': (greedy_v1.recommend_greedy, greedy_v1.load_parameters),
     'random': (random_v1.recommend_random, random_v1.load_parameters),

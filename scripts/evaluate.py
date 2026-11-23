@@ -16,17 +16,18 @@ from datetime import datetime, timezone
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 from match3 import Match3
-from agents.match3.registry import agent_options, create_agent
+from agents.match3.registry import agent_options, create_agent, recommend_agent
+from agents.match3.config import load_parameters, parameter_hash
 
 LEVELS = ('candy-46-royal', 'pilot', 'curtain-garden', 'royal-kingdom-69')
 
 
-def run_episode(agent_id, level, seed, move_limit=100):
+def run_episode(agent_id, level, seed, move_limit=100, parameters=None):
     env = Match3(level); env.reset(seed)
     if type(move_limit) is not int or move_limit <= 0:raise ValueError('Move limit must be a positive integer.')
     original_moves=env.moves
     env.moves=move_limit
-    agent = create_agent(agent_id)
+    agent = create_agent(agent_id) if parameters is None else lambda state: recommend_agent(agent_id,state,parameters)
     start = time.perf_counter(); decision_seconds = 0; simulations = 0; actions = []
     initial_moves = env.observe()['moves']; identity = None
     while not env.outcome()['terminated']:
@@ -54,15 +55,15 @@ def run_episode(agent_id, level, seed, move_limit=100):
                 environment=env.metadata)
 
 
-def worker(connection, agent, level, seed, move_limit):
-    try:connection.send(run_episode(agent, level, seed, move_limit))
+def worker(connection, agent, level, seed, move_limit, parameters=None):
+    try:connection.send(run_episode(agent, level, seed, move_limit, parameters))
     except Exception as exc:connection.send({'status':'error', 'error':type(exc).__name__+': '+str(exc)})
     finally:connection.close()
 
 
-def bounded_episode(agent, level, seed, timeout, move_limit=100):
+def bounded_episode(agent, level, seed, timeout, move_limit=100, parameters=None, label=None):
     ctx = mp.get_context('spawn'); reader, writer = ctx.Pipe(duplex=False)
-    process = ctx.Process(target=worker, args=(writer, agent, level, seed, move_limit))
+    process = ctx.Process(target=worker, args=(writer, agent, level, seed, move_limit, parameters))
     process.start(); writer.close()
     try:
         if reader.poll(timeout):
@@ -73,7 +74,7 @@ def bounded_episode(agent, level, seed, timeout, move_limit=100):
         if process.is_alive():process.terminate()
         process.join(); reader.close()
     result.setdefault('moveLimit',move_limit)
-    return dict(agent=agent, level=level, seed=seed, **result)
+    return dict(agent=label or agent, policyAgent=agent, level=level, seed=seed, **result)
 
 
 def summarize(rows):
@@ -107,33 +108,54 @@ def provenance():
                 fileHashes={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)})
 
 
+def select_seeds(splits,split,count=None):
+    values=splits[split]
+    if count is not None and (type(count) is not int or not 1<=count<=len(values)):
+        raise ValueError('Seed count must be between 1 and the selected split size.')
+    return list(values if count is None else values[:count])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--agents',nargs='+',choices=[a['id'] for a in agent_options()],default=['random','greedy','prior','planning'])
+    parser.add_argument('--variant',action='append',default=[],metavar='LABEL=AGENT=PARAMETERS_JSON',help='Additional independently named parameter variant; source agent remains unchanged.')
     parser.add_argument('--levels',nargs='+',choices=LEVELS,default=['candy-46-royal'])
     parser.add_argument('--split',choices=['smoke','train','validation','test'],default='smoke')
+    parser.add_argument('--seed-count',type=int,help='Use the first N seeds of the selected split.')
     parser.add_argument('--timeout',type=float,default=180,help='Maximum seconds per episode, including worker startup.')
     parser.add_argument('--move-limit',type=int,default=100,help='Evaluation-only move limit; default 100.')
     parser.add_argument('--output',type=Path,help='New directory; existing directories are never overwritten.')
     args = parser.parse_args()
     if args.move_limit<=0:parser.error('--move-limit must be positive')
     if not 0 < args.timeout < float('inf'):parser.error('--timeout must be positive and finite')
+    variants=[]
+    for value in args.variant:
+        try:
+            label,agent,path=value.split('=',2)
+            if not label or agent not in {a['id'] for a in agent_options()} or label in args.agents or any(v['label']==label for v in variants):raise ValueError('Invalid or duplicate variant label/agent.')
+            parameters=load_parameters(path)
+            variants.append(dict(label=label,agent=agent,path=str(Path(path).resolve()),parameters=parameters,parameterHash=parameter_hash(parameters)))
+        except (ValueError,OSError) as exc:parser.error(str(exc))
     splits = json.loads((ROOT/'evaluation/seeds.json').read_text())
     seeds = [s for values in splits.values() for s in values]
     if len(seeds) != len(set(seeds)):parser.error('Seed splits overlap.')
+    try:selected_seeds=select_seeds(splits,args.split,args.seed_count)
+    except ValueError as exc:parser.error(str(exc))
     output = args.output or ROOT/'output/evaluations'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True,exist_ok=False)
     manifest = dict(schemaVersion=1, startedAt=datetime.now(timezone.utc).isoformat(), split=args.split,
-                    seeds=splits[args.split], agents=args.agents, levels=args.levels,
+                    seeds=selected_seeds, agents=args.agents+[v['label'] for v in variants], variants=variants, levels=args.levels,
                     moveLimit=args.move_limit, timeoutSeconds=args.timeout, provenance=provenance(),
                     budgetNote='Natural agent budgets; planning uses extra simulations. Not an equal-compute comparison.')
     (output/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     rows = []
     with (output/'episodes.jsonl').open('w') as stream:
         for level in args.levels:
-            for seed in splits[args.split]:
-                for agent in args.agents:
-                    row = bounded_episode(agent,level,seed,args.timeout,args.move_limit); rows.append(row)
+            for seed in selected_seeds:
+                entries=[dict(agent=a,label=a,parameters=None) for a in args.agents]+variants
+                for variant in entries:
+                    agent=variant['label']
+                    row = bounded_episode(variant['agent'],level,seed,args.timeout,args.move_limit,variant['parameters'],agent); rows.append(row)
                     stream.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n');stream.flush()
                     print(f'{agent:9} {level:16} {seed}: {row["status"]}',flush=True)
     summary = summarize(rows)

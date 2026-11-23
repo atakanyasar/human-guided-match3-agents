@@ -11,3 +11,6 @@ output/pdf/*.log
 output/pdf/*.zip
 output/evaluations/
 output/exports/
+
+# Offline weight fitting artifacts (datasets, candidates, iteration history)
+output/weight-tuning/

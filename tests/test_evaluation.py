@@ -26,3 +26,24 @@ class EvaluationTests(unittest.TestCase):
         result=bounded_episode('unknown','pilot','error',10)
         self.assertEqual(result['status'],'error')
         self.assertIn('Unknown agent',result['error'])
+
+    def test_parameter_variant_is_separate_and_traceable(self):
+        from agents.match3.greedy_v1.policy import load_parameters
+        from agents.match3.config import parameter_hash
+        original=load_parameters();candidate=load_parameters()
+        candidate['weights']['immediate_clear']=7
+        row=bounded_episode('greedy','pilot','variant-unit',20,1,candidate,'greedy-candidate')
+        self.assertEqual(row['status'],'lost')
+        self.assertEqual(row['agent'],'greedy-candidate')
+        self.assertEqual(row['policyAgent'],'greedy')
+        self.assertEqual(row['agentConfig']['parameterHash'],parameter_hash(candidate))
+        self.assertEqual(load_parameters(),original)
+
+    def test_seed_subset_is_explicit_and_deterministic(self):
+        from scripts.evaluate import select_seeds
+        splits={'train':['a','b','c']}
+        self.assertEqual(select_seeds(splits,'train',2),['a','b'])
+        self.assertEqual(select_seeds(splits,'train'),['a','b','c'])
+        for count in (0,-1,4,True):
+            with self.assertRaises(ValueError):select_seeds(splits,'train',count)
+        self.assertEqual(splits['train'],['a','b','c'])

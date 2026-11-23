@@ -201,3 +201,27 @@ alter its beam ordering or fallback scoring. Each registry entry selects its
 version-specific policy and parameter loader. Shared root files contain sensors,
 configuration parsing and dispatch only. Default `config.load_parameters()`
 loads `prior_v1/parameters.json` for callers that omit an explicit path.
+
+### Structural preparation sensors (V2.2)
+
+`Match3Features.structural_setup_context(action)` is an additive read-only API.
+It returns `supported`, existing/future special-creation opportunities, known-tile
+movements, source provenance and uncertainty metadata. Engine-facing extraction
+is in `pattern_sensors.py`. It projects known removals/gravity/cascades with
+unknown refill slots and never calls `step()` or samples replacement colors.
+Unsupported initial special actions and hidden curtains are explicit.
+
+V2.2 owns `human_v2_2/policy.py`, `parameters.json` and `patterns/`. Register new
+pure detectors through `patterns.PATTERNS`, then add their version-owned weights.
+Keep recognition separate from engine mechanics and score calculation. See
+`agent-reviews/human-rationale-v2.2.md` for the interface, examples and limitations.
+
+V2.2 weight fitting uses `python3 scripts/tune_weights.py --agent human-v2.2`.
+The extractor and runtime recheck both dispatch to the selected version with the
+same parameter snapshot. Cached datasets include the agent/policy identity and
+all engine/sensor/policy Python source hashes. V2 defaults remain unchanged.
+
+`focused_setup_contexts()` adds target/color-first route selection for V2.2.3.
+It returns local targets, contexts only for currently relevant candidate actions,
+and `targets/legalActions/candidateActions/validatedActions` counters. It does not
+replace or change the older exhaustive `structural_setup_context(action)` API.
