@@ -17,7 +17,7 @@ class AgentVersionLayoutTests(unittest.TestCase):
         seen=[]
         def evaluate(env,p):
             seen.append(p)
-            return {'id':'test'}
+            return {'id':'test','ranking':[]}
         with patch.dict(registry.IMPLEMENTATIONS,{'human-v2':(evaluate,lambda:parameters)}):
             run=registry.create_agent('human-v2')
             result=run(None)

@@ -1,5 +1,6 @@
 """Agent selection and episode-scoped configuration; each version owns its scoring and parameters."""
 from .config import load_parameters
+from .explanations import annotate
 from .prior_v1 import policy as prior_v1
 from .greedy_v1 import policy as greedy_v1
 from .random_v1 import policy as random_v1
@@ -8,8 +9,12 @@ from .human_v1 import policy as human_v1
 from .human_v2 import policy as human_v2
 from .human_v2_2 import policy as human_v2_2
 
-DEFAULT_AGENT = 'prior'
+from .human_v3 import policy as human_v3
+
+LATEST_AGENT = 'human-v3'
+DEFAULT_AGENT = LATEST_AGENT
 AGENTS = (
+    {'id': 'human-v3', 'name': 'Human rationales · v3'},
     {'id': 'human-v2.2', 'name': 'Human rationales · v2.2 (structural patterns)'},
     {'id': 'human-v2', 'name': 'Human rationales · v2 (no Prior)'},
     {'id': 'human-v1', 'name': 'Human rationales · v1'},
@@ -21,12 +26,13 @@ AGENTS = (
 
 
 def agent_options():
-    return [dict(item) for item in AGENTS]
+    return [dict(item,latest=item['id']==LATEST_AGENT) for item in AGENTS]
 
 
 # Each entry owns recommendation and parameter loading. Add future versions here
 # without modifying earlier versions or adding a dispatch conditional elsewhere.
 IMPLEMENTATIONS = {
+    'human-v3': (human_v3.recommend_human_v3, human_v3.load_parameters),
     'human-v2.2': (human_v2_2.recommend_human_v2_2, human_v2_2.load_parameters),
     'prior': (prior_v1.recommend, load_parameters),
     'greedy': (greedy_v1.recommend_greedy, greedy_v1.load_parameters),
@@ -38,17 +44,18 @@ IMPLEMENTATIONS = {
 
 
 def recommend_agent(agent_id, environment, parameters):
-    return IMPLEMENTATIONS[agent_id][0](environment, parameters)
+    return annotate(IMPLEMENTATIONS[agent_id][0](environment, parameters),agent_id)
 
 
-def create_agent(agent_id=DEFAULT_AGENT):
+def create_agent(agent_id='latest'):
+    if agent_id=='latest':agent_id=LATEST_AGENT
     if not isinstance(agent_id, str) or agent_id not in IMPLEMENTATIONS:
         raise ValueError('Unknown agent selection.')
     evaluate, load = IMPLEMENTATIONS[agent_id]
     parameters = load()
 
     def run(environment):
-        result = evaluate(environment, parameters)
+        result = recommend_agent(agent_id, environment, parameters)
         result['selectionId'] = agent_id
         return result
     return run

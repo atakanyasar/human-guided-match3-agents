@@ -50,7 +50,7 @@ def extract(episodes,parameters,agent_id='human-v2'):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--agent',choices=['human-v2','human-v2.2'],default='human-v2')
+    parser.add_argument('--agent',choices=['human-v2','human-v2.2','human-v3'],default='human-v2')
     parser.add_argument('--episode',action='append',help='Repeat to select curated training episodes.')
     parser.add_argument('--dataset',type=Path,help='Reuse a previously extracted frozen dataset.')
     parser.add_argument('--sweeps',type=int,default=300)

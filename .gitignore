@@ -14,3 +14,6 @@ output/exports/
 
 # Offline weight fitting artifacts (datasets, candidates, iteration history)
 output/weight-tuning/
+
+match3/tuning-status.json
+match3/tuning-status.tmp

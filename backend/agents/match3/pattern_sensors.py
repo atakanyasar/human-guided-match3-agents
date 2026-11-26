@@ -89,9 +89,10 @@ def context(environment,action):
     if action not in env.legal_actions():raise ValueError('Expected a legal action.')
     def unsupported(reason):return {'supported':False,'reason':reason,'opportunities':[]}
     if env.curtain and not env.curtain['open']:return unsupported('Hidden curtain cells.')
+    if env.has_collection_items or env.has_grouped_columns:return unsupported('Turtle/grouped-column projection requires a dedicated sensor.')
     deterministic={'rocket-h','rocket-v','bomb'}
     before=creation_opportunities(env)
-    origins=[[[r,c] if env.board[r][c] is not None else None for c in range(env.size)] for r in range(env.height)]
+    origins=[[[r,c] if env.board[r][c] is not None or env.obstacle_types[r][c]=='lantern' else None for c in range(env.size)] for r in range(env.height)]
     forced=set();initial_blast=set();consumed=set();preferred=[]
     if action['type']=='activate':
         at=action['at'];forced={at[0]*env.size+at[1]}
@@ -131,7 +132,7 @@ def context(environment,action):
         for i in sorted(affected):
             r,c=divmod(i,env.size)
             if env.covered(r,c):continue
-            if env.level_id=='royal-kingdom-69':
+            if env.uses_ivy:
                 if env.grass[r][c] and i in blasted:ivy.add((r,c))
                 if i in matched:
                     for j in env.neighbors(i):
@@ -147,12 +148,12 @@ def context(environment,action):
             if env.chains[r][c]:
                 if i in blasted:env.chains[r][c]=None;env.goal_cleared['chain']+=1
                 continue
-            if env.level_id!='royal-kingdom-69' and env.grass[r][c] and (i in matched or i in blasted):
+            if not env.uses_ivy and env.grass[r][c] and (i in matched or i in blasted):
                 env.grass[r][c]=max(0,env.grass[r][c]-1) or None
                 if not env.grass[r][c]:env.goal_cleared['grass']+=1
             if i not in made:
                 removed.add(i);env.board[r][c]=env.specials[r][c]=origins[r][c]=None
-        for j in sorted(hits):env.damage_obstacle(*divmod(j,env.size))
+        env.damage_wave(hits)
         for r,c in sorted(ivy):env.grass[r][c]=None;env.goal_cleared['ivy']+=1
         for i,kind in made.items():
             r,c=divmod(i,env.size);env.specials[r][c]=kind
@@ -160,10 +161,10 @@ def context(environment,action):
         for c in range(env.size):
             bottom=env.height-1
             while bottom>=0:
-                if env.locked(bottom,c):fallen[bottom][c]=origins[bottom][c];bottom-=1;continue
+                if env.gravity_blocked(bottom,c):fallen[bottom][c]=origins[bottom][c];bottom-=1;continue
                 top=bottom
-                while top>=0 and not env.locked(top,c):top-=1
-                values=[origins[r][c] for r in range(top+1,bottom+1) if env.board[r][c] is not None]
+                while top>=0 and not env.gravity_blocked(top,c):top-=1
+                values=[origins[r][c] for r in range(top+1,bottom+1) if env.board[r][c] is not None or env.obstacle_types[r][c]=='lantern']
                 for r,source in zip(range(bottom-len(values)+1,bottom+1),values):fallen[r][c]=source
                 bottom=top-1
         env.gravity();origins=fallen

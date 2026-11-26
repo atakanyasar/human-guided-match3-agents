@@ -45,3 +45,12 @@ def load_parameters(path=None):
 def parameter_hash(parameters):
     encoded = json.dumps(parameters, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def with_weights(parameters, weights):
+    """Validated ephemeral weight overrides for decision inspection."""
+    result=validate_parameters(parameters)
+    if not isinstance(weights,dict) or any(key not in result['weights'] for key in weights):
+        raise ValueError('Expected known weight names.')
+    result['weights'].update(weights)
+    return validate_parameters(result)

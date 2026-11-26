@@ -14,7 +14,16 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(result['selectionId'],option['id'])
             self.assertIn(result['preferredAction'],env.legal_actions())
             ids.add(result['id'])
-        self.assertEqual(len(ids),7)
+        self.assertEqual(len(ids),len(agent_options()))
         self.assertEqual(before,env.observe());self.assertEqual(rng,env.rng.getstate())
         for invalid in ('missing',None,[]):
             with self.assertRaises(ValueError):create_agent(invalid)
+
+    def test_default_and_latest_alias_resolve_to_latest_version(self):
+        from agents.match3.registry import LATEST_AGENT
+        e=Match3();e.reset('latest-agent')
+        default=create_agent()(e);latest=create_agent('latest')(e)
+        self.assertEqual(default,latest)
+        self.assertEqual(default['selectionId'],LATEST_AGENT)
+        self.assertEqual([x['id'] for x in agent_options() if x['latest']],[LATEST_AGENT])
+        self.assertEqual(create_agent('prior')(e)['selectionId'],'prior')

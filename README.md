@@ -37,7 +37,7 @@ See [rules](RULES.md) and [level provenance](docs/CANDY_CLASSIC_46.md).
 
 ## Agents
 
-- **Prior knowledge** (default): weighted first-effect estimates, authored without demonstrations.
+- **Prior knowledge**: weighted first-effect estimates, authored without demonstrations.
 - **Greedy**: immediate affected tile count.
 - **Random**: seeded random ranking of legal actions.
 - **Planning**: independently sampled two-ply search with beam-limited continuations;
@@ -68,7 +68,9 @@ parameter hash for reproducibility. Cross-version trajectories are not guarantee
 
 ```text
 backend/
-  match3.py            Environment rules
+  match3.py            Environment rules and resolution
+  mechanics/           Shared column damage and item gravity/collection
+  level_loader.py      Reference layout data and historical metadata
   server.py            Browser API, sessions and persistence
   recording.py         Compact disk serialization
   reasons.py           Explanation vocabulary
@@ -148,3 +150,20 @@ See the [developer method report](agent-reviews/weight-fitting-v2-method.md) and
 **Human rationales · v2.2** adds extensible preparation detectors over known-tile
 removal and gravity, without sampled setup rollouts. It has independent parameters
 and is selectable as `human-v2.2`. See [the pattern architecture and evidence](agent-reviews/human-rationale-v2.2.md).
+
+## Pending research experiments
+
+[Advisor suggestions and V3 planning — 24 November 2026](docs/research/advisor-experiments-2026-11-24.md)
+records the proposed critique of demonstrations, ten hidden-reference rationale
+inferences and ten new-case rationale generations. These experiments remain
+pending; manual LLM prompting is retained.
+
+**Kingdom 64** is available as a separate research adaptation: three shrinking
+columns, 34 lanterns, four falling turtles and 30 playable moves. See
+[layout, verified rules and adaptation limits](docs/KINGDOM_64.md).
+
+Live gameplay defaults to `latest` (currently untuned Human V2.2). The alias is
+resolved centrally by `LATEST_AGENT` in the registry. Saved games retain their
+board/RNG when their suggestion agent is upgraded; the configuration change is
+recorded in a linked continuation. Explicit older agents remain selectable for
+comparisons and historical evaluations.

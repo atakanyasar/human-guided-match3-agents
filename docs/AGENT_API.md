@@ -51,7 +51,7 @@ def score_move(features, parameters):
             + weights['adjacent_crates'] * features['adjacentObstacleCount'])
 ```
 
-Weights do not belong in helpers. The greedy baseline scores immediate tile count with seeded random ties. The default prior policy combines strategy contributions. Runtime snapshots expose features; compact disk records retain scores/contributions and episode-level configuration.
+Weights do not belong in helpers. The greedy baseline scores immediate tile count with seeded random ties. The prior policy combines strategy contributions; live gameplay defaults to the latest registered human policy. Runtime snapshots expose features; compact disk records retain scores/contributions and episode-level configuration.
 
 ## Additional obstacle sensor (environment 0.5+)
 
@@ -102,7 +102,7 @@ blocker hits intentionally overlap: the goal weight is an additional priority.
 `registry.py` lists available agents and constructs a fresh policy with frozen
 parameters per episode. Current selection IDs: `prior`, `greedy`, `random`, `planning`.
 Add new entries and factory dispatch there; keep scoring implementations in
-`policy.py`. `/api/start` accepts `agentId` (default `prior`) and returns the
+`policy.py`. `/api/start` accepts `agentId` (default latest agent) and returns the
 available agents. Each snapshot stores `selectionId`, policy version and parameter
 hash. The UI applies agent selection on Load/Restart, starting a new episode.
 
@@ -225,3 +225,21 @@ all engine/sensor/policy Python source hashes. V2 defaults remain unchanged.
 It returns local targets, contexts only for currently relevant candidate actions,
 and `targets/legalActions/candidateActions/validatedActions` counters. It does not
 replace or change the older exhaustive `structural_setup_context(action)` API.
+
+### Agent rationale labels (no LLM)
+
+`explanations.py` maps stable contribution IDs to human-readable rationale labels.
+The registry annotates each runtime ranking row with `agentReasons`: the top
+three positive weighted contributions, combining terms with the same reason ID.
+This is descriptive metadata only; actions, scores, ordering and policy IDs do
+not change. Labels explain positive scoring support, not a causal proof that a
+move is superior to every alternative. Unknown strategy IDs receive a neutral
+unmapped label rather than an invented rationale.
+
+The game suggestion cards, rejected-alternative previews and evaluation decision
+explorer display these labels. They are explicitly agent reasons, not user
+annotations; they are not auto-selected, copied to the custom vocabulary or
+written into human `rationaleInput`. Random/greedy/zero-positive cases are labeled
+as baselines or lack of positive contribution. A new scoring term should add its
+rationale mapping alongside its implementation. Showing these suggestions can
+influence human demonstrations; they are shown at the user's request.

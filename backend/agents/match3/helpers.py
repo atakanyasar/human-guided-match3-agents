@@ -167,7 +167,7 @@ class Match3Features:
             if not blast:
                 for item in self.adjacent_obstacles([r,c]):
                     y,x=item['position'];hits.add(('crate',y,x))
-        if self._environment.level_id=='royal-kingdom-69':
+        if self._environment.uses_ivy:
             for r,c in cells:
                 if blast:
                     if state['grass'][r][c]:hits.add(('ivy',r,c))
@@ -180,6 +180,16 @@ class Match3Features:
                         if kind=='birdhouse':hits.add(('owl',y,x))
                         if state['grass'][y][x]:hits.add(('ivy',y,x))
             hits={h for h in hits if h[0] not in ('grass','birdhouse')}
+        if not self._environment.uses_ivy and any(k in self._environment.goal_targets for k in ('column','lantern','turtle')):
+            for r,c in cells:
+                points=[[r,c]] if blast else [[r,c]]+self.neighbors([r,c])
+                for y,x in points:
+                    kind=state['obstacleTypes'][y][x]
+                    if not state['obstacles'][y][x] or kind not in ('column','lantern'):continue
+                    if kind=='column':
+                        from mechanics.columns import group_at as column_group
+                        hits.add(('column',column_group(self._environment,y,x),0))
+                    else:hits.add(('lantern',y,x))
         features.update(goalHitEstimate=sum(k in active for k,r,c in hits),
                         blockerHitEstimate=len(hits), movesLeft=state['moves'],
                         usesSpecial=bool(blast))
@@ -251,7 +261,7 @@ class Match3Features:
         f=self.human_strategy_features(action)
         s=self._observation
         active={g['type'] for g in s['goals'] if g['cleared']<g['target']}
-        kingdom=self._environment.level_id=='royal-kingdom-69'
+        kingdom=self._environment.uses_ivy
         contacts={}
         for r,c in f['affectedCells']:
             if s['covered'][r][c]:continue
@@ -261,8 +271,12 @@ class Match3Features:
                 direct=(y,x)==(r,c)
                 kind=s['obstacleTypes'][y][x]
                 layers=s['obstacles'][y][x] or 0
-                if layers and (f['usesSpecial'] and direct or not f['usesSpecial'] and kind in ('crate','lantern','birdhouse')):
-                    if kind!='birdhouse' or 'owl' in active:contacts[(kind,y,x)]=layers
+                if layers and (f['usesSpecial'] and direct or not f['usesSpecial'] and kind in ('crate','lantern','birdhouse','column')):
+                    if kind=='column':
+                        from mechanics.columns import group_at as column_group
+                        group=column_group(self._environment,y,x)
+                        contacts[(kind,group,0)]=len(self._environment.columns[group])
+                    elif kind!='birdhouse' or 'owl' in active:contacts[(kind,y,x)]=layers
                 if s['grass'][y][x] and (kingdom or direct):contacts[('ivy' if kingdom else 'grass',y,x)]=s['grass'][y][x]
                 if direct and f['usesSpecial'] and s['chains'][y][x]:contacts[('chain',y,x)]=1
         f['obstacleContacts']=len(contacts)
@@ -352,3 +366,8 @@ class Match3Features:
         if key not in self._cache:
             self._cache[key]=build(self._environment,self._actions,self.structural_setup_context)
         return deepcopy(self._cache[key])
+
+    def first_wave_geometry(self, action, features):
+        """Measure known first-fall geometry with unknown refills and local propeller hits."""
+        from .first_wave import geometry
+        return geometry(self._environment, action, features)

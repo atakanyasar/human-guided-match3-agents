@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 COLORS = ('coral', 'gold', 'mint', 'purple', 'blue')
-LAYERS = {'board', 'specials', 'obstacles', 'obstacleTypes', 'grass', 'chains', 'covered'}
+LAYERS = {'board', 'specials', 'obstacles', 'obstacleTypes', 'grass', 'chains', 'covered', 'turtles'}
 
 
 def compact_observation(observation):
@@ -17,6 +17,8 @@ def compact_observation(observation):
             cell = {}
             if s['obstacles'][r][c]:
                 cell.update(obstacle=s['obstacleTypes'][r][c] or 'crate', layers=s['obstacles'][r][c])
+            elif s.get('turtles') and s['turtles'][r][c]:
+                cell['item']='turtle'
             elif s['specials'][r][c]:
                 cell['special'] = s['specials'][r][c]
             elif color is not None:

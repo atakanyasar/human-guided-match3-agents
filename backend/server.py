@@ -12,10 +12,13 @@ from uuid import uuid4
 
 from match3 import Match3
 from agents.match3.prior_v1.policy import recommend, create_policy
-from agents.match3.registry import create_agent, agent_options, DEFAULT_AGENT
+from agents.match3.registry import create_agent, agent_options, DEFAULT_AGENT, recommend_agent
+from agents.match3.config import validate_parameters
+from episode_state import restore
 import reasons
 import evaluation_results
 import evaluation_replay
+import tuning_review
 import human_review
 from recording import compact_state, agent_config
 
@@ -36,6 +39,7 @@ class Session:
         self.environment=environment
         self.seed=str(seed)
         self.index=0
+        self.history_base=0
         environment.reset(self.seed)
         initial=self.snapshot()
         self.episode={'schemaVersion':2,'episodeId':uuid4().hex,'startedAt':now(),
@@ -43,9 +47,84 @@ class Session:
                       'agentConfig':agent_config(initial['agent']), 'initialStateId':'s0',
                       'states':[compact_state(initial)],'decisions':[]}
 
+    @classmethod
+    def resume(cls,identity, *, undo=False, agent_id=None):
+        def load(identity):
+            if not isinstance(identity,str) or len(identity)!=32 or any(c not in '0123456789abcdef' for c in identity):raise ValueError('Invalid episode ID.')
+            path=DATA/(identity+'.json')
+            if path.is_symlink():raise ValueError('Invalid saved episode path.')
+            saved=json.loads(path.read_text())
+            if saved.get('episodeId')!=identity:raise ValueError('Episode identity mismatch.')
+            return saved
+        saved=load(identity)
+        def history_length(episode):
+            count=len(episode['decisions']);seen=set()
+            while episode.get('continuation'):
+                if episode['episodeId'] in seen or len(seen)>=32:raise ValueError('Invalid continuation chain.')
+                seen.add(episode['episodeId']);link=episode['continuation']
+                count+=link['sourceStep'];episode=load(link['sourceEpisode'])
+            return count
+        total=history_length(saved);target=saved;target_step=len(saved['decisions'])
+        if undo:
+            if total==0:raise ValueError('No saved move to undo.')
+            seen=set()
+            while target_step==0:
+                if target['episodeId'] in seen:raise ValueError('Invalid continuation chain.')
+                seen.add(target['episodeId']);link=target['continuation']
+                target=load(link['sourceEpisode']);target_step=link['sourceStep']
+            target_step-=1
+        env=restore(target,target_step,load)
+        current=Match3(env.level_id);current.reset(env.seed)
+        history_base=total-(1 if undo else 0)
+        budget_delta=max(0,current.moves-(env.moves+history_base))
+        if budget_delta:
+            env.moves+=budget_delta
+            if env.status=='lost':env.status='playing'
+        if env.status!='playing':raise ValueError('This saved level has already ended.')
+        session=object.__new__(cls)
+        session.environment=env;session.seed=env.seed
+        session.history_base=total-(1 if undo else 0)
+        cfg=saved.get('agentConfig') or {};saved_agent=cfg.get('selectionId',DEFAULT_AGENT)
+        parameters=validate_parameters(cfg['parameters']) if cfg.get('parameters') else None
+        if agent_id is not None:session.agent=create_agent(agent_id)
+        elif parameters is None:session.agent=create_agent(saved_agent)
+        else:
+            def agent(environment):
+                result=recommend_agent(saved_agent,environment,parameters);result['selectionId']=saved_agent
+                return result
+            session.agent=agent
+        active_config=agent_config(session.agent(env))
+        agent_changed=any(active_config.get(key)!=cfg.get(key) for key in ('id','parameterHash','selectionId'))
+        session.agent_changed=agent_changed
+        migrated=env.metadata['version']!=current.metadata['version']
+        if migrated or undo or agent_changed or budget_delta:
+            # Preserve the exact saved board and RNG. Corrected gravity begins
+            # with the next confirmed move, not while merely reopening a record.
+            env.metadata=deepcopy(current.metadata)
+            env.directional_swaps=current.directional_swaps;env.stationary_lanterns=current.stationary_lanterns
+            session.index=0;initial=session.snapshot()
+            session.episode={'schemaVersion':2,'episodeId':uuid4().hex,'startedAt':now(),
+                'environment':deepcopy(env.metadata),'seed':session.seed,'agentConfig':agent_config(initial['agent']),
+                'initialStateId':'s0','states':[compact_state(initial)],'decisions':[],
+                'continuation':{'sourceEpisode':target['episodeId'],'sourceStep':target_step,
+                                'sourceEnvironmentVersion':target['environment']['version'],
+                                'mode':'undo-last-move' if undo else 'current-rules-from-saved-board' if migrated else 'move-budget-change' if budget_delta else 'agent-change'}}
+            if budget_delta:session.episode['continuation']['moveBudgetDelta']=budget_delta
+            if undo:
+                session.episode['undo']={'abandonedEpisode':identity,'decisionEpisode':target['episodeId'],
+                    'decisionIndex':target_step,'action':deepcopy(target['decisions'][target_step]['action']),'undoneAt':now()}
+            DATA.mkdir(parents=True,exist_ok=True)
+            path=DATA/(session.episode['episodeId']+'.json')
+            with path.open('x',encoding='utf8') as stream:json.dump(session.episode,stream,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+        else:
+            session.index=len(saved['decisions']);session.episode=deepcopy(saved)
+            session.history_base=total-session.index
+        return session,migrated
+
     def snapshot(self):
         return deepcopy({'environment':self.environment.metadata,'seed':self.seed,
-                         'step':self.index,'observation':self.environment.observe(),
+                         'step':self.index,'canUndo':self.index+self.history_base>0,
+                         'recordedMoves':self.index+self.history_base,'observation':self.environment.observe(),
                          'legalActions':self.environment.legal_actions(),
                          'outcome':self.environment.outcome(),
                          'agent':self.agent(self.environment) if self.agent else None})
@@ -158,6 +237,11 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'options':reasons.options(),'rejectionOptions':[o['text'] for o in reasons.options()]})
             except (OSError,ValueError):
                 self.send_json({'ok':False,'message':'Could not read reason options.'},500)
+        elif path=='/api/tuning-episodes':
+            try:
+                self.send_json({'episodes':tuning_review.episodes()})
+            except (OSError,ValueError):
+                self.send_json({'ok':False,'message':'No readable tuning episodes yet.'},404)
         elif path=='/api/human-episodes':
             self.send_json({'episodes':human_review.episodes()})
         elif path=='/api/export':
@@ -171,7 +255,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'episodes':len(data),'decisions':sum(len(e['decisions']) for e in data)})
             except (OSError,ValueError,KeyError):
                 self.send_json({'ok':False,'message':'Could not read record files.'},500)
-        elif path=='/' or path=='/index.html' or path in ('/app.js','/theme.css','/results.html','/results.js','/results.css','/replay.js') or (path.startswith('/assets/') and path.endswith('.svg') and '..' not in path):
+        elif path=='/' or path=='/index.html' or path in ('/app.js','/theme.css','/results.html','/results.js','/results.css','/replay.js','/tuning.html','/tuning-status.json') or (path.startswith('/assets/') and path.endswith('.svg') and '..' not in path):
             super().do_GET()
         else:
             self.send_error(404)
@@ -197,7 +281,12 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({'ok':False,'message':'Invalid JSON request.'},400)
             return
         path=urlsplit(self.path).path
-        if path=='/api/replay':
+        if path=='/api/tuning-replay':
+            try:
+                self.send_json(tuning_review.inspect(body))
+            except (OSError,ValueError,KeyError) as exc:
+                self.send_json({'ok':False,'message':str(exc)},400)
+        elif path=='/api/replay':
             try:
                 self.send_json(human_review.inspect(body) if 'humanEpisode' in body else evaluation_replay.inspect(body))
             except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
@@ -223,6 +312,36 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'ok':False,'message':str(exc)},400)
             except OSError:
                 self.send_json({'ok':False,'message':'Could not save the reason option to disk.'},500)
+        elif path=='/api/undo':
+            sid=body.get('sessionId');session=SESSIONS.get(sid) if isinstance(sid,str) else None
+            if session is None:
+                self.send_json({'ok':False,'message':'Resume the saved game before undoing.'},404)
+                return
+            if type(body.get('expectedStep')) is not int or body['expectedStep']!=session.index:
+                self.send_json({'ok':False,'message':'The game state has changed. Refresh before undoing.'},409)
+                return
+            try:
+                restored,_=Session.resume(sid,undo=True)
+                new_id=restored.episode['episodeId'];SESSIONS[new_id]=restored;SESSIONS.pop(sid,None)
+                self.send_json({'ok':True,'sessionId':new_id,'snapshot':restored.snapshot(),'agents':agent_options()})
+            except (OSError,ValueError,KeyError,TypeError) as exc:
+                self.send_json({'ok':False,'message':'Could not undo move: '+str(exc)},400)
+        elif path=='/api/resume':
+            try:
+                identity=body.get('episodeId')
+                if identity=='latest':
+                    candidates=[x for x in episodes() if x.get('schemaVersion')==2
+                        and x['environment'].get('levelId')==body.get('levelId')
+                        and x.get('states') and x['states'][-1].get('status')=='playing'
+                        and (x.get('decisions') or x.get('continuation'))]
+                    if not candidates:raise ValueError('No unfinished saved game for this level.')
+                    identity=max(candidates,key=lambda x:(DATA/(x['episodeId']+'.json')).stat().st_mtime)['episodeId']
+                session,migrated=Session.resume(identity,agent_id=body.get('agentId','latest'))
+                sid=session.episode['episodeId'];SESSIONS[sid]=session
+                self.send_json({'ok':True,'sessionId':sid,'snapshot':session.snapshot(),'agents':agent_options(),
+                                'resumed':True,'migrated':migrated,'agentChanged':session.agent_changed,'sourceEpisode':identity})
+            except (OSError,ValueError,KeyError,TypeError) as exc:
+                self.send_json({'ok':False,'message':'Could not resume saved game: '+str(exc)},400)
         elif path=='/api/start':
             seed=body.get('seed','pilot-001')
             if not isinstance(seed,str) or len(seed)>200:

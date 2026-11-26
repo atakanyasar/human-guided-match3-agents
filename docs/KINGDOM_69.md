@@ -39,3 +39,12 @@ python3 scripts/evaluate.py --agents human-v1 --levels royal-kingdom-69 --split 
 ```
 
 This is an adaptation benchmark, not evidence of performance on official Level 69.
+
+## Falling-lantern correction (environment 0.12.0)
+
+Lanterns are gravity-carried items, not fixed solids. Their type and remaining
+hit layers move together; two-hit adjacency/blast damage is unchanged. Segments
+are bounded by fixed solids, overlays and absent cells, not by movable lanterns.
+Historical 0.9.0/0.10.0 recordings replay with stationary lanterns to preserve
+saved states. Earlier benchmark numbers therefore describe the old environment,
+not the corrected one. No historical records are rewritten.

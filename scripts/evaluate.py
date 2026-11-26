@@ -19,7 +19,7 @@ from match3 import Match3
 from agents.match3.registry import agent_options, create_agent, recommend_agent
 from agents.match3.config import load_parameters, parameter_hash
 
-LEVELS = ('candy-46-royal', 'pilot', 'curtain-garden', 'royal-kingdom-69')
+LEVELS = ('candy-46-royal', 'pilot', 'curtain-garden', 'royal-kingdom-69', 'royal-kingdom-64')
 
 
 def run_episode(agent_id, level, seed, move_limit=100, parameters=None):

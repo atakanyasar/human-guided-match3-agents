@@ -922,5 +922,20 @@
     "ivy": "https://dreamgames.helpshift.com/hc/en/6-royal-kingdom-1676903479/faq/198-ivy-vines/",
     "box": "https://dreamgames.helpshift.com/hc/en/6-royal-kingdom-1676903479/faq/194-box/",
     "birdhouse": "https://dreamgames.helpshift.com/hc/en/6-royal-kingdom-1676903479/faq/197-birdhouse/"
+  },
+  "runtime": {
+    "name": "Kingdom 69 \u00b7 research adaptation",
+    "versions": {
+      "current": "0.12.0",
+      "stationary": "0.10.0",
+      "directional": "0.9.0"
+    },
+    "rules": {
+      "current": "9x11 masked board; 29 moves; lantern 25, crate 16, ivy 28, owl 40. Lanterns take two hits. Adjacent matches or direct blasts hit lanterns, crates, birdhouses and ivy once per wave. Birdhouses release one owl per hit until global quota; houses remain solid. Ivy locks an underlying tile until removed. Unknown tiles and refill use five prototype colors. Segments refill independently across holes/solid items. Existing prototype power-ups apply, not exact Royal Kingdom rules. Lanterns fall under gravity and retain their remaining hit layers.",
+      "stationary": "9x11 masked board; 29 moves; lantern 25, crate 16, ivy 28, owl 40. Lanterns take two hits. Adjacent matches or direct blasts hit lanterns, crates, birdhouses and ivy once per wave. Birdhouses release one owl per hit until global quota; houses remain solid. Ivy locks an underlying tile until removed. Unknown tiles and refill use five prototype colors. Segments refill independently across holes/solid items. Existing prototype power-ups apply, not exact Royal Kingdom rules.",
+      "directional": "9x11 masked board; 29 moves; lantern 25, crate 16, ivy 28, owl 40. Lanterns take two hits. Adjacent matches or direct blasts hit lanterns, crates, birdhouses and ivy once per wave. Birdhouses release one owl per hit until global quota; houses remain solid. Ivy locks an underlying tile until removed. Unknown tiles and refill use five prototype colors. Segments refill independently across holes/solid items. Existing prototype power-ups apply, not exact Royal Kingdom rules."
+    },
+    "overlay": "ivy",
+    "adaptation": true
   }
 }

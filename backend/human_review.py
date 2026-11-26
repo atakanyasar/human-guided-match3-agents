@@ -30,23 +30,20 @@ def inspect(body, *, parameters=None, agent_id='human-v2'):
     if x.get('schemaVersion')!=2:raise ValueError('Only schema-v2 human episodes are supported.')
     decisions=x['decisions']
     if type(step) is not int or not 0<=step<len(decisions):raise ValueError('Invalid human decision index.')
-    env=Match3(x['environment']['levelId'],directional_swaps=x['environment']['version'] in ('0.8.0','0.9.0'));env.reset(x['seed'])
-    if env.metadata['version']!=x['environment']['version']:raise ValueError('Environment version mismatch.')
-    for d in decisions[:step]:
-        if not env.step(d['action'])['ok']:raise ValueError('Recorded trajectory cannot be reconstructed.')
-    d=decisions[step];saved=next(s for s in x['states'] if s['id']==d['beforeStateId'])
-    observation=compact_observation(env.observe())
-    # Legacy rectangular boards predate the optional absent-cell mask.
-    if 'absent' not in saved['observation'] and not any(any(row) for row in observation.get('absent',[])):
-        observation.pop('absent',None)
-    if observation!=saved['observation']:raise ValueError('Reconstructed state differs from saved human observation.')
+    from episode_state import restore
+    env=restore(x,step,read_episode)
+    d=decisions[step]
     env.directional_swaps=False
-    from agents.match3.registry import IMPLEMENTATIONS
-    if agent_id not in ('human-v2','human-v2.2'):raise ValueError('Unsupported human-review agent.')
+    from agents.match3.registry import IMPLEMENTATIONS, recommend_agent
+    if agent_id not in ('human-v2','human-v2.2','human-v3'):raise ValueError('Unsupported human-review agent.')
     recommend,load=IMPLEMENTATIONS[agent_id]
-    result=recommend(env,load() if parameters is None else parameters);ranking=result['ranking']
+    from agents.match3.config import with_weights
+    from copy import deepcopy
+    original_parameters=deepcopy(load() if parameters is None else parameters)
+    parameters=with_weights(original_parameters,body.get('weights',{}))
+    result=recommend_agent(agent_id,env,parameters);ranking=result['ranking']
     human=next((r for r in ranking if r['action']==canonical_action(d['action'])),None)
     if human is None:raise ValueError('Human action is not legal in the reconstructed state.')
     best=ranking[0];hm={t['id']:t for t in human['contributions']};am={t['id']:t for t in best['contributions']}
     comparison=[{'id':key,'human':hm[key]['score'],'agent':am[key]['score'],'difference':hm[key]['score']-am[key]['score'],'weight':hm[key]['weight'],'humanValue':hm[key]['value'],'agentValue':am[key]['value']} for key in hm]
-    return {'ok':True,'observation':env.observe(),'status':env.status,'ranking':ranking,'policyId':result['id'],'recordedAction':canonical_action(d['action']),'step':step,'branchLength':0,'totalSteps':len(decisions),'seed':x['seed'],'agent':agent_id,'note':agent_id+' with supplied/current weights and unordered swaps evaluated on the verified recorded human state; not the agent shown during collection. Positive difference favors the human choice.', 'humanReview':{'reason':d.get('rationale',''),'rejectedAlternatives':d.get('rejectedAlternatives',[]),'humanAction':human['action'],'agentAction':best['action'],'humanScore':human['score'],'agentScore':best['score'],'rank':ranking.index(human)+1,'agreement':human['action']==best['action'],'terms':comparison,'humanFeatures':human['features'],'agentFeatures':best['features']}}
+    return {'ok':True,'parameters':parameters,'originalParameters':original_parameters,'observation':env.observe(),'status':env.status,'ranking':ranking,'policyId':result['id'],'recordedAction':canonical_action(d['action']),'step':step,'branchLength':0,'totalSteps':len(decisions),'seed':x['seed'],'agent':agent_id,'note':agent_id+' with supplied/current weights and unordered swaps evaluated on the verified recorded human state; not the agent shown during collection. Positive difference favors the human choice.', 'humanReview':{'reason':d.get('rationale',''),'rejectedAlternatives':d.get('rejectedAlternatives',[]),'humanAction':human['action'],'agentAction':best['action'],'humanScore':human['score'],'agentScore':best['score'],'rank':ranking.index(human)+1,'agreement':human['action']==best['action'],'terms':comparison,'humanFeatures':human['features'],'agentFeatures':best['features']}}

@@ -26,3 +26,7 @@ body{background:radial-gradient(ellipse at 50% 0,#477cdc 0,#2553a5 45%,#162e6f 1
 #cancel-selection{margin-bottom:10px}#cancel-selection[hidden]{display:none}
 
 .reason-chip[aria-pressed=true]{background:#cce8b9;border-color:#79ae54;color:#24451c}
+/* Multi-cell columns retain a continuous shaft through grid spacing. */
+.tile.column-cell{background:#eee3cd;border-radius:0;box-shadow:none;overflow:visible}.tile.column-cell>img{position:absolute;top:-4px;left:0;width:100%;height:calc(100% + 8px);max-height:none;object-fit:fill;filter:none}
+
+.agent-visual-choices .agent-choice{display:flex;flex-direction:column;gap:7px;align-items:stretch;text-align:left;flex:1 1 220px}.agent-reasons{display:flex;flex-direction:column;gap:4px;font-size:12px;line-height:1.4;font-weight:400;color:inherit}.agent-reasons-label{font-size:10px;text-transform:uppercase;letter-spacing:.06em;opacity:.8;font-weight:700}.alternative-card>.agent-reasons{margin:8px 0}
