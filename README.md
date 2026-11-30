@@ -162,7 +162,7 @@ pending; manual LLM prompting is retained.
 columns, 34 lanterns, four falling turtles and 30 playable moves. See
 [layout, verified rules and adaptation limits](docs/KINGDOM_64.md).
 
-Live gameplay defaults to `latest` (currently untuned Human V2.2). The alias is
+Live gameplay defaults to `latest` (currently Human V3.4). The alias is
 resolved centrally by `LATEST_AGENT` in the registry. Saved games retain their
 board/RNG when their suggestion agent is upgraded; the configuration change is
 recorded in a linked continuation. Explicit older agents remain selectable for

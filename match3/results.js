@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const names={'human-v3':'Human rationales v3','human-v2.2':'Human rationales v2.2 · untuned', 'human-v2.2-fitted':'Human rationales v2.2 · fitted','human-v2':'Human rationales v2', 'human-v1':'Human rationales v1',random:'Random',greedy:'Greedy',prior:'Prior knowledge',planning:'Planning'};
+const names={'human-v3.4':'Human rationales v3.4','human-v3':'Human rationales v3','human-v2.2':'Human rationales v2.2 · untuned', 'human-v2.2-fitted':'Human rationales v2.2 · fitted','human-v2':'Human rationales v2', 'human-v1':'Human rationales v1',random:'Random',greedy:'Greedy',prior:'Prior knowledge',planning:'Planning'};
 let data=null,downloadUrl=null,requestId=0;
 const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
 async function get(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('Could not load evaluation artifacts.');return r.json();}

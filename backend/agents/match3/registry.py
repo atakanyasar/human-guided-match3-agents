@@ -11,9 +11,12 @@ from .human_v2_2 import policy as human_v2_2
 
 from .human_v3 import policy as human_v3
 
-LATEST_AGENT = 'human-v3'
+from .human_v3_4 import policy as human_v3_4
+
+LATEST_AGENT = 'human-v3.4'
 DEFAULT_AGENT = LATEST_AGENT
 AGENTS = (
+    {'id':'human-v3.4','name':'Human rationales · v3.4'},
     {'id': 'human-v3', 'name': 'Human rationales · v3'},
     {'id': 'human-v2.2', 'name': 'Human rationales · v2.2 (structural patterns)'},
     {'id': 'human-v2', 'name': 'Human rationales · v2 (no Prior)'},
@@ -32,6 +35,7 @@ def agent_options():
 # Each entry owns recommendation and parameter loading. Add future versions here
 # without modifying earlier versions or adding a dispatch conditional elsewhere.
 IMPLEMENTATIONS = {
+    'human-v3.4': (human_v3_4.recommend_human_v3_4, human_v3_4.load_parameters),
     'human-v3': (human_v3.recommend_human_v3, human_v3.load_parameters),
     'human-v2.2': (human_v2_2.recommend_human_v2_2, human_v2_2.load_parameters),
     'prior': (prior_v1.recommend, load_parameters),

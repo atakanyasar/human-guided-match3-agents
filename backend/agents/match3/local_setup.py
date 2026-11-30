@@ -2,7 +2,14 @@
 from copy import deepcopy
 
 
-def targets(env):
+def disco_gap(colors):
+    """A stable five-cell disco preparation has the form a a x a a."""
+    return (len(colors)==5 and colors[0] not in (None,-1)
+            and colors[0]==colors[1]==colors[3]==colors[4]
+            and colors[2]!=colors[0])
+
+
+def targets(env, *, centered_disco=False):
     """One missing normal-color cell in a line, square, or connected T/L/cross."""
     shapes=[]
     for n,kind in ((4,'rocket-v'),(5,'color')):
@@ -22,6 +29,7 @@ def targets(env):
                 seen.add((kind,cells))
                 if any(not env.valid([y,x]) or env.locked(y,x) for y,x in cells):continue
                 colors=[env.match_color(y,x) for y,x in cells]
+                if centered_disco and kind=='color' and not disco_gap(colors):continue
                 for color in set(colors)-{None}:
                     if colors.count(color)!=len(cells)-1:continue
                     gap=cells[next(i for i,v in enumerate(colors) if v!=color)]
@@ -72,14 +80,14 @@ def affected_cells(environment,action):
     return {divmod(i,env.size) for i in affected if not env.covered(*divmod(i,env.size))}
 
 
-def build(environment,actions,validate):
+def build(environment,actions,validate,*,centered_disco=False):
     """Find existing clearers for local focused-color routes, then validate only those.
 
     Routes use one existing swap (optionally moving a donor to the next column)
     and downward gravity, then at most one final swap. No new cleaner/swap is
     searched for on future boards. Unknown refill colors never supply a donor.
     """
-    env=environment;focus=targets(env);indexed={};routes={}
+    env=environment;focus=targets(env,centered_disco=centered_disco);indexed={};routes={}
     footprints=[]
     # With no incomplete formation there is no setup to validate.
     if any(not t['directSources'] for t in focus):

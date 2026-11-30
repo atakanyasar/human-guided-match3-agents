@@ -5,6 +5,10 @@ New strategies should add their reason mapping here alongside the policy change.
 """
 
 REASONS={
+    'disco_swap_setup':('disco-swap','Leave a known tile ready to swap into a five-tile line.'),
+    'disco_neighbor_clear':('disco-space','Clear space beside a surviving disco ball.'),
+    'landed_reach_gain':('landed-reach','Create a power-up with better obstacle reach after gravity.'),
+    'created_combo':('new-combo','Create a power-up that lands beside another power-up.'),
     'combo_setup':('combo-setup','Bring a power-up next to the disco ball after the fall.'),
     'combo_approach':('approach','Reduce the distance to a disco combo after the fall.'),
     'powerup_drop':('drop','Drop a power-up where it can hit more obstacles.'),

@@ -30,3 +30,7 @@ body{background:radial-gradient(ellipse at 50% 0,#477cdc 0,#2553a5 45%,#162e6f 1
 .tile.column-cell{background:#eee3cd;border-radius:0;box-shadow:none;overflow:visible}.tile.column-cell>img{position:absolute;top:-4px;left:0;width:100%;height:calc(100% + 8px);max-height:none;object-fit:fill;filter:none}
 
 .agent-visual-choices .agent-choice{display:flex;flex-direction:column;gap:7px;align-items:stretch;text-align:left;flex:1 1 220px}.agent-reasons{display:flex;flex-direction:column;gap:4px;font-size:12px;line-height:1.4;font-weight:400;color:inherit}.agent-reasons-label{font-size:10px;text-transform:uppercase;letter-spacing:.06em;opacity:.8;font-weight:700}.alternative-card>.agent-reasons{margin:8px 0}
+
+#live-weight-fields{max-height:380px;overflow:auto;margin:12px 0}
+.live-weight-row{display:grid;grid-template-columns:minmax(0,1fr) 85px;gap:10px;align-items:center;font-size:12px}
+.live-weight-row input{margin:4px 0;padding:6px;min-width:0}

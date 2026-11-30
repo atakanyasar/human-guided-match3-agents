@@ -9,7 +9,7 @@ STRATEGIES=('combo_setup','combo_approach','combo_loss','powerup_drop','color_re
 def load_parameters():
     return _load_parameters(Path(__file__).with_name("parameters.json"))
 
-POLICY_ID = 'human-rationale-v3'
+POLICY_ID = 'human-rationale-v3.0.2'
 
 
 def base_contributions(f, p, opportunity):
@@ -45,12 +45,12 @@ def recommend_human_v3(environment, parameters=None):
     """Version-owned rationale scoring plus extensible structural preparation evidence."""
     parameters=load_parameters() if parameters is None else parameters
     sensor=Match3Features(environment);rng=random.Random(sensor.tie_break_seed())
-    rows=[{'action':a,'features':sensor.rationale_features(a),'randomScore':rng.random()} for a in sensor.legal_actions()]
+    rows=[{'action':a,'features':sensor.rationale_features(a,grouped_targets=True),'randomScore':rng.random()} for a in sensor.legal_actions()]
     t=parameters['thresholds'];calls=0
     from .patterns import detect, PATTERNS
-    focused=sensor.focused_setup_contexts()
+    focused=sensor.focused_setup_contexts(centered_disco=True)
     for row in rows:
-        rockets=sensor.created_rocket_activation_options(row['action'])
+        rockets=sensor.created_rocket_activation_options(row['action'],grouped_targets=True)
         row['features']['createdRocketActivations']=rockets
         row['features']['createdRocketReach']=max((x['bestObstacleReach'] for x in rockets),default=0)
         context=focused['contexts'].get(repr(row['action']),

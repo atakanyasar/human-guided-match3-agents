@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Headless paired-seed benchmark. Never writes human demonstration records."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
 import hashlib
 import json
@@ -118,14 +119,21 @@ def select_seeds(splits,split,count=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--agents',nargs='+',choices=[a['id'] for a in agent_options()],default=['random','greedy','prior','planning'])
+    parser.add_argument('--variants-only',action='store_true',help='Evaluate only explicitly supplied parameter variants.')
     parser.add_argument('--variant',action='append',default=[],metavar='LABEL=AGENT=PARAMETERS_JSON',help='Additional independently named parameter variant; source agent remains unchanged.')
     parser.add_argument('--levels',nargs='+',choices=LEVELS,default=['candy-46-royal'])
     parser.add_argument('--split',choices=['smoke','train','validation','test'],default='smoke')
+    parser.add_argument('--seed-prefix',help='Use a new explicitly named seed batch instead of saved split seeds.')
+    parser.add_argument('--workers',type=int,default=1,help='Concurrent isolated episodes.')
     parser.add_argument('--seed-count',type=int,help='Use the first N seeds of the selected split.')
     parser.add_argument('--timeout',type=float,default=180,help='Maximum seconds per episode, including worker startup.')
     parser.add_argument('--move-limit',type=int,default=100,help='Evaluation-only move limit; default 100.')
     parser.add_argument('--output',type=Path,help='New directory; existing directories are never overwritten.')
     args = parser.parse_args()
+    if args.variants_only:
+        args.agents=[]
+        if not args.variant:parser.error('--variants-only requires a variant')
+    if args.workers<1:parser.error('--workers must be positive')
     if args.move_limit<=0:parser.error('--move-limit must be positive')
     if not 0 < args.timeout < float('inf'):parser.error('--timeout must be positive and finite')
     variants=[]
@@ -139,25 +147,29 @@ def main():
     splits = json.loads((ROOT/'evaluation/seeds.json').read_text())
     seeds = [s for values in splits.values() for s in values]
     if len(seeds) != len(set(seeds)):parser.error('Seed splits overlap.')
-    try:selected_seeds=select_seeds(splits,args.split,args.seed_count)
+    try:
+        if args.seed_prefix:
+            if args.seed_count is None or args.seed_count<1:raise ValueError('Custom seeds require a positive --seed-count.')
+            selected_seeds=[args.seed_prefix+'-'+str(i+1).zfill(3) for i in range(args.seed_count)]
+            if set(selected_seeds)&set(seeds):raise ValueError('Custom batch overlaps configured seeds.')
+        else:selected_seeds=select_seeds(splits,args.split,args.seed_count)
     except ValueError as exc:parser.error(str(exc))
     output = args.output or ROOT/'output/evaluations'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True,exist_ok=False)
-    manifest = dict(schemaVersion=1, startedAt=datetime.now(timezone.utc).isoformat(), split=args.split,
-                    seeds=selected_seeds, agents=args.agents+[v['label'] for v in variants], variants=variants, levels=args.levels,
+    manifest = dict(schemaVersion=1, startedAt=datetime.now(timezone.utc).isoformat(), split='custom' if args.seed_prefix else args.split,
+                    seedPrefix=args.seed_prefix,workers=args.workers,seeds=selected_seeds, agents=args.agents+[v['label'] for v in variants], variants=variants, levels=args.levels,
                     moveLimit=args.move_limit, timeoutSeconds=args.timeout, provenance=provenance(),
                     budgetNote='Natural agent budgets; planning uses extra simulations. Not an equal-compute comparison.')
     (output/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     rows = []
-    with (output/'episodes.jsonl').open('w') as stream:
-        for level in args.levels:
-            for seed in selected_seeds:
-                entries=[dict(agent=a,label=a,parameters=None) for a in args.agents]+variants
-                for variant in entries:
-                    agent=variant['label']
-                    row = bounded_episode(variant['agent'],level,seed,args.timeout,args.move_limit,variant['parameters'],agent); rows.append(row)
-                    stream.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n');stream.flush()
-                    print(f'{agent:9} {level:16} {seed}: {row["status"]}',flush=True)
+    entries=[dict(agent=a,label=a,parameters=None) for a in args.agents]+variants
+    with (output/'episodes.jsonl').open('w') as stream, ThreadPoolExecutor(max_workers=args.workers) as pool:
+        futures=[pool.submit(bounded_episode,v['agent'],level,seed,args.timeout,args.move_limit,v['parameters'],v['label'])
+                 for level in args.levels for seed in selected_seeds for v in entries]
+        for future in as_completed(futures):
+            row=future.result();rows.append(row)
+            stream.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n');stream.flush()
+            print(f"{row['agent']:9} {row['level']:16} {row['seed']}: {row['status']}",flush=True)
     summary = summarize(rows)
     (output/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False)+'\n')
     with (output/'summary.csv').open('w',newline='') as stream:

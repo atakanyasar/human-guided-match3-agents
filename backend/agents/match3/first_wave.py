@@ -1,6 +1,7 @@
 """Visible first-wave geometry. Stop before cascades and mark refills unknown."""
 from copy import deepcopy
 from mechanics.columns import group_at
+from .local_setup import disco_gap
 
 
 class _Settled(Exception):
@@ -43,14 +44,20 @@ def _gaps(env):
                 if any(env.locked(y,x) or env.turtles[y][x] or env.specials[y][x] for y,x in cells):
                     continue
                 colors=[env.match_color(y,x) for y,x in cells]
-                for color in set(colors)-{None,-1}:
-                    if colors.count(color)==4:
-                        gap=next(p for p,v in zip(cells,colors) if v!=color)
-                        gaps.add((r,c,dr,dc,color,gap))
+                if disco_gap(colors):
+                    gaps.add((r,c,dr,dc,colors[0],cells[2]))
     return gaps
 
 
-def geometry(environment, action, features):
+def _donors(env, gap):
+    _, _, dr, dc, color, (r, c) = gap
+    return {(y, x) for sign in (-1, 1)
+            for y, x in [(r + sign * dc, c + sign * dr)]
+            if env.valid([y, x]) and env.match_color(y, x) == color
+            and not env.turtles[y][x]}
+
+
+def geometry(environment, action, features, *, decision_details=False):
     if environment.curtain and not environment.curtain['open']:
         return {}
     if features['colorCombo'] or features['ordinaryCombo']:
@@ -64,7 +71,15 @@ def geometry(environment, action, features):
         env.specials[point[0]][point[1]]=tracked
     # Only the propeller's local blast is predictable.
     env.target=lambda *args: None
+    cleared_neighbors = set()
     def first_fall():
+        if decision_details:
+            for (r, c), kind in before.items():
+                if kind != 'color':
+                    continue
+                for y, x in ((r-1,c),(r+1,c),(r,c-1),(r,c+1)):
+                    if env.valid([y,x]) and environment.board[y][x] is not None and env.board[y][x] is None:
+                        cleared_neighbors.add((y,x))
         env.rng.randrange=lambda *args: -1
         env.__class__.gravity(env)
         raise _Settled
@@ -80,6 +95,19 @@ def geometry(environment, action, features):
         if origin and point[0]>origin[0] and kind in ('rocket-h','rocket-v','bomb'):
             gains.append(_reach(env,kind,point)-_reach(environment,kind,origin))
     remaining=_gaps(env)
-    return dict(beforeDistance=_distance(before),afterDistance=_distance(after),
+    details = {}
+    if decision_details:
+        created = {point: kind for point, kind in after.items() if not hasattr(kind, 'origin')}
+        old_ready = {gap for gap in old_gaps if _donors(environment, gap)}
+        ready = {gap for gap in remaining if _donors(env, gap)}
+        details = dict(
+            newDiscoSwap=bool(ready - old_ready),
+            lostDiscoCandidates=len(old_gaps - remaining),
+            discoNeighborsCleared=len(cleared_neighbors) if 'color' in after.values() else 0,
+            createdReach=max((_reach(env, kind, point) for point, kind in created.items()
+                              if kind in ('rocket-h','rocket-v','bomb')), default=0),
+            createdAdjacent=any(abs(r-y)+abs(c-x)==1 for r,c in created for y,x in after),
+        )
+    return dict(**details, beforeDistance=_distance(before),afterDistance=_distance(after),
                 reachGain=max([0]+gains),lostWindow=bool(old_gaps and not remaining),
                 refillWindow=any(env.board[y][x]==-1 for *_,(y,x) in remaining))

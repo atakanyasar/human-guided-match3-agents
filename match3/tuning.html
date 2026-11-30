@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Weight search</title>
 <link rel="stylesheet" href="results.css"><main><header><a href="results.html">← Results</a></header>
 <h1>V3 weight search</h1><p><a href="results.html">Inspect tuning games and decisions →</a></p><p id="status">Loading…</p><progress id="progress" max="1" value="0" style="width:100%"></progress>
-<p id="detail"></p><p>The total and remaining time are upper estimates. Unchanged incumbent values are skipped. The estimate improves as episodes finish.</p>
+<p id="detail"></p><p id="method"></p><p>Failures count as 100 moves in the displayed means. Compare incumbent and candidate within the same row, where seeds match. Different rows use different seed batches.</p>
 <div class="scroll"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div></main>
 <script>
 async function refresh(){
@@ -9,14 +9,32 @@ try{
  const r=await fetch('tuning-status.json',{cache:'no-store'});if(!r.ok)throw Error('Search has not published progress yet.');
  const s=await r.json();const stale=(Date.now()-Date.parse(s.updatedAt))/1000;
  document.getElementById('status').textContent=s.complete?'Search complete':stale>240?'No recent update — check worker status':s.stage;
- document.getElementById('progress').max=s.maximumEpisodes;document.getElementById('progress').value=s.completedEpisodes;
+ const timed=s.mode==='random-paired';
+ document.getElementById('progress').max=timed?s.timeBudgetSeconds:s.maximumEpisodes;
+ document.getElementById('progress').value=timed?s.elapsedSeconds:s.completedEpisodes;
+ document.getElementById('method').textContent=timed?'Fresh paired seeds per comparison · '+s.seedsPerLevel+' screening seeds per level · '+(s.confirmationSeeds||0)+' additional confirmation seeds per level · accept only when neither level regresses · continuing improvements extend the same weight direction.':'';
  const minutes=x=>x==null?'calculating':Math.ceil(x/60)+' min';
- document.getElementById('detail').textContent=s.completedEpisodes+' episodes completed / at most '+s.maximumEpisodes+' · '+(s.workers||1)+' workers · elapsed '+minutes(s.elapsedSeconds)+' · remaining upper estimate '+minutes(s.remainingUpperSeconds)+' · updated '+new Date(s.updatedAt).toLocaleTimeString();
+ document.getElementById('detail').textContent=s.completedEpisodes+' episodes completed'+(timed?'':' / at most '+s.maximumEpisodes)+' · '+(s.workers||1)+' workers · elapsed '+minutes(s.elapsedSeconds)+' · remaining upper estimate '+minutes(s.remainingUpperSeconds)+' · updated '+new Date(s.updatedAt).toLocaleTimeString();
  const trials=s.trials||[],keys=trials.length?Object.keys(trials[0].weights):[];
+ const levels=timed?s.levels:[];
  const head=document.getElementById('head');head.replaceChildren();const hr=document.createElement('tr');
- for(const label of ['Trial',...keys,'Moves (loss = 100)','Failures']){const th=document.createElement('th');th.textContent=label;hr.append(th);}head.append(hr);
+ for(const label of ['Trial',...(timed?['Decision',...levels.map(l=>l+' incumbent → candidate')]:[]),...keys,'Moves (loss = 100)','Failures']){const th=document.createElement('th');th.textContent=label;hr.append(th);}head.append(hr);
  const rows=document.getElementById('rows');rows.replaceChildren();
- for(const t of trials){const tr=document.createElement('tr');for(const [i,v] of [t.stage,...keys.map(k=>t.weights[k]),t.objective[1].toFixed(2),t.objective[0]].entries()){const td=document.createElement('td');td.textContent=v;if(i>0&&i<=keys.length)td.style.background='hsl(210 60% '+Math.max(35,95-Number(v)*2)+'%)';if(i===keys.length+1)td.style.background='hsl('+Math.max(0,120-t.objective[1])+' 55% 85%)';tr.append(td);}rows.append(tr);}
+ for(const t of trials){
+   const tr=document.createElement('tr');
+   const comparisons=timed?levels.map(l=>{
+     const a=t.incumbentResults[l],b=t.levelResults[l];
+     return a.meanMoves.toFixed(2)+' → '+b.meanMoves.toFixed(2)+' | '+b.episodes+' seeds | failures '+a.failures+' → '+b.failures;
+   }):[];
+   const prefix=[t.stage,...(timed?[t.accepted?'Accepted after confirmation':t.confirmation?'Rejected in confirmation':'Rejected in screening',...comparisons]:[])];
+   const values=[...prefix,...keys.map(k=>t.weights[k]),t.objective[1].toFixed(2),t.objective[0]];
+   values.forEach((v,i)=>{
+     const td=document.createElement('td');td.textContent=v;
+     if(i>=prefix.length&&i<prefix.length+keys.length)td.style.background='hsl(210 60% '+Math.max(35,95-Number(v)*2)+'%)';
+     if(timed&&i===1)td.style.background=t.accepted?'#bbebd1':'#f0d6cd';
+     tr.append(td);
+   });rows.append(tr);
+ }
 }catch(e){document.getElementById('status').textContent=e.message;}
 }
 refresh();setInterval(refresh,5000);

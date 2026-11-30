@@ -35,7 +35,7 @@ def inspect(body, *, parameters=None, agent_id='human-v2'):
     d=decisions[step]
     env.directional_swaps=False
     from agents.match3.registry import IMPLEMENTATIONS, recommend_agent
-    if agent_id not in ('human-v2','human-v2.2','human-v3'):raise ValueError('Unsupported human-review agent.')
+    if agent_id not in ('human-v2','human-v2.2','human-v3','human-v3.4'):raise ValueError('Unsupported human-review agent.')
     recommend,load=IMPLEMENTATIONS[agent_id]
     from agents.match3.config import with_weights
     from copy import deepcopy

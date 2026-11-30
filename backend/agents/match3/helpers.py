@@ -227,7 +227,7 @@ class Match3Features:
                     moves=s['moves'], mobility=len(self._actions),
                     won=not active, lost=not self._actions and bool(active))
 
-    def human_strategy_features(self, action):
+    def human_strategy_features(self, action, *, grouped_targets=False):
         """Current-board reach of newly created specials; no gravity prediction.
 
         Uses the engine footprint API on a private independent-RNG copy. Counts
@@ -247,18 +247,21 @@ class Match3Features:
                     ('grass' in active or 'ivy' in active) and self._observation['grass'][y][x] or
                     (self._observation['obstacleTypes'][y][x] in active or self._observation['obstacleTypes'][y][x]=='birdhouse' and 'owl' in active) and self._observation['obstacles'][y][x]):
                     reach.add((y,x))
+        if grouped_targets:
+            from .goal_targets import distinct_targets
+            reach=distinct_targets(self._environment,sorted(reach))
         f['createdGoalReach']=len(reach)
         f['createsColorBall']=any(x['type']=='color' for x in f['createdSpecials'])
         return f
 
-    def rationale_features(self, action):
+    def rationale_features(self, action, *, grouped_targets=False):
         """Additive v2 sensors: first-wave obstacle contacts and special geometry.
 
         No policy weights. Existing contracts are unchanged. Reach is pre-gravity;
         adjacency potential is geometric, not a proven future combo.
         """
         action=self._environment.normalize_action(action)
-        f=self.human_strategy_features(action)
+        f=self.human_strategy_features(action,grouped_targets=grouped_targets)
         s=self._observation
         active={g['type'] for g in s['goals'] if g['cleared']<g['target']}
         kingdom=self._environment.uses_ivy
@@ -333,7 +336,7 @@ class Match3Features:
         if key not in self._cache:self._cache[key]=context(self._environment,action)
         return deepcopy(self._cache[key])
 
-    def created_rocket_activation_options(self, action):
+    def created_rocket_activation_options(self, action, *, grouped_targets=False):
         """Additive sensor: tap/one-swap footprints of newly created rockets.
 
         Existing createdGoalReach keeps its original anchor-only semantics.
@@ -349,25 +352,25 @@ class Match3Features:
         result=[]
         for item in creations:
             if item['type'] not in ('rocket-h','rocket-v'):continue
-            options=rocket_activation_options(env,item['type'],item['position'])
+            options=rocket_activation_options(env,item['type'],item['position'],grouped_targets=grouped_targets)
             best=max(options,key=lambda x:(x['obstacleReach'],x['goalReach']),default=None)
             result.append(dict(item,activationOptions=options,bestActivation=best,
                                bestObstacleReach=best['obstacleReach'] if best else 0))
         return result
 
-    def focused_setup_contexts(self):
+    def focused_setup_contexts(self, *, centered_disco=False):
         """Target/color-first selection; project only existing relevant clearers.
 
         Returns target evidence, per-candidate contexts and pruning counters.
         Does not alter the structural_setup_context contract or older policies.
         """
         from .local_setup import build
-        key=('focused-setups',)
+        key=('focused-setups',centered_disco)
         if key not in self._cache:
-            self._cache[key]=build(self._environment,self._actions,self.structural_setup_context)
+            self._cache[key]=build(self._environment,self._actions,self.structural_setup_context,centered_disco=centered_disco)
         return deepcopy(self._cache[key])
 
-    def first_wave_geometry(self, action, features):
+    def first_wave_geometry(self, action, features, *, decision_details=False):
         """Measure known first-fall geometry with unknown refills and local propeller hits."""
         from .first_wave import geometry
-        return geometry(self._environment, action, features)
+        return geometry(self._environment, action, features, decision_details=decision_details)

@@ -7,7 +7,18 @@ SEARCH = Path(__file__).resolve().parents[1]/'output/weight-tuning/v3-all-weight
 
 
 def read():
-    return json.loads(SEARCH.read_text())
+    # Resolve the active run from the live status file within the fixed artifact root.
+    status_path=Path(__file__).resolve().parents[1]/'match3/tuning-status.json'
+    status=json.loads(status_path.read_text()) if status_path.exists() else {}
+    name=status.get('searchDirectory')
+    path=SEARCH
+    if name:
+        if not isinstance(name,str) or Path(name).name!=name or name in ('.','..'):
+            raise ValueError('Invalid search directory.')
+        path=SEARCH.parent.parent/name/'search.json'
+        if path.parent.is_symlink() or path.is_symlink():
+            raise ValueError('Invalid search path.')
+    return json.loads(path.read_text())
 
 
 def entries(state):

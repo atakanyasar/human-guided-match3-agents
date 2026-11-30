@@ -13,12 +13,13 @@ from uuid import uuid4
 from match3 import Match3
 from agents.match3.prior_v1.policy import recommend, create_policy
 from agents.match3.registry import create_agent, agent_options, DEFAULT_AGENT, recommend_agent
-from agents.match3.config import validate_parameters
+from agents.match3.config import validate_parameters, with_weights
 from episode_state import restore
 import reasons
 import evaluation_results
 import evaluation_replay
 import tuning_review
+import game_preview
 import human_review
 from recording import compact_state, agent_config
 
@@ -129,7 +130,7 @@ class Session:
                          'outcome':self.environment.outcome(),
                          'agent':self.agent(self.environment) if self.agent else None})
 
-    def commit(self,body):
+    def commit(self,body,*,actor='human',recommendation=None):
         note=body.get('rationale','')
         chosen=body.get('selectedReasons',[])
         if (not isinstance(note,str) or len(note)>10000 or not isinstance(chosen,list)
@@ -138,7 +139,7 @@ class Session:
                     not o['text'].strip() or len(o['text'])>1000 or o['source'] not in ('preset','custom') for o in chosen)):
             return {'ok':False,'message':'Invalid explanation data.'}
         rationale='\n'.join([o['text'].strip() for o in chosen]+([note.strip()] if note.strip() else []))
-        if not rationale:
+        if not rationale and actor=='human':
             return {'ok':False,'message':'Select at least one reason or write your own explanation.'}
         if type(body.get('expectedStep')) is not int or body['expectedStep']!=self.index:
             return {'ok':False,'message':'The game state has changed. Refresh the page and try again.'}
@@ -146,6 +147,7 @@ class Session:
         if not isinstance(annotations,list) or len(annotations)>3:
             return {'ok':False,'message':'Invalid alternative annotations.'}
         before=self.snapshot()
+        if recommendation is not None:before['agent']=deepcopy(recommendation)
         body=deepcopy(body)
         annotations=body.get('rejectedAlternatives',[])
         body['action']=self.environment.normalize_action(body.get('action'))
@@ -167,9 +169,13 @@ class Session:
         backup=deepcopy(self.environment)
         # Capture the explanation before advancing the game.
         decision={'beforeStateId':'s'+str(self.index),'afterStateId':'s'+str(self.index+1),'action':deepcopy(body.get('action')),
-                  'rationale':rationale,'rationaleInput':{'selectedReasons':deepcopy(chosen),'freeText':note.strip(),
-                    'mode':'mixed' if chosen and note.strip() else 'selection' if chosen else 'free-text'},'context':deepcopy(body.get('context',{})),
+                  'actor':actor,'rationale':rationale,'rationaleInput':{'selectedReasons':deepcopy(chosen),'freeText':note.strip(),
+                    'mode':'none' if actor=='agent' else 'mixed' if chosen and note.strip() else 'selection' if chosen else 'free-text'},'context':deepcopy(body.get('context',{})),
                   'rejectedAlternatives':verified,'selectedAt':body.get('selectedAt'),'confirmedAt':now()}
+        if actor=='agent':
+            for key in ('rationale','rationaleInput','rejectedAlternatives','selectedAt'):
+                decision.pop(key,None)
+        if recommendation is not None:decision['agentConfig']=agent_config(recommendation)
         result=self.environment.step(decision['action'])
         if not result['ok']:
             return result
@@ -189,6 +195,8 @@ class Session:
             self.episode['decisions'].pop()
             self.episode['states'].pop()
             return {'ok':False,'message':'Could not save the file; the move was rolled back. Check disk permissions.'}
+        if actor=='agent':
+            return dict(result,persisted=True,snapshot=after)
         saved_options=[]
         warning=None
         try:
@@ -281,14 +289,60 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({'ok':False,'message':'Invalid JSON request.'},400)
             return
         path=urlsplit(self.path).path
-        if path=='/api/tuning-replay':
+        if path=='/api/agent-forward':
+            session=SESSIONS.get(body.get('sessionId')) if isinstance(body.get('sessionId'),str) else None
+            if session is None:
+                self.send_json({'ok':False,'message':'Session not found.'},404)
+                return
+            try:
+                if type(body.get('expectedStep')) is not int or body['expectedStep']!=session.index:
+                    raise ValueError('The board changed. Try again.')
+                original=session.agent(session.environment)
+                parameters=with_weights(original['parameters'],body.get('weights',{}))
+                agent=recommend_agent(original['selectionId'],session.environment,parameters)
+                agent['selectionId']=original['selectionId']
+                if agent['preferredAction'] is None:raise ValueError('No agent move is available.')
+                self.send_json(session.commit(dict(expectedStep=session.index,action=agent['preferredAction'],
+                    context={'initiatedBy':'agent-forward'}),actor='agent',recommendation=agent))
+            except (ValueError,KeyError) as exc:
+                self.send_json({'ok':False,'message':str(exc)},400)
+        elif path=='/api/game-preview':
+            session=SESSIONS.get(body.get('sessionId')) if isinstance(body.get('sessionId'),str) else None
+            if session is None:
+                self.send_json({'ok':False,'message':'Session not found.'},404)
+                return
+            try:
+                self.send_json(game_preview.inspect(session,body))
+            except (ValueError,KeyError,TypeError) as exc:
+                self.send_json({'ok':False,'message':str(exc)},400)
+        elif path=='/api/preview-weights':
+            sid=body.get('sessionId')
+            session=SESSIONS.get(sid) if isinstance(sid,str) else None
+            if session is None:
+                self.send_json({'ok':False,'message':'Session not found.'},404)
+                return
+            if body.get('step')!=session.index:
+                self.send_json({'ok':False,'message':'The board changed. Try again.'},409)
+                return
+            try:
+                preview_env=deepcopy(session.environment)
+                for action in body.get('branch',[]):
+                    if not preview_env.step(action)['ok']:raise ValueError('Invalid preview move.')
+                original=session.agent(preview_env)
+                parameters=with_weights(original['parameters'],body.get('weights',{}))
+                agent=recommend_agent(original['selectionId'],preview_env,parameters)
+                agent['selectionId']=original['selectionId']
+                self.send_json({'ok':True,'agent':agent,'step':session.index})
+            except (ValueError,KeyError) as exc:
+                self.send_json({'ok':False,'message':str(exc)},400)
+        elif path=='/api/tuning-replay':
             try:
                 self.send_json(tuning_review.inspect(body))
             except (OSError,ValueError,KeyError) as exc:
                 self.send_json({'ok':False,'message':str(exc)},400)
         elif path=='/api/replay':
             try:
-                self.send_json(human_review.inspect(body) if 'humanEpisode' in body else evaluation_replay.inspect(body))
+                self.send_json(human_review.inspect(body,agent_id=body.get("agent",DEFAULT_AGENT)) if 'humanEpisode' in body else evaluation_replay.inspect(body))
             except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
                 self.send_json({'ok':False,'message':str(exc)},400)
         elif path=='/api/export':
