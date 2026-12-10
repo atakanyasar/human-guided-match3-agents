@@ -1,0 +1,838 @@
+{
+  "id": "royal-kingdom-48",
+  "width": 9,
+  "height": 11,
+  "moves": 60,
+  "goals": {
+    "vase": 42,
+    "magic-orb": 16,
+    "ivy": 56
+  },
+  "cells": [
+    {
+      "position": [
+        0,
+        0
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        0,
+        1
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        0,
+        2
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        0,
+        3
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        0,
+        4
+      ],
+      "playable": false
+    },
+    {
+      "position": [
+        0,
+        5
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        0,
+        6
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        0,
+        7
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        0,
+        8
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        1,
+        0
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        1,
+        1
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        1,
+        2
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        1,
+        3
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        1,
+        4
+      ],
+      "playable": false
+    },
+    {
+      "position": [
+        1,
+        5
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        1,
+        6
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        1,
+        7
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        1,
+        8
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        2,
+        0
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        2,
+        1
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        2,
+        2
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        2,
+        3
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        2,
+        4
+      ],
+      "playable": false
+    },
+    {
+      "position": [
+        2,
+        5
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        2,
+        6
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        2,
+        7
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        2,
+        8
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        3,
+        0
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        3,
+        1
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        3,
+        2
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        3,
+        3
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        3,
+        4
+      ],
+      "playable": false
+    },
+    {
+      "position": [
+        3,
+        5
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        3,
+        6
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        3,
+        7
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        3,
+        8
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        4,
+        0
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        4,
+        1
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        4,
+        2
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        4,
+        3
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        4,
+        4
+      ],
+      "playable": false
+    },
+    {
+      "position": [
+        4,
+        5
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        4,
+        6
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        4,
+        7
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        4,
+        8
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        5,
+        0
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        5,
+        1
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        5,
+        2
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        5,
+        3
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        5,
+        4
+      ],
+      "playable": false
+    },
+    {
+      "position": [
+        5,
+        5
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        5,
+        6
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        5,
+        7
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        5,
+        8
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        6,
+        0
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        6,
+        1
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        6,
+        2
+      ],
+      "overlay": "ivy",
+      "underlying": "normal-tile"
+    },
+    {
+      "position": [
+        6,
+        3
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        6,
+        4
+      ],
+      "playable": false
+    },
+    {
+      "position": [
+        6,
+        5
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        6,
+        6
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        6,
+        7
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        6,
+        8
+      ],
+      "overlay": "ivy",
+      "item": "vase"
+    },
+    {
+      "position": [
+        7,
+        0
+      ],
+      "tile": "red"
+    },
+    {
+      "position": [
+        7,
+        1
+      ],
+      "tile": "red"
+    },
+    {
+      "position": [
+        7,
+        2
+      ],
+      "tile": "blue"
+    },
+    {
+      "position": [
+        7,
+        3
+      ],
+      "tile": "blue"
+    },
+    {
+      "position": [
+        7,
+        4
+      ],
+      "playable": false
+    },
+    {
+      "position": [
+        7,
+        5
+      ],
+      "item": "magic-orb",
+      "group": "orb-1",
+      "layers": 2
+    },
+    {
+      "position": [
+        7,
+        6
+      ],
+      "item": "magic-orb",
+      "group": "orb-1",
+      "layers": 2
+    },
+    {
+      "position": [
+        7,
+        7
+      ],
+      "item": "magic-orb",
+      "group": "orb-2",
+      "layers": 2
+    },
+    {
+      "position": [
+        7,
+        8
+      ],
+      "item": "magic-orb",
+      "group": "orb-2",
+      "layers": 2
+    },
+    {
+      "position": [
+        8,
+        0
+      ],
+      "tile": "yellow"
+    },
+    {
+      "position": [
+        8,
+        1
+      ],
+      "tile": "blue"
+    },
+    {
+      "position": [
+        8,
+        2
+      ],
+      "tile": "red"
+    },
+    {
+      "position": [
+        8,
+        3
+      ],
+      "tile": "yellow"
+    },
+    {
+      "position": [
+        8,
+        4
+      ],
+      "playable": false
+    },
+    {
+      "position": [
+        8,
+        5
+      ],
+      "item": "magic-orb",
+      "group": "orb-1",
+      "layers": 2
+    },
+    {
+      "position": [
+        8,
+        6
+      ],
+      "item": "magic-orb",
+      "group": "orb-1",
+      "layers": 2
+    },
+    {
+      "position": [
+        8,
+        7
+      ],
+      "item": "magic-orb",
+      "group": "orb-2",
+      "layers": 2
+    },
+    {
+      "position": [
+        8,
+        8
+      ],
+      "item": "magic-orb",
+      "group": "orb-2",
+      "layers": 2
+    },
+    {
+      "position": [
+        9,
+        0
+      ],
+      "tile": "yellow"
+    },
+    {
+      "position": [
+        9,
+        1
+      ],
+      "tile": "yellow"
+    },
+    {
+      "position": [
+        9,
+        2
+      ],
+      "tile": "blue"
+    },
+    {
+      "position": [
+        9,
+        3
+      ],
+      "tile": "blue"
+    },
+    {
+      "position": [
+        9,
+        4
+      ],
+      "playable": false
+    },
+    {
+      "position": [
+        9,
+        5
+      ],
+      "item": "magic-orb",
+      "group": "orb-3",
+      "layers": 2
+    },
+    {
+      "position": [
+        9,
+        6
+      ],
+      "item": "magic-orb",
+      "group": "orb-3",
+      "layers": 2
+    },
+    {
+      "position": [
+        9,
+        7
+      ],
+      "item": "magic-orb",
+      "group": "orb-4",
+      "layers": 2
+    },
+    {
+      "position": [
+        9,
+        8
+      ],
+      "item": "magic-orb",
+      "group": "orb-4",
+      "layers": 2
+    },
+    {
+      "position": [
+        10,
+        0
+      ],
+      "tile": "blue"
+    },
+    {
+      "position": [
+        10,
+        1
+      ],
+      "tile": "red"
+    },
+    {
+      "position": [
+        10,
+        2
+      ],
+      "tile": "blue"
+    },
+    {
+      "position": [
+        10,
+        3
+      ],
+      "tile": "red"
+    },
+    {
+      "position": [
+        10,
+        4
+      ],
+      "playable": false
+    },
+    {
+      "position": [
+        10,
+        5
+      ],
+      "item": "magic-orb",
+      "group": "orb-3",
+      "layers": 2
+    },
+    {
+      "position": [
+        10,
+        6
+      ],
+      "item": "magic-orb",
+      "group": "orb-3",
+      "layers": 2
+    },
+    {
+      "position": [
+        10,
+        7
+      ],
+      "item": "magic-orb",
+      "group": "orb-4",
+      "layers": 2
+    },
+    {
+      "position": [
+        10,
+        8
+      ],
+      "item": "magic-orb",
+      "group": "orb-4",
+      "layers": 2
+    }
+  ],
+  "provenance": {
+    "levelNumber": 48,
+    "layout": "User-provided screenshot",
+    "userConfirmed": [
+      "Ivy hides vases except columns 2 and 3",
+      "Adapt all four bottom-right 2x2 blocks to Magic Orb boxes",
+      "Original level uses three colors"
+    ]
+  },
+  "limitations": [
+    "Research adaptation: all four cases are Magic Orb cases",
+    "Four orbs per case assumed; fixed prototype colors, source sequence unknown",
+    "Vases fall under gravity, confirmed by user"
+  ],
+  "verifiedRules": {
+    "vase": "Broken by an adjacent match.",
+    "chalice-box": "Broken by adjacent matches; official text does not specify hit count or per-hit chalice collection.",
+    "magic-orb": "Open curtain with adjacent match, then match the same color as the orb next to its box."
+  },
+  "ruleSources": {
+    "vase": "https://dreamgames.helpshift.com/hc/en/6-royal-kingdom-1676903479/faq/200-vases/",
+    "chalice-box": "https://dreamgames.helpshift.com/hc/en/6-royal-kingdom-1676903479/faq/199-chalice-box/",
+    "magic-orb": "https://dreamgames.helpshift.com/hc/en/6-royal-kingdom-1676903479/faq/201-magic-orb/"
+  },
+  "runtime": {
+    "name": "Kingdom 48 \u00b7 research adaptation",
+    "overlay": "ivy",
+    "adaptation": true,
+    "versions": {
+      "current": "0.13.3",
+      "stationary": "0.13.3",
+      "directional": "0.13.3"
+    },
+    "rules": {
+      "current": "9x11 split board, 60 moves; three tile colors (red, yellow, blue), 42 vases, 56 ivy, 16 magic orbs. Adjacent matches or direct blasts break vases. Ivy protects underlying obstacles for that wave. Each 2x2 orb case opens with one hit; subsequent matching-color adjacency or direct blast removes an orb; its slot remains solid until all four orbs are collected. Prototype orb colors cycling red/yellow/blue; falling vases, independent cell refill.",
+      "stationary": "9x11 split board, 60 moves; three tile colors (red, yellow, blue), 42 vases, 56 ivy, 16 magic orbs. Adjacent matches or direct blasts break vases. Ivy protects underlying obstacles for that wave. Each 2x2 orb case opens with one hit; subsequent matching-color adjacency or direct blast removes an orb; its slot remains solid until all four orbs are collected. Prototype orb colors cycling red/yellow/blue; falling vases, independent cell refill.",
+      "directional": "9x11 split board, 60 moves; three tile colors (red, yellow, blue), 42 vases, 56 ivy, 16 magic orbs. Adjacent matches or direct blasts break vases. Ivy protects underlying obstacles for that wave. Each 2x2 orb case opens with one hit; subsequent matching-color adjacency or direct blast removes an orb; its slot remains solid until all four orbs are collected. Prototype orb colors cycling red/yellow/blue; falling vases, independent cell refill."
+    }
+  },
+  "tileColors": [
+    0,
+    1,
+    4
+  ]
+}

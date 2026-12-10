@@ -14,9 +14,15 @@ def shrink(env,r,c):
 
 def damage_wave(env,positions):
     seen=set();count=0
+    orb_curtains={tuple(map(tuple, group)) for group in getattr(env,'orb_groups',{}).values()
+                  if any(env.obstacles[r][c]==2 for r,c in group)}
     for i in sorted(positions):
         r,c=divmod(i,env.size)
+        if not env.obstacles[r][c]:continue
         key=('column',group_at(env,r,c)) if env.obstacle_kind(r,c)=='column' else ('cell',i)
+        if env.obstacle_kind(r,c)=='magic-orb':
+            group=next((g for g in orb_curtains if (r,c) in g),None)
+            if group is not None:key=('orb-curtain',group)
         if key in seen:continue
         seen.add(key);env.damage_obstacle(r,c);count+=1
     return count

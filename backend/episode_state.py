@@ -29,16 +29,20 @@ def restore(episode,step,load,seen=None):
         if continuation.get('moveBudgetDelta'):
             env.moves+=continuation['moveBudgetDelta']
             if env.status=='lost' and env.moves>0:env.status='playing'
+        env.special_swap_matches=metadata.get('specialSwapMatches',False)
         env.metadata=deepcopy(metadata)
     else:
         env=Match3(metadata['levelId'],directional_swaps=version in ('0.8.0','0.9.0'),
-                   stationary_lanterns=version in ('0.8.0','0.9.0','0.10.0','0.11.0'))
+                   stationary_lanterns=version in ('0.8.0','0.9.0','0.10.0','0.11.0'),
+                   tile_colors=metadata.get('tileColors',list(range(5))),
+                   special_swap_matches=metadata.get('specialSwapMatches',False))
         env.reset(episode['seed'])
-        if env.metadata['version']!=version:raise ValueError('Unsupported saved environment version.')
+        if env.metadata['version']!=version and not (metadata['levelId']=='royal-kingdom-48' and version=='0.13.2'):raise ValueError('Unsupported saved environment version.')
         from level_loader import read_reference
         definition=read_reference(metadata['levelId'])
         historical=definition['runtime'].get('historicalMoveLimits',{}) if definition else {}
         env.moves=metadata.get('moveLimit',historical.get(version,env.moves))
+        env.special_swap_matches=metadata.get('specialSwapMatches',False)
         env.metadata=deepcopy(metadata)
     states={s['id']:s for s in episode['states']}
     check_observation(env,states[episode.get('initialStateId','s0')]['observation'])

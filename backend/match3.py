@@ -46,7 +46,8 @@ class Match3:
                                  'activate': {'type':'activate','at':'[row,column]'},
                                  'coordinates':'zero-based'}}
 
-    def __init__(self, level_id='pilot', *, directional_swaps=False, stationary_lanterns=False):
+    def __init__(self, level_id='pilot', *, directional_swaps=False, stationary_lanterns=False, tile_colors=None, special_swap_matches=True):
+        self.special_swap_matches=special_swap_matches
         self.directional_swaps=directional_swaps
         self.stationary_lanterns=stationary_lanterns or directional_swaps
         from level_loader import read_reference
@@ -54,6 +55,7 @@ class Match3:
         self.level_source=level_id if definition is not None else None
         if definition is None and level_id not in ('pilot','curtain-garden','candy-46-royal'):
             raise ValueError('Unknown level.')
+        self.tile_colors=tuple(tile_colors if tile_colors is not None else definition.get('tileColors',range(5)) if definition else range(5))
         self.size=definition['width'] if definition else 9 if level_id=='candy-46-royal' else 8
         self.height=definition['height'] if definition else self.size
         self.uses_ivy=bool(definition and definition['runtime'].get('overlay')=='ivy')
@@ -63,6 +65,7 @@ class Match3:
         self.metadata['version']='0.8.0'
         if not directional_swaps:self.metadata['version']='0.10.0'
         self.metadata['actionSchema']['swapSemantics']='directional legacy' if directional_swaps else 'unordered endpoints, lexicographic canonical order'
+        self.metadata['specialSwapMatches']=special_swap_matches
         self.metadata['levelId']=level_id
         self.metadata['rules']=self.metadata['rules'].replace('v0.5.0','v0.8.0')
         self.metadata['rules']+=' Curtain levels: covered cells are inaccessible and immune to effects; collect the displayed color quota to reveal them. The same move may continue cascading after reveal. Hidden contents are excluded from observations. Layout is an original adaptation, not official Level 181.'
@@ -182,10 +185,15 @@ class Match3:
         return bool(self.columns)
 
     def match_damageable(self,r,c):
-        return self.obstacle_kind(r,c) in ('crate','lantern','birdhouse','column')
+        return self.obstacle_kind(r,c) in ('crate','lantern','birdhouse','column','vase','magic-orb')
 
     def damage_obstacle(self,r,c):
         kind=self.obstacle_kind(r,c)
+        if kind=='magic-orb-empty':return
+        if kind=='magic-orb':
+            from mechanics.orbs import hit
+            hit(self,r,c)
+            return
         if kind=='column':
             from mechanics.columns import shrink
             shrink(self,r,c)
@@ -283,6 +291,11 @@ class Match3:
                     self.swap(a,b)
         return out
 
+    def random_color(self):
+        index=self.rng.randrange(len(self.tile_colors))
+        if index is None:return None
+        return self.tile_colors[index] if index>=0 else -1
+
     def fresh(self):
         while True:
             self.board,self.specials=[[None for _ in range(self.size)] for _ in range(self.height)],[[None for _ in range(self.size)] for _ in range(self.height)]
@@ -291,7 +304,7 @@ class Match3:
                     if self.obstacles[r][c] or self.covered(r,c) or self.turtles[r][c]:
                         continue
                     while True:
-                        v=self.rng.randrange(5)
+                        v=self.random_color()
                         if not ((c>1 and self.board[r][c-1]==v==self.board[r][c-2]) or
                                 (r>1 and self.board[r-1][c]==v==self.board[r-2][c])):
                             break
@@ -301,7 +314,7 @@ class Match3:
 
     def gravity_blocked(self,r,c):
         """Gravity barriers differ from items that cannot be swapped manually."""
-        if not self.stationary_lanterns and self.obstacle_types[r][c]=='lantern':
+        if self.obstacle_types[r][c]=='vase' or (not self.stationary_lanterns and self.obstacle_types[r][c]=='lantern'):
             return bool(self.covered(r,c) or self.chains[r][c] or
                         self.uses_ivy and self.grass[r][c])
         return self.locked(r,c)
@@ -433,7 +446,7 @@ class Match3:
             ka,kb=self.specials[a[0]][a[1]],self.specials[b[0]][b[1]]
             self.swap(a,b)
             ai,bi=a[0]*self.size+a[1],b[0]*self.size+b[1]
-            groups=[] if ka or kb else self.runs()
+            groups=self.runs() if self.special_swap_matches or not (ka or kb) else []
             if not (ka or kb or groups):
                 self.swap(a,b)
                 return {'ok':False,'message':'This swap does not create a match. No move was spent.'}
@@ -457,6 +470,7 @@ class Match3:
             affected=set(forced)
             for _,cells in groups:
                 affected.update(cells)
+            blast_events=[set(initial_blast)] if initial_blast else []
             blasted=set(initial_blast)
             initial_blast=set()
             queue=sorted(affected)
@@ -472,11 +486,17 @@ class Match3:
                 stats['activated']+=1
                 made.pop(i,None)
                 blast=self.effect(kind,i,color_targets.get(i))
+                blast_events.append(set(blast))
                 blasted.update(blast)
                 for j in blast:
                     if j not in affected:
                         affected.add(j)
                         queue.append(j)
+            from mechanics.orbs import accepts
+            orb_allowed={i for i in range(self.height*self.size)
+                         if self.obstacle_kind(*divmod(i,self.size))=='magic-orb'
+                         and accepts(self,*divmod(i,self.size),{j for _,cs in groups for j in cs},blasted)}
+            protected={(r,c) for r in range(self.height) for c in range(self.size) if self.grass[r][c]}
             hit=set()
             ivy_hit=set()
             matched={i for _,cells in groups for i in cells}
@@ -520,7 +540,16 @@ class Match3:
                 self.grass[r][c]=None
                 self.goal_cleared['ivy']+=1
                 stats['damaged']+=1
-            stats['damaged']+=self.damage_wave(hit)
+            hit={i for i in hit if (i//self.size,i%self.size) not in protected
+                 and (self.obstacle_kind(i//self.size,i%self.size)!='magic-orb' or i in orb_allowed)}
+            # Adjacency is one event; every triggered power-up is another.
+            stats['damaged']+=self.damage_wave(hit-blasted)
+            shielded=set(protected)
+            for event in blast_events:
+                targets={i for i in event if not self.covered(*divmod(i,self.size))
+                         and divmod(i,self.size) not in shielded}
+                stats['damaged']+=self.damage_wave(targets)
+                shielded.difference_update(divmod(i,self.size) for i in event)
             for i,kind in made.items():
                 r,c=divmod(i,self.size)
                 self.specials[r][c]=kind
@@ -530,7 +559,7 @@ class Match3:
                 for r in self.curtain['rows']:
                     for c in range(self.size):
                         if self.chains[r][c] and self.board[r][c] is None:
-                            self.board[r][c]=self.rng.randrange(5)
+                            self.board[r][c]=self.random_color()
                 stats['curtainOpened']=True
             self.gravity()
             groups,forced=self.runs(),[]

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from threading import RLock
 import json
+import os
 from pathlib import Path
 import sys
 from urllib.parse import urlsplit, parse_qs
@@ -97,12 +98,13 @@ class Session:
         active_config=agent_config(session.agent(env))
         agent_changed=any(active_config.get(key)!=cfg.get(key) for key in ('id','parameterHash','selectionId'))
         session.agent_changed=agent_changed
-        migrated=env.metadata['version']!=current.metadata['version']
+        migrated=(env.metadata['version']!=current.metadata['version'] or env.special_swap_matches!=current.special_swap_matches)
         if migrated or undo or agent_changed or budget_delta:
             # Preserve the exact saved board and RNG. Corrected gravity begins
             # with the next confirmed move, not while merely reopening a record.
             env.metadata=deepcopy(current.metadata)
             env.directional_swaps=current.directional_swaps;env.stationary_lanterns=current.stationary_lanterns
+            env.special_swap_matches=current.special_swap_matches
             session.index=0;initial=session.snapshot()
             session.episode={'schemaVersion':2,'episodeId':uuid4().hex,'startedAt':now(),
                 'environment':deepcopy(env.metadata),'seed':session.seed,'agentConfig':agent_config(initial['agent']),
@@ -172,7 +174,7 @@ class Session:
                   'actor':actor,'rationale':rationale,'rationaleInput':{'selectedReasons':deepcopy(chosen),'freeText':note.strip(),
                     'mode':'none' if actor=='agent' else 'mixed' if chosen and note.strip() else 'selection' if chosen else 'free-text'},'context':deepcopy(body.get('context',{})),
                   'rejectedAlternatives':verified,'selectedAt':body.get('selectedAt'),'confirmedAt':now()}
-        if actor=='agent':
+        if actor in ('agent','human-quick'):
             for key in ('rationale','rationaleInput','rejectedAlternatives','selectedAt'):
                 decision.pop(key,None)
         if recommendation is not None:decision['agentConfig']=agent_config(recommendation)
@@ -187,7 +189,10 @@ class Session:
             DATA.mkdir(parents=True,exist_ok=True)
             path=DATA/(self.episode['episodeId']+'.json')
             temp=path.with_suffix('.tmp')
-            temp.write_text(json.dumps(self.episode,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf8')
+            with temp.open('w',encoding='utf8') as stream:
+                json.dump(self.episode,stream,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+                stream.flush()
+                os.fsync(stream.fileno())
             temp.replace(path)
         except OSError:
             self.environment=backup
@@ -195,7 +200,7 @@ class Session:
             self.episode['decisions'].pop()
             self.episode['states'].pop()
             return {'ok':False,'message':'Could not save the file; the move was rolled back. Check disk permissions.'}
-        if actor=='agent':
+        if actor in ('agent','human-quick'):
             return dict(result,persisted=True,snapshot=after)
         saved_options=[]
         warning=None
@@ -416,7 +421,7 @@ class Handler(SimpleHTTPRequestHandler):
             if session is None:
                 self.send_json({'ok':False,'message':'Session not found. Restart the level.'},404)
                 return
-            self.send_json(session.commit(body))
+            self.send_json(session.commit(body,actor='human-quick' if body.get('quickPlay') is True else 'human'))
         else:
             self.send_error(404)
 

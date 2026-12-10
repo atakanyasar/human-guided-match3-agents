@@ -11,12 +11,12 @@ def settle(env):
                 while top>=0 and not env.gravity_blocked(top,c):top-=1
                 values=[]
                 for r in range(top+1,bottom+1):
-                    lantern=env.obstacle_types[r][c]=='lantern' and bool(env.obstacles[r][c])
+                    movable=env.obstacle_types[r][c] in ('lantern','vase') and bool(env.obstacles[r][c])
                     turtle=env.turtles[r][c] if carry_turtles else None
-                    if env.board[r][c] is not None or lantern or turtle:
+                    if env.board[r][c] is not None or movable or turtle:
                         values.append((env.board[r][c],env.specials[r][c],turtle,
-                                       env.obstacles[r][c] if lantern else None,'lantern' if lantern else None))
-                while len(values)<bottom-top:values.insert(0,(env.rng.randrange(5),None,None,None,None))
+                                       env.obstacles[r][c] if movable else None,env.obstacle_types[r][c] if movable else None))
+                while len(values)<bottom-top:values.insert(0,(env.random_color(),None,None,None,None))
                 for r,v in zip(range(top+1,bottom+1),values):
                     env.board[r][c],env.specials[r][c],turtle,env.obstacles[r][c],env.obstacle_types[r][c]=v
                     if carry_turtles:env.turtles[r][c]=turtle

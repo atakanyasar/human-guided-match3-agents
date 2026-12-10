@@ -15,11 +15,12 @@ def read_reference(level_id):
 
 
 def configure(env,definition):
+    env.metadata['tileColors']=list(env.tile_colors)
     env.moves=definition['runtime'].get('legacyMoves',definition['moves']) if env.stationary_lanterns else definition['moves']
     env.goal_targets={('crate' if k=='box' else k):v for k,v in definition['goals'].items()}
     env.goal_cleared={k:0 for k in env.goal_targets}
     env.crate_target=env.goal_targets.get('crate',0)
-    env.columns={};env.fixed_tiles={}
+    env.columns={};env.fixed_tiles={};env.orb_groups={}
     for name in ('obstacles','obstacle_types','grass','chains','turtles'):
         setattr(env,name,[[None]*env.size for _ in range(env.height)])
     for cell in definition['cells']:
@@ -30,9 +31,11 @@ def configure(env,definition):
             kind={'box':'crate'}.get(cell['item'],cell['item'])
             env.obstacle_types[r][c]=kind
             env.obstacles[r][c]=cell.get('layers',2 if kind=='lantern' else 1)
+            if kind=='magic-orb':env.orb_groups.setdefault(cell['group'],[]).append([r,c])
             if kind=='column':env.columns.setdefault(cell['group'],[]).append([r,c])
         elif cell.get('overlay')=='ivy':env.grass[r][c]=1
         elif cell.get('tile'):env.fixed_tiles[r,c]=COLORS[cell['tile']]
+        if cell.get('overlay')=='ivy':env.grass[r][c]=1
     runtime=definition['runtime']
     mode='directional' if env.directional_swaps else 'stationary' if env.stationary_lanterns else 'current'
     env.metadata.update(levelName=runtime['name'],version=runtime['versions'][mode],

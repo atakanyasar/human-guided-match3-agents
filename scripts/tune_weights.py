@@ -28,7 +28,7 @@ def extract(episodes,parameters,agent_id='human-v2'):
         sources.append({'episode':identity,'sha256':sha(human_review.DATA/(identity+'.json')),
                         'environment':episode['environment']['version'],'level':episode['environment']['levelId']})
         for step in range(len(episode['decisions'])):
-            if episode['decisions'][step].get('actor')=='agent':continue
+            if episode['decisions'][step].get('actor') in ('agent','human-quick'):continue
             result=human_review.inspect({'humanEpisode':identity,'step':step},parameters=parameters,agent_id=agent_id)
             if policy_id is None:policy_id=result['policyId']
             rows=result['ranking'];current=[t['id'] for t in rows[0]['contributions']]
