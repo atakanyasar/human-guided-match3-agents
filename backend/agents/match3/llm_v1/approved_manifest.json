@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "note": "Reviewed, frozen detector plugins loaded at evaluation. Each entry pins an approved/<module>.py by source fingerprint; proposals are never loaded here automatically. Promote with scripts/llm_training.py --promote.",
+  "plugins": []
+}

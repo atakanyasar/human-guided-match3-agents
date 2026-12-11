@@ -32,13 +32,17 @@ def rocket_activation_options(env,kind,position,*,grouped_targets=False):
             if ((env.obstacles[y][x] and (obstacle in active or obstacle=='birdhouse' and 'owl' in active))
                     or env.chains[y][x] and 'chain' in active
                     or env.grass[y][x] and ('grass' in active or 'ivy' in active)):goals.append([y,x])
+        from .goal_targets import distinct_targets, obstacle_identity
+        # Additive: distinct obstacle identities (a grouped column counts once),
+        # reported in both modes so routes compare the same unit.
+        identities=sorted({obstacle_identity(env,y,x) for y,x in obstacles})
         if grouped_targets:
-            from .goal_targets import distinct_targets
             obstacles=distinct_targets(env,obstacles)
             goals=distinct_targets(env,goals)
         action={'type':'activate','at':at} if destination==at else env.normalize_action({'type':'swap','from':at,'to':destination})
         out.append({'action':action,'activationPosition':destination,'obstacleTargets':obstacles,
-                    'obstacleReach':len(obstacles),'goalTargets':goals,'goalReach':len(goals)})
+                    'obstacleReach':len(obstacles),'goalTargets':goals,'goalReach':len(goals),
+                    'obstacleIdentities':identities})
     return out
 
 

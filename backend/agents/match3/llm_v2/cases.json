@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "note": "Deduplicated case store with replay provenance; append-only. Seeded from committed strategy docs; 'verified' cases trace to a committed record, 'hypothesis' cases are proposals pending confirmation. Training appends new cases without rewriting these.",
+  "cases": [
+    {
+      "id": "seed-prepare-rocket-support",
+      "label": "verified",
+      "provenance": {
+        "source": "strategy-doc",
+        "episode": null,
+        "step": null,
+        "level": "royal-kingdom-48",
+        "seed": "doc-example",
+        "version": "0.13.2",
+        "stateFingerprint": null,
+        "record": "agent-reviews/human-rationale-v2.2.md"
+      },
+      "state": {
+        "summary": "No immediate obstacle clear is available; a known colour run is one tile short of a four-line over a stone column.",
+        "activeGoals": ["stone"],
+        "movesLeft": 9
+      },
+      "action": {"type": "swap", "from": [5, 3], "to": [5, 4]},
+      "rationale": {
+        "original": "Set the run up so a vertical rocket forms next turn down the stone column.",
+        "inferred": "Clearing to the side lets the top tiles fall so the colour run completes a four-line next turn, creating a vertical rocket aimed along the stones."
+      },
+      "alternatives": [
+        {"action": {"type": "swap", "from": [7, 1], "to": [7, 2]}, "note": "immediate three-match, no creation, scratches one crate", "observedReach": 1}
+      ],
+      "expectation": {
+        "observable": "Next turn a vertical rocket is creatable at the run's foot.",
+        "conditions": "Refill does not break the colour run at the newly empty cells.",
+        "mechanical": "Removing the side match drops the known tiles into a four-line (visible gravity).",
+        "utility": "A lane rocket over the stone column clears several distinct stone layers at once, far more than the immediate alternative."
+      },
+      "outcome": {
+        "refillDependent": true,
+        "rolloutsInterpreted": 1,
+        "goalsClearedDelta": null,
+        "note": "Setup is conditional on refill; a single rollout is one outcome, not a probability."
+      },
+      "applicability": "Active obstacle goal clustered in a lane; a known colour run is one tile short and the clearing move's visible gravity completes it.",
+      "decisionImpact": "Chooses a one-turn setup over a weak immediate clear when the prepared rocket's distinct-target reach dominates.",
+      "exceptions": "Do not prefer when an immediate move already matches the prepared reach, or when too few moves remain to spend a turn preparing.",
+      "relatedCases": ["seed-immediate-beats-prep"]
+    },
+    {
+      "id": "seed-immediate-beats-prep",
+      "label": "verified",
+      "provenance": {
+        "source": "strategy-doc",
+        "episode": null,
+        "step": null,
+        "level": "royal-kingdom-48",
+        "seed": "doc-example",
+        "version": "0.13.2",
+        "stateFingerprint": null,
+        "record": "agent-reviews/human-rationale-v3.4.md"
+      },
+      "state": {
+        "summary": "A four-line is immediately makeable, creating a rocket now with the same lane reach a one-turn setup would give.",
+        "activeGoals": ["stone"],
+        "movesLeft": 6
+      },
+      "action": {"type": "swap", "from": [4, 2], "to": [4, 3]},
+      "rationale": {
+        "original": "Make the rocket now; waiting a turn buys nothing here.",
+        "inferred": "The immediate rocket reaches the same distinct stones as the prepared one, so paying a turn of delay and refill risk is pure opportunity cost."
+      },
+      "alternatives": [
+        {"action": {"type": "swap", "from": [5, 3], "to": [5, 4]}, "note": "prepares an equivalent rocket next turn, refill-dependent", "observedReach": 4}
+      ],
+      "expectation": {
+        "observable": "A rocket exists on the board this turn over the stone lane.",
+        "conditions": "None; the four-line is present now.",
+        "mechanical": "The swap completes a visible four-line immediately.",
+        "utility": "Same distinct-target reach as preparing, delivered a turn earlier with no refill risk."
+      },
+      "outcome": {
+        "refillDependent": false,
+        "rolloutsInterpreted": 1,
+        "goalsClearedDelta": null,
+        "note": "Immediate creation; outcome not refill-dependent."
+      },
+      "applicability": "An immediate creation matches the best available preparation's distinct-target reach.",
+      "decisionImpact": "Breaks the prepare-vs-immediate tie toward immediate: equal reach, earlier payoff, no refill risk.",
+      "exceptions": "If the immediate reach is clearly lower, or the immediate move spends a scarce special for little, preparing can still win.",
+      "relatedCases": ["seed-prepare-rocket-support"]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>V2 learning history · Match-3</title><link rel="stylesheet" href="results.css">
+<style>
+.stages{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 14px}.stage{border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:12px;background:#f7faf6}.stage.done{background:#e0f3e8;color:#18765a}.stage.running{background:#e6f0fb;color:#24508a}.stage.failed{background:#fff0dc;color:#96601c}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;font-size:13px}.kv dt{color:var(--muted)}.kv dd{margin:0;overflow-wrap:anywhere}
+td{white-space:normal;vertical-align:top}.signal{display:block;margin:2px 0}.signal b{font-size:11px;text-transform:uppercase;letter-spacing:.5px}
+.diff-add{color:#18765a}.diff-del{color:#a33b2b}.case{border-top:1px solid var(--line);padding:12px 0}.muted{color:var(--muted)}
+</style></head>
+<body><main><header><a class="brand" href="/">◈ MATCH-3 <span>RESEARCH LAB</span></a><a href="/results.html">Evaluation results →</a></header>
+<div class="heading"><div><p class="eyebrow">LLM STRATEGY V2 / LEARNING RUNS</p><h1>Learning history</h1><p class="subtitle">Automated case selection, reviews, candidate strategy edits, validation and activation — read-only.</p></div><button id="refresh">↻ Refresh</button></div>
+<section class="toolbar"><label>Learning run<select id="run"></select></label><span id="auto" class="muted"></span></section>
+<p id="message" role="status"></p>
+<div id="content" hidden>
+<section class="panel"><div class="panel-title"><h2>Run progress</h2><span id="run-status"></span></div><div id="stages" class="stages"></div><dl id="overview" class="kv"></dl></section>
+<section class="panel"><div class="panel-title"><h2>Activation</h2><span>Adoption decision and improvement claim</span></div><dl id="activation" class="kv"></dl></section>
+<section class="panel"><div class="panel-title"><h2>Case selection</h2><span>Every logged step, its recorded evidence signals and why it was (not) selected</span></div><div class="scroll"><table><thead><tr><th>Step</th><th>Status</th><th>Score</th><th>Signals</th><th>Reason</th></tr></thead><tbody id="selection"></tbody></table></div><p id="selection-note" class="footnote"></p></section>
+<section class="panel"><div class="panel-title"><h2>Case reviews</h2><span>Logged decision (blind) vs. revealed move, reviewer verdict and proposal</span></div><div id="reviews"></div></section>
+<section class="panel"><div class="panel-title"><h2>Candidate edits</h2><span>Linked evidence, checks and before/after strategy</span></div><div id="candidates"></div></section>
+<section class="panel"><div class="panel-title"><h2>Held-out validation</h2><span>Separate states never reviewed or stored as cases</span></div><div id="validation"></div></section>
+<section class="panel"><div class="panel-title"><h2>Memory versions</h2><span>v000 is an exact copy of the parent memory</span></div><div id="memory"></div></section>
+<section class="panel"><div class="panel-title"><h2>Retained for human review</h2><span>Detector proposals (no code generated or executed)</span></div><div id="proposals"></div></section>
+<section class="panel"><div class="panel-title"><h2>Model calls</h2><span>Budgets, timing and errors</span></div><div class="scroll"><table><thead><tr><th>UTC</th><th>Pool</th><th>Role</th><th>Model</th><th>Effort</th><th>OK</th><th>ms</th><th>USD</th><th>Error</th></tr></thead><tbody id="calls"></tbody></table></div></section>
+<section class="panel"><div class="panel-title"><h2>Errors and events</h2><span>Newest last</span></div><pre id="errors"></pre><pre id="events"></pre></section>
+</div><footer>Local learning artifacts under output/llm-v2-learning · Read-only view · No improvement claim unless a non-fake held-out comparison ran.</footer></main><script src="learning.js"></script></body></html>

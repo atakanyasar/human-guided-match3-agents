@@ -24,13 +24,14 @@ const currentState=()=>({...game.observation,...game.outcome,seed:game.seed});
 function render(){
  $('agent-back').disabled=busy||!game?.canUndo;
  $('agent-forward').disabled=busy||!!pending||game?.outcome.status!=='playing';
+ updateLlmControls();
  $('undo').disabled=busy||!!pending||!!agentPlayBranch.length||!game?.canUndo;
  $('cancel-selection').hidden=!selected&&!pending;$('cancel-selection').disabled=busy;
  const s=currentState();
  if(game.outcome.terminated){
   $('save-confirmation').textContent='Game finished · All confirmed moves saved to data/episodes/'+sessionId+'.json';
  }
-$('curtain-progress').hidden=!s.curtain;if(s.curtain){$('curtain-progress').textContent=s.curtain.open?'Stage 2 · Curtain open — clear the revealed obstacles':`Stage 1 · Collect ${s.curtain.required} ${['coral','gold','mint','purple','blue'][s.curtain.color]} tiles to open the curtain · ${s.curtain.collected} / ${s.curtain.required}`;}$('agent-choice').textContent=game.agent?.preferredAction?'Agent suggestion: '+actionLabel(game.agent.preferredAction)+' · score '+game.agent.ranking[0].score+(game.agent.selectionId==='random'?' · Random baseline':''):'';$('activate').disabled=busy||pending!==null||!selected||!s.specials[selected[0]][selected[1]]; $('moves').textContent=s.moves;$('status').textContent={playing:'In progress',won:'Objectives complete!',lost:'No moves left'}[s.status];
+$('curtain-progress').hidden=!s.curtain;if(s.curtain){$('curtain-progress').textContent=s.curtain.open?'Stage 2 · Curtain open — clear the revealed obstacles':`Stage 1 · Collect ${s.curtain.required} ${['coral','gold','mint','purple','blue'][s.curtain.color]} tiles to open the curtain · ${s.curtain.collected} / ${s.curtain.required}`;}$('agent-choice').textContent=game.agent?.preferredAction?'Agent suggestion: '+actionLabel(game.agent.preferredAction)+' · score '+game.agent.ranking[0].score+(game.agent.selectionId==='random'?' · Random baseline':'')+(game.agent.decisionSource==='llm'?' · LLM decision':game.agent.decisionSource==='evidence-fallback'?' · evidence fallback (no model call)':''):'';$('activate').disabled=busy||pending!==null||!selected||!s.specials[selected[0]][selected[1]]; $('moves').textContent=s.moves;$('status').textContent={playing:'In progress',won:'Objectives complete!',lost:'No moves left'}[s.status];
  $('board').style.gridTemplateColumns=`repeat(${s.width},minmax(0,1fr))`;$('board').setAttribute('aria-label',`${s.width} by ${s.height} game board`);$('level-description').textContent=game.environment.levelId==='royal-kingdom-64'?'Kingdom 64: shrink 3 columns, clear 34 lanterns and bring 4 turtles to the bottom. 50 moves.':game.environment.levelId==='candy-46-royal'?'Break the 9 chains at the center with power-ups. Open the crate diamond to reach them. Historical Level 46 layout, Royal-style mechanics.':game.environment.levelId==='royal-kingdom-69'?'Kingdom 69 adaptation: clear lanterns, boxes and ivy; release 40 owls. Prototype power-ups and refill apply.':'Clear all obstacle targets. Curtain levels require the displayed color quota first.';
  $('board').replaceChildren();
  s.board.forEach((row,r)=>row.forEach((v,c)=>{const b=document.createElement('button');b.className='tile';if(s.absent?.[r][c]){b.style.visibility='hidden';b.disabled=true;$('board').append(b);return;}if(s.covered?.[r][c]){b.classList.add('curtain-cell');b.disabled=true;b.setAttribute('aria-label',`${r+1}. row, ${c+1}. column, covered by curtain`);$('board').append(b);return;}const special=s.specials[r][c],crate=s.obstacles[r][c],kind=s.obstacleTypes[r][c]||'crate',grass=s.grass[r][c],chain=s.chains[r][c];const art=document.createElement('img');art.src=`assets/${crate?(kind==='stone'?(crate===3?'stone':crate===2?'stone-cracked':'stone-broken'):crate===2?'crate':'crate-damaged'):special||['coral','gold','mint','purple','blue'][v]}.svg`;art.alt='';art.draggable=false;if(crate&&kind==='vase')art.src='assets/vase.svg';if(crate&&kind==='magic-orb-empty')art.src='assets/orb-empty.svg';if(crate&&kind==='magic-orb'){art.src=crate===2?'assets/orb-curtain.svg':'assets/magic-orb.svg';if(crate===1)b.style.background=['#f77','#fd5','#5d8','#b7f','#69f'][(game.environment.tileColors||[0,1,2,3,4])[(r+c)%(game.environment.tileColors||[0,1,2,3,4]).length]];}if(crate&&['lantern','birdhouse'].includes(kind))art.src=`assets/${kind}.svg`;if(s.goals.some(g=>g.type==='ivy')&&grass)art.src='assets/ivy.svg';if(kind==='column'&&crate){const top=r===0||s.obstacleTypes[r-1][c]!=='column';art.src=`assets/${top?'column-top':r===s.height-1?'column-base':'column'}.svg`;b.classList.add('column-cell');}if(s.turtles?.[r][c])art.src='assets/turtle.svg';b.append(art);if(crate)b.classList.add('crate');if(grass){b.classList.add('grass-cell');b.dataset.grass=grass;}if(chain)b.classList.add('chained');if(crate)b.title=`${kind}: ${crate} layers`;if(special)b.title=special;b.setAttribute('aria-label',`${r+1}. row, ${c+1}. column, ${crate?kind+' '+crate+' layers':(chain?'chained ':'')+(s.turtles?.[r][c]?'turtle':special||['coral','gold','mint','purple','blue'][v])+(grass?', grass '+grass+' layers':'')}`);b.setAttribute('aria-pressed',String(selected?.[0]===r&&selected?.[1]===c));if(selected?.[0]===r&&selected?.[1]===c)b.classList.add('selected');if(hinted.some(p=>p[0]===r&&p[1]===c))b.classList.add('hint');b.disabled=!!agentPlayBranch.length||s.status!=='playing'||pending!==null||Boolean(crate)||Boolean(chain)||(s.goals.some(g=>g.type==='ivy')&&Boolean(grass))||busy;b.onclick=()=>choose(r,c);$('board').append(b);}));
@@ -147,6 +148,34 @@ async function navigateAgent(forward){
 }
 $('agent-forward').onclick=()=>navigateAgent(true);
 $('agent-back').onclick=()=>navigateAgent(false);
+
+// Explicit decision endpoints per LLM agent version. Selecting an agent or
+// rendering a frame never calls a model; only this button does.
+const LLM_ENDPOINTS={'llm-v1':'/api/llm-decide','llm-v2':'/api/llm-v2-decide'};
+function llmSelection(){const id=game?.agent?.selectionId;return LLM_ENDPOINTS[id]?id:null;}
+function updateLlmControls(){
+  const isLlm=!!llmSelection();
+  $('llm-controls').hidden=!isLlm;
+  if(!isLlm){$('llm-status').hidden=true;return;}
+  $('llm-decide').disabled=busy||!!pending||game?.outcome.status!=='playing';
+}
+$('llm-decide').onclick=async()=>{
+  const selection=llmSelection();
+  if(busy||pending||!game||!selection)return;
+  busy=true;$('llm-status').hidden=false;$('llm-status').textContent='Asking the LLM for one move… (CLI call; may take a few seconds).';render();
+  try{
+    const result=await api(LLM_ENDPOINTS[selection],{sessionId,expectedStep:game.step,commit:true});
+    if(!result.ok){$('llm-status').textContent=(result.recoverable?'Model error (no move was made): ':'')+result.message;return;}
+    game=result.snapshot;selected=null;pending=null;hinted=[];previewIndex=0;$('decision').hidden=true;
+    const d=result.decision;
+    const strategies=selection==='llm-v2'?((d.strategies||[]).join(', ')||'none cited'):d.strategy;
+    const calls=d.modelCalls>1?` · ${d.modelCalls} model calls`:'';
+    $('llm-status').textContent=`LLM move applied (${selection}): ${actionLabel(d.action)} · strategy ${strategies} · model ${d.model} · ${d.durationMs} ms${calls}. “${d.rationale}”`;
+    $('save-confirmation').textContent='Saved LLM move · '+game.recordedMoves+' total moves.';
+    await refreshRecords();
+  }catch(e){$('llm-status').textContent='Connection error: '+e.message;}
+  finally{busy=false;render();}
+};
 
 $('hide-agent').checked=localStorage.getItem('match3-hide-agent')==='true';
 function updateAgentVisibility(){

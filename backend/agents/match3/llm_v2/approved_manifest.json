@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "note": "Reviewed, frozen detector plugins loaded at evaluation for v2. Each entry pins an approved/<module>.py by source fingerprint; proposals are never loaded here automatically. Promote with scripts/llm_v2_training.py --promote.",
+  "plugins": [
+    {
+      "name": "fall_enabled_rocket",
+      "module": "fall_enabled_rocket",
+      "weightKey": "fall_rocket",
+      "sourceFingerprint": "sha256:9231eabfa2f289f10421b236a97bd89e",
+      "applicability": "An active obstacle goal plus a known colour run one tile short of a four-line, where the clearing move's visible gravity completes the run.",
+      "description": "A clearing move whose visible gravity drops a tile into place so a rocket becomes creatable next turn.",
+      "provenance": {
+        "author": "reviewed hand-written proposal",
+        "revision": 2,
+        "change": "count prepared reach in distinct obstacle identities"
+      },
+      "validation": {
+        "validatedUtc": "20261211T103224Z",
+        "fixtures": "5/5",
+        "contexts": 104,
+        "opportunities": 2
+      },
+      "reviewedBy": "Codex",
+      "promotedUtc": "20261211T103228Z"
+    }
+  ]
+}

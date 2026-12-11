@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "note": "Seeded from verified strategy docs and demonstrations. 'verified' entries trace to committed records; 'hypothesis' entries are proposals pending confirmation. Runtime is read-only; training appends new entries without rewriting these.",
+  "strategies": [
+    {
+      "id": "combine_disco_special",
+      "name": "Combine disco ball with a power-up",
+      "description": "Swapping a disco ball into an adjacent power-up transforms a whole colour into that power-up and detonates it. The highest-value single action when a disco ball and another special are both on the board.",
+      "label": "verified",
+      "provenance": ["agent-reviews/human-rationale-v2.md", "backend/agents/match3/explanations.py#v2_color_combo"],
+      "applicability": {"signals": ["hasColorBall"]},
+      "exemplar": {
+        "summary": "Disco ball adjacent to a rocket with obstacles spread across many columns.",
+        "action": "swap disco ball into the neighbouring power-up",
+        "rationale": "Colour+special combines clear far more obstacle layers than activating either alone.",
+        "provenance": "agent-reviews/human-rationale-v2.md"
+      }
+    },
+    {
+      "id": "combine_power_ups",
+      "name": "Combine two power-ups",
+      "description": "Two adjacent ordinary power-ups combined (rocket+rocket, rocket+TNT, TNT+TNT, propeller+special) clear large deterministic areas under current engine rules.",
+      "label": "verified",
+      "provenance": ["agent-reviews/human-rationale-v2.md", "backend/agents/match3/explanations.py#v2_combo"],
+      "applicability": {"signals": ["combinesSpecials"]}
+    },
+    {
+      "id": "aimed_power_up",
+      "name": "Create an aimed power-up",
+      "description": "Prefer creating a power-up whose immediate footprint reaches many active-goal cells (createdGoalReach) or, for rockets, many obstacles along its lane (createdRocketReach).",
+      "label": "verified",
+      "provenance": ["agent-reviews/human-rationale-v2.md", "docs/HUMAN_AGENT_V1.md"],
+      "applicability": {"signals": ["createdGoalReach", "createdRocketReach"]}
+    },
+    {
+      "id": "create_disco_ball",
+      "name": "Create a disco ball",
+      "description": "A five-in-a-line creates a disco ball. Valuable while enough moves remain to combine it, because it enables the strongest later combinations.",
+      "label": "verified",
+      "provenance": ["agent-reviews/human-rationale-v2.md", "backend/agents/match3/explanations.py#v2_color_create"],
+      "applicability": {"signals": ["createsColorBall"]}
+    },
+    {
+      "id": "finish_obstacles",
+      "name": "Finish obstacles, do not only scratch them",
+      "description": "Prefer moves that remove the last layer of an obstacle (obstacleFinishes) over moves that only damage several, when goals count cleared obstacles.",
+      "label": "verified",
+      "provenance": ["agent-reviews/human-rationale-v2.md", "backend/agents/match3/explanations.py#v2_finish"],
+      "applicability": {"goalTypes": ["crate", "stone", "grass", "vase", "lantern", "column", "chain"], "signals": ["obstacleFinishes"]}
+    },
+    {
+      "id": "release_owls",
+      "name": "Release owls from birdhouses",
+      "description": "On Kingdom levels, a direct blast on a birdhouse releases owls toward the owl goal. Prioritise owl releases while the owl goal is active.",
+      "label": "verified",
+      "provenance": ["docs/KINGDOM_69.md", "backend/agents/match3/explanations.py#v2_owl"],
+      "applicability": {"goalTypes": ["owl", "birdhouse"], "signals": ["owlReleases"]}
+    },
+    {
+      "id": "rocket_preparation",
+      "name": "Prepare a rocket for next turn",
+      "description": "When no strong move exists now, set up known tiles so a rocket can be created next turn that reaches many obstacles. A one-move-ahead setup, not a deep search.",
+      "label": "verified",
+      "provenance": ["agent-reviews/human-rationale-v2.2.md", "agent-reviews/human-rationale-v3.4.md"],
+      "applicability": {"signals": ["newOpportunities"]},
+      "exemplar": {
+        "summary": "No immediate obstacle clears; a known colour run is one tile short of a four-line.",
+        "action": "swap to leave the run poised so a vertical rocket forms next turn over a stone column",
+        "rationale": "Structural setup detector reports a conditional rocket opportunity with reach over the stones.",
+        "provenance": "agent-reviews/human-rationale-v2.2.md"
+      }
+    },
+    {
+      "id": "open_blockers",
+      "name": "Open blockers when nothing better is available",
+      "description": "Fallback: when no creation, combination or setup is detected, take the move that contacts and damages the most obstacles to keep the board open.",
+      "label": "verified",
+      "provenance": ["agent-reviews/human-rationale-v3.4.md", "backend/agents/match3/explanations.py#v2_fallback_hits"],
+      "applicability": {"signals": ["obstacleContacts"]}
+    },
+    {
+      "id": "conserve_disco",
+      "name": "Conserve a disco ball for a combination",
+      "description": "Hypothesis: when a disco ball is on the board but no obstacle contact is available for it, avoid spending it on a plain colour clear; keep it for a later power-up combination.",
+      "label": "hypothesis",
+      "provenance": ["agent-reviews/human-rationale-v2.md#v2_defer_color"],
+      "applicability": {"signals": ["hasColorBall"]}
+    }
+  ]
+}

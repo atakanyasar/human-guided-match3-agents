@@ -151,6 +151,24 @@ See the [developer method report](agent-reviews/weight-fitting-v2-method.md) and
 removal and gravity, without sampled setup rollouts. It has independent parameters
 and is selectable as `human-v2.2`. See [the pattern architecture and evidence](agent-reviews/human-rationale-v2.2.md).
 
+## LLM strategy agents
+
+**LLM strategy · v2** (`llm-v2`) lets a model choose from read-only tool
+evidence framed as preparing a rocket versus creating one now, with a compact
+initial prompt, bounded on-demand case/action retrieval, versioned strategies
+and a two-stage training review. When selected, **Ask the LLM for a move** is
+the only UI action that calls the model (Codex CLI). **LLM strategy · v1** is
+kept as an experimental baseline without case/strategy learning. Both have been
+tested offline with fake models only. See [v2](docs/LLM_AGENT_V2.md) and
+[v1](docs/LLM_AGENT_V1.md).
+
+`python3 scripts/llm_v2_learn.py --game-log <v2 log>` (or `--play`) runs a
+bounded, resumable V2 learning iteration: evidence-based case selection, Opus
+review, validated versioned strategy edits and automatic adoption into the
+run's own memory (`play_llm_v2.py --memory <run>`). The shipped memory stays the
+default baseline. Runs are browsable at `/learning.html`; see
+[learning orchestration](docs/LLM_AGENT_V2.md#learning-orchestration-scriptsllm_v2_learnpy).
+
 ## Pending research experiments
 
 [Advisor suggestions and V3 planning — 24 November 2026](docs/research/advisor-experiments-2026-11-24.md)

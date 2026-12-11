@@ -1,0 +1,52 @@
+{
+  "name": "fall_enabled_rocket",
+  "sourceFingerprint": "sha256:9231eabfa2f289f10421b236a97bd89e",
+  "passed": true,
+  "gate": [],
+  "fixtures": [
+    {
+      "name": "positive: fallen tile completes a vertical four-line",
+      "passed": true,
+      "reported": 1,
+      "error": null
+    },
+    {
+      "name": "near-negative: new rocket but no tile fell",
+      "passed": true,
+      "reported": 0,
+      "error": null
+    },
+    {
+      "name": "pre-existing rocket opportunity is not new",
+      "passed": true,
+      "reported": 0,
+      "error": null
+    },
+    {
+      "name": "non-rocket creation ignored",
+      "passed": true,
+      "reported": 0,
+      "error": null
+    },
+    {
+      "name": "unsupported context",
+      "passed": true,
+      "reported": 0,
+      "error": null
+    }
+  ],
+  "samples": {
+    "contexts": 104,
+    "supported": 104,
+    "opportunities": 2,
+    "opportunitiesByLevel": {
+      "pilot": 0,
+      "candy-46-royal": 0,
+      "royal-kingdom-69": 0,
+      "royal-kingdom-48": 2
+    },
+    "violations": []
+  },
+  "validatedUtc": "20261211T103224Z",
+  "note": "Fixtures + structural invariants on real contexts. Promotion requires passed=true for this exact sourceFingerprint."
+}

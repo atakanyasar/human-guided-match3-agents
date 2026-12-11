@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "note": "Versioned strategies referencing cases by id; append/revise only. The central family is prepare_rocket_vs_immediate. Each change retains its rationale, applicability, expected benefit and detector reference in the change log.",
+  "strategies": [
+    {
+      "id": "prepare_rocket_vs_immediate",
+      "version": 1,
+      "name": "Prepare a well-positioned rocket vs. create an equally useful one now",
+      "summary": "When a rocket can be set up for next turn OR created immediately, compare distinct-target reach, time to payoff, whether the rocket can still be legally repositioned, any combination needed and the best immediate alternative. Prefer immediate creation when its distinct-target reach matches or beats the preparation; prefer preparing only when the prepared reach clearly dominates and enough moves remain.",
+      "applicability": {
+        "goalTypes": ["crate", "stone", "grass", "ivy", "lantern", "column", "chain"],
+        "signals": ["createdRocketReach", "newOpportunities", "clearingEnablesFall"]
+      },
+      "expectedBenefit": "Avoids spending a turn and refill risk on a setup that an immediate move already matches, while still taking a clearly stronger one-turn setup.",
+      "detectorRef": "fall_enabled_rocket",
+      "caseRefs": [
+        {"id": "seed-prepare-rocket-support", "tag": "supporting"},
+        {"id": "seed-immediate-beats-prep", "tag": "counterexample"}
+      ],
+      "changeLog": [
+        {
+          "version": 1,
+          "date": "2026-12-10",
+          "rationale": "Seed the central strategy family from the v2.2 preparation example and the v3.4 immediate-wins example.",
+          "applicability": {
+            "goalTypes": ["crate", "stone", "grass", "ivy", "lantern", "column", "chain"],
+            "signals": ["createdRocketReach", "newOpportunities", "clearingEnablesFall"]
+          },
+          "expectedBenefit": "Avoids spending a turn and refill risk on a setup that an immediate move already matches.",
+          "detectorRef": "fall_enabled_rocket"
+        }
+      ]
+    },
+    {
+      "id": "finish_distinct_obstacles",
+      "version": 1,
+      "name": "Finish distinct obstacles rather than scratch many cells",
+      "summary": "Prefer removing the last layer of distinct obstacles (counting a multi-cell obstacle once) over spreading shallow damage, when goals count cleared obstacles.",
+      "applicability": {
+        "goalTypes": ["crate", "stone", "grass", "ivy", "lantern", "column", "chain"],
+        "signals": ["obstacleFinishes"]
+      },
+      "expectedBenefit": "Directly advances obstacle goals instead of leaving several half-damaged.",
+      "detectorRef": null,
+      "caseRefs": [],
+      "changeLog": [
+        {"version": 1, "date": "2026-12-10", "rationale": "Reuse the verified finish-obstacles pattern for applicability breadth.", "applicability": {"signals": ["obstacleFinishes"]}, "expectedBenefit": "Advances obstacle goals.", "detectorRef": null}
+      ]
+    },
+    {
+      "id": "combine_two_specials",
+      "version": 1,
+      "name": "Combine two power-ups when available",
+      "summary": "Combining two adjacent power-ups (especially a disco ball with a special) clears large deterministic areas; usually the strongest single action when both are on the board.",
+      "applicability": {"signals": ["combinesSpecials", "hasColorBall"]},
+      "expectedBenefit": "Largest single-move clear under current engine rules.",
+      "detectorRef": null,
+      "caseRefs": [],
+      "changeLog": [
+        {"version": 1, "date": "2026-12-10", "rationale": "Reuse the verified combination pattern for applicability breadth.", "applicability": {"signals": ["combinesSpecials", "hasColorBall"]}, "expectedBenefit": "Largest single-move clear.", "detectorRef": null}
+      ]
+    }
+  ]
+}

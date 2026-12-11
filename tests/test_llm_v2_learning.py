@@ -1,0 +1,357 @@
+"""Offline tests for the V2 learning orchestrator (scripts/llm_v2_learn.py).
+
+No CLI model is called: the existing ``FakeDecisionModel`` plays and validates,
+and small scripted reviewers stand in for Opus. Runs write only to temporary
+directories; the shipped baseline memory is checked to be byte-identical.
+"""
+import hashlib
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / 'scripts') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'scripts'))
+
+from match3 import canonical_action
+from agents.match3.llm_v2 import policy, memory as memory_module
+from agents.match3.llm_v2.strategies import StrategyStore
+from agents.match3.llm_v2 import prompt as prompt_module
+from agents.match3.llm_common.model import ModelError
+from agents.match3.llm_common import decision_memo as decision_cache
+import learning_history
+import llm_v2_learn as learn
+import llm_v2_states as states
+import llm_v2_training as training
+import play_llm_v2
+
+BASELINE_FILES = [ROOT / 'backend/agents/match3/llm_v2/strategies.json',
+                  ROOT / 'backend/agents/match3/llm_v2/cases.json']
+PROPOSALS = ROOT / 'backend/agents/match3/llm_v2/proposals'
+NEW_SUMMARY = ('Compare distinct-target reach of the immediate rocket and the prepared one; take the immediate '
+               'rocket on ties and only prepare when the prepared reach clearly dominates with moves left.')
+
+
+def _proposal_files():
+    return sorted(p.name for p in PROPOSALS.iterdir() if p.name != '__pycache__')
+
+
+def _hashes():
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in BASELINE_FILES}
+
+
+class ScriptedReviewer:
+    """Stands in for the Opus reviewer: a list of proposals, one per call."""
+
+    def __init__(self, *proposals, fail_with=None):
+        self.proposals = list(proposals)
+        self.fail_with = fail_with
+        self.prompts = []
+
+    def config(self):
+        return {'adapter': 'fake', 'model': 'fake-opus', 'timeoutSeconds': 1, 'effort': 'medium'}
+
+    def decide(self, prompt_text):
+        self.prompts.append(prompt_text)
+        if self.fail_with is not None:
+            raise self.fail_with
+        payload = prompt_module.read_payload(prompt_text)['REVIEW']
+        proposal = self.proposals[min(len(self.prompts) - 1, len(self.proposals) - 1)]
+        text = json.dumps({'verdict': 'recorded-better' if payload.get('humanNote') else 'uncertain',
+                           'applicability': 'Rocket boards with obstacle goals.',
+                           'decisionImpact': 'The agent preferred a weaker rocket route.',
+                           'exceptions': ['Refill may break the run.'], 'proposal': proposal})
+        return {'text': text, 'model': 'fake-opus', 'durationMs': 3, 'cliDurationMs': None,
+                'costUsd': 0.0, 'raw': {}}
+
+
+REFINE = {'kind': 'refine', 'strategy': 'prepare_rocket_vs_immediate', 'tag': 'supporting',
+          'summary': 'Tighten the tie rule.', 'revisedSummary': NEW_SUMMARY}
+DETECTOR = {'kind': 'propose-detector', 'name': 'missed_lane_rocket', 'summary': 'Detect missed lane rockets.'}
+
+
+def models(reviewer):
+    return {'decision': training.FakeDecisionModel(model='fake-haiku'), 'review': reviewer,
+            'validation': training.FakeDecisionModel(model='fake-haiku')}
+
+
+class LearningRunBase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = TemporaryDirectory()
+        cls.log = Path(cls.tmp.name) / 'game'
+        play_llm_v2.run_game(training.FakeDecisionModel(), level='royal-kingdom-48', seed='learn-test-001',
+                             max_decisions=6, output=cls.log)
+        target = states.from_game_log(cls.log, 1)
+        cls.human_action = next(a for a in target.env.legal_actions()
+                                if canonical_action(a) != canonical_action(target.recorded))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        decision_cache.clear()
+        self.runs = TemporaryDirectory()
+        patcher = patch.object(learn, 'RUNS_ROOT', Path(self.runs.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.runs.cleanup)
+        self.baseline = _hashes()
+        self.proposals_before = _proposal_files()
+
+    def tearDown(self):
+        self.assertEqual(_hashes(), self.baseline, 'shipped baseline memory must never change')
+        self.assertEqual(_proposal_files(), self.proposals_before, 'no detector code may be staged automatically')
+
+    def argv(self, *extra):
+        return ['--game-log', str(self.log), '--fake', '--max-cases', '2', '--held-out', '2', '--rollouts', '1',
+                '--alternatives', '0', '--human-action', '1=' + json.dumps(self.human_action),
+                '--human-note', '1=Take the lane rocket now.', *extra]
+
+    def read(self, run, name):
+        return json.loads(run.path(name).read_text())
+
+
+class EndToEndOffline(LearningRunBase):
+    def test_run_selects_reviews_validates_and_adopts(self):
+        reviewer = ScriptedReviewer(REFINE, DETECTOR)
+        run = learn.main(self.argv(), models=models(reviewer))
+        self.assertEqual(run.data['status'], 'completed')
+        self.assertTrue(all(s['status'] == 'done' for s in run.data['stages'].values()))
+
+        selection = self.read(run, 'selection.json')
+        self.assertIn(1, selection['training'])  # human disagreement ranks first
+        self.assertFalse(set(selection['training']) & set(selection['heldOut']))
+        self.assertTrue(selection['heldOut'])
+        step1 = next(e for e in selection['steps'] if e['step'] == 1)
+        self.assertIn('human-disagreement', [s['kind'] for s in step1['signals']])
+        self.assertTrue(all(e['sha256'] for e in selection['steps']))
+
+        # One Opus-role call per training case, inside budget; learning context reached the reviewer.
+        self.assertEqual(len(reviewer.prompts), len(selection['training']))
+        self.assertIn('learningSignals', reviewer.prompts[0])
+        self.assertEqual(run.data['budgets']['review']['used'], len(selection['training']))
+        review = json.loads(learn.review_path(run, 1).read_text())
+        self.assertEqual(review['reviewSource'], 'model-second-stage')
+        self.assertEqual(canonical_action(review['report']['reveal']['recordedAction']),
+                         canonical_action(self.human_action))
+        self.assertTrue(review['report']['stage2Prompt'])
+
+        candidates = {c['id']: c for c in self.read(run, 'candidates.json')['candidates']}
+        refine = candidates['c01']
+        self.assertEqual(refine['status'], 'adopted')
+        self.assertTrue(all(c['passed'] for c in refine['validation']['checks']))
+        diff = refine['diff'][0]
+        self.assertEqual((diff['oldVersion'], diff['newVersion']), (1, 2))
+        self.assertIn('summary', diff['changedFields'])
+        self.assertEqual(diff['after']['summary'], NEW_SUMMARY)
+        if 'c02' in candidates:
+            self.assertEqual(candidates['c02']['status'], 'retained-for-review')
+            self.assertTrue(run.path('proposals', 'missed_lane_rocket.json').exists())
+
+        # Versioned memory: v000 is the exact parent, v001 is active and usable.
+        self.assertEqual(run.path('memory', 'v000', 'strategies.json').read_bytes(), BASELINE_FILES[0].read_bytes())
+        self.assertEqual(run.data['activeMemory'], 'v001')
+        strategies, cases, label = memory_module.resolve(run.root)
+        self.assertTrue(label.endswith('v001'))
+        store = StrategyStore.load(strategies)
+        central = store.get('prepare_rocket_vs_immediate')
+        self.assertEqual(central['summary'], NEW_SUMMARY)
+        self.assertEqual(central['previousVersions'][-1]['version'], 1)
+        held_fps = {e['boardFingerprint'] for e in selection['steps'] if e['status'] == 'held-out'}
+        self.assertFalse(held_fps & {c['provenance'].get('stateFingerprint')
+                                     for c in json.loads(cases.read_text())['cases']})
+
+        validation = self.read(run, 'validation.json')
+        self.assertTrue(validation['baselineUnchanged'])
+        self.assertEqual(validation['behavioral']['status'], 'ran')
+        self.assertTrue(validation['behavioral']['fakeModel'])
+        self.assertIsNone(run.data['activation']['measuredImprovement'])  # fake: no claim
+        self.assertIn('fake', run.data['activation']['improvementNote'])
+
+        # The normal gameplay runner uses the learned memory and records it.
+        game = Path(self.runs.name) / 'next-game'
+        _, summary = play_llm_v2.run_game(training.FakeDecisionModel(), level='royal-kingdom-48',
+                                          seed='learn-test-002', max_decisions=1, memory=run.root, output=game)
+        config = json.loads((game / 'config.json').read_text())
+        self.assertTrue(config['memory']['memory'].endswith('v001'))
+        self.assertEqual(config['memory']['strategyVersions']['prepare_rocket_vs_immediate'], 2)
+        first = json.loads((game / '000.json').read_text())
+        self.assertEqual(first['memoryFingerprint'], config['memory']['strategyFingerprint'] + ':'
+                         + config['memory']['caseFingerprint'])
+        if 'prepare_rocket_vs_immediate' in first['strategiesOffered']:
+            self.assertIn(NEW_SUMMARY[:40], first['initialPrompt'])
+
+        # The history page reader exposes progress, reasons and diffs.
+        detail = learning_history.read_run(run.root.name, root=Path(self.runs.name))
+        self.assertEqual(detail['run']['status'], 'completed')
+        self.assertTrue(detail['reviews'][0]['signals'])
+        self.assertEqual(detail['memory'][1]['status'], 'active')
+        self.assertTrue(detail['memory'][1]['diff'])
+        self.assertEqual([r['runId'] for r in learning_history.runs(root=Path(self.runs.name))], [run.root.name])
+        with self.assertRaises(ValueError):
+            learning_history.read_run('../secrets', root=Path(self.runs.name))
+
+        # A further iteration starts from this run's active memory.
+        again = learn.main(['--game-log', str(game), '--fake', '--parent-memory', str(run.root), '--max-cases', '1',
+                            '--held-out', '0', '--no-behavioral-validation', '--rollouts', '1',
+                            '--alternatives', '0'], models=models(ScriptedReviewer(REFINE)))
+        self.assertEqual(again.data['status'], 'completed')
+        self.assertEqual(again.path('memory', 'v000', 'strategies.json').read_bytes(),
+                         run.path('memory', 'v001', 'strategies.json').read_bytes())
+
+    def test_resume_after_failure_reuses_finished_work(self):
+        broken = ScriptedReviewer(REFINE, fail_with=RuntimeError('reviewer crashed'))
+        with self.assertRaises(learn.RunError):
+            learn.main(self.argv(), models=models(broken))
+        run_dir = next(Path(self.runs.name).iterdir())
+        failed = learn.Run(run_dir)
+        self.assertEqual(failed.data['status'], 'failed')
+        self.assertEqual(failed.data['stages']['select']['status'], 'done')
+        self.assertEqual(failed.data['stages']['review']['status'], 'failed')
+        self.assertTrue(failed.data['errors'])
+        used = failed.data['budgets']['review']['used']
+        self.assertTrue(all(c['ok'] is False for c in failed.data['calls'] if c['pool'] == 'review'))
+
+        reviewer = ScriptedReviewer(REFINE)
+        run = learn.main(['--resume', str(run_dir), '--max-review-calls', str(used + 4)], models=models(reviewer))
+        self.assertEqual(run.data['status'], 'completed')
+        self.assertEqual(run.data['stages']['select']['attempts'], 1)  # not repeated
+        events = [json.loads(l) for l in run.path('events.jsonl').read_text().splitlines()]
+        self.assertIn('select', [e.get('stage') for e in events if e['kind'] == 'stage-skip'])
+        self.assertEqual(run.data['budgets']['review']['limit'], used + 4)
+        # Resuming a completed run repeats no model call.
+        calls = len(run.data['calls'])
+        learn.main(['--resume', str(run_dir)], models=models(ScriptedReviewer(REFINE)))
+        self.assertEqual(len(learn.Run(run_dir).data['calls']), calls)
+
+    def test_exhausted_review_budget_retains_unresolved_without_adoption(self):
+        reviewer = ScriptedReviewer(REFINE)
+        run = learn.main(self.argv('--max-review-calls', '0'), models=models(reviewer))
+        self.assertEqual(reviewer.prompts, [])
+        candidates = self.read(run, 'candidates.json')['candidates']
+        self.assertTrue(candidates)
+        self.assertTrue(all(c['status'] == 'unresolved' for c in candidates))
+        self.assertEqual(run.data['activation']['outcome'], 'no-change')
+        self.assertEqual(run.data['activeMemory'], 'v000')
+        self.assertFalse(run.path('memory', 'v001').exists())
+
+    def test_held_out_regression_blocks_activation(self):
+        regression = {'status': 'ran', 'regressions': ['route confusions 0 -> 2'], 'improvements': [],
+                      'fakeModel': False, 'arms': {}, 'note': 'test'}
+        with patch.object(learn, 'behavioral_check', return_value=regression):
+            run = learn.main(self.argv(), models=models(ScriptedReviewer(REFINE)))
+        self.assertEqual(run.data['activation']['outcome'], 'rejected-regression')
+        self.assertEqual(run.data['activeMemory'], 'v000')
+        meta = json.loads(run.path('memory', 'v001', 'meta.json').read_text())
+        self.assertEqual(meta['status'], 'rejected')
+        candidates = self.read(run, 'candidates.json')['candidates']
+        self.assertEqual(candidates[0]['status'], 'rejected')
+
+    def test_invalid_review_output_is_unresolved(self):
+        bad = ScriptedReviewer({'kind': 'refine', 'strategy': 'no_such_strategy', 'tag': 'supporting'})
+        run = learn.main(self.argv(), models=models(bad))
+        candidates = self.read(run, 'candidates.json')['candidates']
+        self.assertTrue(all(c['status'] == 'unresolved' for c in candidates))
+        self.assertEqual(run.data['activeMemory'], 'v000')
+
+
+class SelectionSignals(unittest.TestCase):
+    def _row(self, *, now=0, prep=0, verdict=None, tag='move'):
+        plan = {'createsRocketNow': now > 0, 'immediateRocketReach': now, 'preparesRocket': prep > 0,
+                'preparedRocketReach': prep, 'prepareVsImmediate': verdict}
+        return {'tag': tag, 'rocketPlan': plan}
+
+    def _evidence(self, rows, moves=10):
+        best = max((r['rocketPlan']['immediateRocketReach'] for r in rows), default=0)
+        return {'board': {'movesLeft': moves}, 'bestImmediateRocketReach': best, 'rows': rows}
+
+    def _record(self, observable='', observed=0, rationale='', cited=(), rocket_after=False):
+        return {'expectation': {'observable': observable}, 'observedResult': {'goalsClearedDelta': observed},
+                'rationale': rationale, 'strategiesCited': list(cited), 'before': {'specials': [[None]]},
+                'after': {'specials': [['rocket-h' if rocket_after else None]]}}
+
+    def test_stated_expectation_mismatch(self):
+        row = self._row()
+        kinds = learn.step_signals(self._record('3 obstacle layers clear', observed=1), self._evidence([row]),
+                                   row, None)
+        self.assertEqual(kinds[0]['kind'], 'expectation-mismatch')
+        self.assertEqual(kinds[0]['evidence']['stated'], 3)
+
+    def test_prepared_rocket_that_did_not_materialise(self):
+        row = self._row(prep=4, verdict='preparation-dominates')
+        signals = learn.step_signals(self._record(observed=1), self._evidence([row]), row, 0)
+        self.assertIn('expectation-mismatch', [s['kind'] for s in signals])
+
+    def test_route_confusion_prepare_when_immediate_matches(self):
+        immediate, prepare = self._row(now=4), self._row(prep=3, verdict='immediate-matches-or-beats')
+        signals = learn.step_signals(self._record(observed=1), self._evidence([immediate, prepare]), prepare, 4)
+        self.assertIn('rocket-route-confusion', [s['kind'] for s in signals])
+
+    def test_text_claims_future_rocket_for_immediate_one(self):
+        row = self._row(now=2)
+        signals = learn.step_signals(self._record(rationale='Set up a rocket for next turn.', observed=1),
+                                     self._evidence([row]), row, None)
+        self.assertTrue(any('future' in s['detail'] for s in signals))
+
+    def test_consistent_step_has_no_signal(self):
+        row = self._row(now=3)
+        record = self._record('a 4-line rocket clears 2 vases', observed=2, rocket_after=True)
+        self.assertEqual(learn.step_signals(record, self._evidence([row]), row, None), [])
+
+    def test_created_rocket_missing_afterwards(self):
+        row = self._row(now=3)
+        signals = learn.step_signals(self._record(observed=2), self._evidence([row]), row, None)
+        self.assertEqual([s['kind'] for s in signals], ['expectation-mismatch'])
+
+
+class MemorySelection(unittest.TestCase):
+    def test_baseline_default_and_learned_directory(self):
+        strategies, cases, label = memory_module.resolve(None)
+        self.assertEqual(label, memory_module.BASELINE)
+        self.assertEqual(Path(strategies), BASELINE_FILES[0])
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = json.loads(BASELINE_FILES[0].read_text())
+            data['strategies'][0]['summary'] = 'LEARNED-SUMMARY-MARKER ' + data['strategies'][0]['summary']
+            (root / 'strategies.json').write_text(json.dumps(data))
+            (root / 'cases.json').write_bytes(BASELINE_FILES[1].read_bytes())
+            env = learn.Match3('royal-kingdom-48')
+            env.reset('memory-select-001')
+            learned = policy.build_prompt(env, memory=root)
+            base = policy.build_prompt(env)
+            self.assertNotEqual(learned['strategyStore'].fingerprint(), base['strategyStore'].fingerprint())
+            if any(s['id'] == data['strategies'][0]['id'] for s in learned['strategies']):
+                self.assertIn('LEARNED-SUMMARY-MARKER', learned['prompt'])
+            (root / 'run.json').write_text(json.dumps({'activeMemory': None}))
+            with self.assertRaises(ValueError):
+                memory_module.resolve(root)
+
+    def test_incomplete_log_is_refused(self):
+        with TemporaryDirectory() as directory:
+            (Path(directory) / 'config.json').write_text(json.dumps({'policyId': 'llm-strategy-v2.1'}))
+            with self.assertRaises(learn.RunError):
+                learn.check_log(directory)
+
+
+class BudgetedModelBounds(unittest.TestCase):
+    def test_budget_is_enforced_and_calls_recorded(self):
+        with TemporaryDirectory() as directory:
+            settings = {'budgets': {'review': 1}}
+            run = learn.Run.create(Path(directory) / '20261211T000000000000Z', settings)
+            inner = ScriptedReviewer(REFINE)
+            model = learn.BudgetedModel(inner, run, 'review', 'opus-review')
+            model.decide('{"REVIEW": {}}')
+            with self.assertRaises(ModelError):
+                model.decide('{"REVIEW": {}}')
+            self.assertEqual(len(inner.prompts), 1)  # the over-budget call never reached the model
+            self.assertEqual(run.data['budgets']['review']['used'], 1)
+            self.assertEqual([c['ok'] for c in run.data['calls']], [True])
+
+
+if __name__ == '__main__':
+    unittest.main()

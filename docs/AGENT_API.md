@@ -226,6 +226,27 @@ It returns local targets, contexts only for currently relevant candidate actions
 and `targets/legalActions/candidateActions/validatedActions` counters. It does not
 replace or change the older exhaustive `structural_setup_context(action)` API.
 
+### Distinct obstacle identities (additive)
+
+`pattern_sensors.rocket_activation_options` adds `obstacleIdentities` to each
+option: one stable string per obstacle hit (`column:<group>` for a grouped
+column, `cell:r,c` otherwise; `goal_targets.obstacle_identity`). Existing fields
+(`obstacleTargets`, `obstacleReach`, `goalTargets`, `goalReach`) keep their
+meaning in both `grouped_targets` modes. LLM v2 uses the identities so immediate
+and prepared rockets are compared in the same unit; see `docs/LLM_AGENT_V2.md`.
+
+### LLM agents
+
+`llm-v1` (experimental baseline) and `llm-v2` are selectable. Their snapshot
+paths never call a model; a model is called only by the explicit decision
+endpoints/scripts. See `docs/LLM_AGENT_V1.md` and `docs/LLM_AGENT_V2.md`.
+
+`llm-v2` strategy/case memory is selectable per call (`memory=` on
+`decide`/`build_prompt`/`recommend_llm_v2`; `play_llm_v2.py --memory`). The
+default is the immutable shipped baseline; learned versions live in
+`output/llm-v2-learning/<run>/memory/vNNN/` and are produced only by
+`scripts/llm_v2_learn.py`. The browser endpoint still uses the baseline.
+
 ### Agent rationale labels (no LLM)
 
 `explanations.py` maps stable contribution IDs to human-readable rationale labels.

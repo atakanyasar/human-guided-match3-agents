@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "weights": {
+    "immediate_clear": 0.2,
+    "create_special": 0.5,
+    "combine_specials": 1.0,
+    "adjacent_crates": 0.3,
+    "goal_contact": 0.6,
+    "obstacle_finish": 0.5,
+    "owl_release": 0.7,
+    "created_reach": 0.8,
+    "rocket_reach": 0.8,
+    "color_ball": 0.9,
+    "preparation": 0.6,
+    "fall_rocket": 0.7
+  },
+  "thresholds": {
+    "hit_scale": 4,
+    "reach_scale": 4,
+    "rocket_scale": 6,
+    "horizon": 3,
+    "candidate_limit": 8,
+    "case_ref_limit": 4,
+    "strategy_limit": 6,
+    "retrieval_rounds": 1,
+    "retrieval_items": 4
+  }
+}

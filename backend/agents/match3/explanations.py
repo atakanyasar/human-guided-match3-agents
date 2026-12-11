@@ -45,6 +45,13 @@ REASONS={
     'plan_inventory':('inventory','Keep useful power-ups for later moves.'),
     'plan_mobility':('mobility','Leave more legal moves available.'),
     'plan_terminal':('win','Complete the level.'),
+    'goal_contact':('goals','Contact and damage goal obstacles in the first wave.'),
+    'obstacle_finish':('finish','Remove the last obstacle layer (and release owls).'),
+    'created_reach':('aimed','Create a power-up that reaches many goals or obstacles.'),
+    'color_ball':('color','Create a disco ball.'),
+    'combine_specials':('combo','Combine two power-ups.'),
+    'preparation':('setup','Prepare a power-up that becomes creatable next turn.'),
+    'fall_rocket':('fall-rocket','Clear a path so a tile falls and a rocket becomes creatable next turn.'),
 }
 
 
