@@ -228,8 +228,12 @@ flowchart LR
 The dashed link runs only when validation passes.*
 
 - **Accepted edits make a new version.** They are written as a new `memory/vNNN/` inside the learning
-  run, only after structural checks pass and the held-out comparison shows no regression (or could
-  not run, with the reason recorded). Earlier versions and the shipped memory are never overwritten.
+  run, only after structural checks pass. Edits that only link a case become active directly.
+  Edits that change strategy text or conditions become active only when a focused, paired held-out
+  comparison improves. If that comparison is inconclusive, skipped or short of matching states, the
+  version is kept as `pending`; if it regresses, the version is `rejected`. A reworded edit that adds
+  no new rule is downgraded to a case-only link. Earlier versions and the shipped memory are never
+  overwritten. See `docs/LLM_AGENT_V2.md` for exploration and multi-round series.
 - **Past logs stay intact.** Learning reads a game record and hashes it in `source.json`. It does not
   change the record. With `--play`, the new game is stored inside the run directory instead.
 - **The next game must pick the memory.** A developer passes the run or version directory to the

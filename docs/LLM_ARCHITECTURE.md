@@ -46,7 +46,7 @@ flowchart LR
   MOD --> P1
   SRV[backend/server.py] --> POL & P1
   REG[registry.py] --> POL & P1
-  SCR["scripts/play_llm_v2.py<br/>llm_v2_training.py<br/>llm_v2_learn.py<br/>llm_v2_compare.py"] --> POL
+  SCR["scripts/play_llm_v2.py<br/>llm_v2_training.py<br/>llm_v2_learn.py + llm_v2_explore.py<br/>llm_v2_compare.py"] --> POL
   SCR --> LS[scripts/llm_v2_states.py]
   LH[backend/learning_history.py] -. reads .-> RUNS[(output/llm-v2-learning/)]
   SRV --> LH

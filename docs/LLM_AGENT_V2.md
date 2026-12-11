@@ -227,6 +227,9 @@ python3 scripts/llm_v2_learn.py --play --level royal-kingdom-48 --seed s --play-
 python3 scripts/llm_v2_learn.py --play --parent-memory output/llm-v2-learning/<previous run>
 python3 scripts/llm_v2_learn.py --resume output/llm-v2-learning/<run> [--max-review-calls N]
 python3 scripts/llm_v2_learn.py --game-log <dir> --fake      # offline pipeline check
+python3 scripts/llm_v2_learn.py --game-log <dir> --held-out-log <other v2 log> --explore-seed s1
+python3 scripts/llm_v2_learn.py --play --rounds 3 --seed s --play-decisions 20 [--max-series-calls 200]
+python3 scripts/llm_v2_learn.py --resume-series <series id>
 python3 scripts/play_llm_v2.py --memory output/llm-v2-learning/<run> --max-decisions 20
 ```
 
@@ -246,41 +249,122 @@ recorded in `run.json` with status, timing and errors, plus `events.jsonl`:
    against the distinct-reach rule, preparing with no payoff turn, rationale
    text describing the wrong route, citing the rocket strategy for a
    non-rocket move) and optional human disagreement (`--human-action`,
-   `--human-note`, `--human-notes FILE`). Human disagreement ranks first, then
-   summed severity. Flagged steps alternate between **training** (at most
-   `--max-cases`) and **held-out** (`--held-out`); missing held-out slots take
-   evenly spaced unflagged steps. Every step's reason is recorded.
+   `--human-note`, `--human-notes FILE`). Every step also gets a **decision
+   type** from its replayed evidence (`llm_v2_explore.decision_profile`), in
+   priority order: `combo` (a combination is available), `finish-vs-rocket`
+   (rocket chosen while a finish is better now or `considerFinishNow` fires),
+   `endgame-risk` (≤ `--risk-moves`, default 3, moves left), `rocket-route`,
+   `activate-special`, `setup`, `finish` and `low-signal`. Each step also gets
+   an informativeness score: the finish/contact gap to the best alternative
+   plus the variety of shortlisted action kinds.
+   **Training** selection (`choose_training`) is bounded (`--max-cases`) and
+   seeded (`--explore-seed`, default the play seed, else the log seed + path;
+   recorded in `selection.json`):
+   human disagreement first; then `exploit` slots take the strongest recorded
+   signal divided by `1 + prior exposure` of its decision type; then
+   `ceil(remaining × --explore-fraction)` (default 0.5) **exploration** slots
+   draw from the least-exposed decision type, weighting steps by
+   `0.5 + score + informativeness`. Steps without a signal qualify only when
+   informative. **Prior exposure** follows the parent-memory provenance chain
+   (`prior_exposure`: run → its `parentMemory` run → …, at most 12 runs, cycles
+   stop). It counts the decision types already trained (pre-typing runs are
+   classified from route/signals), strategies targeted, retained tool
+   proposals and pending changes. Boards trained earlier in the chain, or
+   already stored as parent cases, are skipped (`already-reviewed`).
+   **Held-out** states (`choose_held_out`, `--held-out`) are drawn round-robin
+   per training decision type. They must be distinct from training, and
+   same-game states adjacent to a training step are used only as a last
+   resort (flagged). `--held-out-log` draws them from a separate completed
+   replay instead (hashed in `source.json`; must differ from the source).
+   Unrelated states are never used as filler: `coverage` and `coverageGaps`
+   report types with fewer than `--min-focused-held-out` (default 2) matching
+   held-out states. Every step's reason, mode and exposure are recorded.
 3. **review** — each training case runs the existing two-stage review
    (`llm_v2_training.review_target`): the agent's logged decision is the blind
    decision (no extra decision call; a human-preferred action becomes the
    revealed move), training rollouts are stored with their actions, and one
-   review call goes to **Claude Opus 5.5 at medium effort** with the learning
-   signals and human note in the packet. The exact prompt, raw answer, model
+   review call goes to **Claude Opus 5.5 at medium effort**. The packet adds
+   the learning signals, human note, `selection` (decision type, features,
+   mode, exposure), `activeMemory` (current strategies with up to three
+   previous summaries), `availableTools` (`tool_catalog`: what the decision
+   model already sees, including every active detector) and `priorExposure`.
+   The task asks for a lesson specific to the decision type and for a
+   structured `proposal.novelty` = `{decision: no-change | case-only |
+   new-condition | new-strategy | new-tool | restatement, closestExisting,
+   newClaim, evidence}`. Tool proposals may add `toolSpec`
+   (`inputs`, `output`, `whyToolsLack`). The exact prompt, raw answer, model
    settings and timing are saved to `reviews/step-NNN.json`.
 4. **candidates** — validated model reviews become candidate edits
    (`link`/`refine`/`propose-strategy`; refine/propose may carry a reviewed
-   `revisedSummary` ≤ 600 chars) with linked evidence. Evidence-derived
-   fallbacks (model error, invalid output, exhausted budget) are `unresolved`;
-   detector proposals are written to `proposals/<name>.json` with the existing
-   `--draft/--validate/--promote` steps. Nothing is drafted into
-   `llm_v2/proposals/` and no generated code is executed.
-5. **validate** — each edit is applied (`llm_v2_training.stage_edit`) to a copy
-   of the staged memory and must pass: schema round-trip, resolved case refs,
+   `revisedSummary` ≤ 600 chars) with linked evidence and a **novelty record**
+   (`assess_novelty`). The reviewer's decision is combined with deterministic
+   duplicate checks. A refined summary is a duplicate when its sequence
+   similarity to any earlier version (or an earlier candidate in this run) is
+   ≥ 0.85, its content-stem overlap is ≥ 0.8, or it adds fewer than 3 new
+   content stems. A stated `newClaim` is a duplicate when ≥ 0.7 of its stems
+   already appear in one strategy version or one tool description. A new
+   strategy is a duplicate at ≥ 0.75 / 0.6 similarity to an existing one. A
+   tool proposal is a duplicate when its name exists or its summary is ≥ 0.7
+   covered by a tool, a retained proposal or a staged proposal.
+   A `restatement` (or reviewer `case-only`) refine/propose-strategy is
+   **downgraded** to a case-only `link` (`downgradedFrom` keeps the original).
+   `no-change` stores nothing, and duplicate tool proposals are
+   `rejected-duplicate`. Without a stated novelty, only the deterministic
+   checks run (`source: deterministic-only`). Evidence-derived fallbacks (model
+   error, invalid output, exhausted budget) are `unresolved`. New tool
+   proposals are written to `proposals/<name>.json` with their `toolSpec`,
+   novelty and the existing `--draft/--validate/--promote` steps. Nothing is
+   drafted into `llm_v2/proposals/` and no generated code is executed.
+5. **validate** — each edit is first classified against the parent:
+   **case-only** (only case refs change) or **behavioral** (summary,
+   applicability, name, expected benefit, detector ref or a new strategy).
+   Case-only edits are applied first, then behavioral edits on top
+   (`llm_v2_training.stage_edit`). Each must pass: schema round-trip, resolved
+   case refs,
    append-only cases, version + 1 with the full previous version retained (or a
    new version-1 strategy), other strategies unchanged, case provenance linked
    to its source step and revealed action, no held-out state stored as a case,
    summary 1..600 chars, and held-out initial prompts within
    `--max-prompt-growth` (×1.25) of the parent. Held-out coverage (where the
-   strategy is offered) is reported as information only. Passing edits form
-   `memory/v001/`. Then, unless disabled or out of budget, every held-out state
-   is re-decided (blind, Haiku low) under v000 and v001 and compared on route
-   confusions, human agreement, decision failures and a matched single-outcome
-   goal delta (`validation.json`).
-6. **activate** — passing edits are adopted (`activeMemory: v001`) unless the
-   held-out comparison regressed (more confusions or failures, fewer human
-   agreements); otherwise v000 stays active and v001 is kept as `rejected`.
-   `measuredImprovement` is set only when a non-fake comparison ran and
-   improved; otherwise `improvementNote` states why no improvement is claimed.
+   strategy is offered) is reported as information only. Passing case-only
+   edits form the next version (`v001`). Behavioral edits form the version
+   after it (`v001`, or `v002` when a case-only version exists) with that
+   version as parent, so a comparison isolates the behavioral change. Only
+   behavioral edits are compared (`behavioral_check`): the **focused**
+   held-out states, those whose decision type matches a behavioral edit's
+   training case, are re-decided (blind, Haiku low) under both versions. Each
+   pair of decisions is rolled out with `--paired-rollouts` (default 4) common
+   refill samples, which gives paired goal deltas. The verdict is
+   `regressed` (more confusions or failures, fewer human agreements, or mean
+   paired delta ≤ −`--min-paired-effect` with more losses than wins),
+   `improved` (mean ≥ `--min-paired-effect`, default 0.5, with more wins than
+   losses, or more human agreements, and no regression) or `inconclusive`
+   (fake model, no decision changed, small or mixed effect). With fewer
+   focused states than `--min-focused-held-out`, the result is
+   `insufficient-coverage` and no calls are spent.
+6. **activate** — case-only versions are adopted. A behavioral version is
+   adopted (becomes active) only when the comparison is `improved`. It is
+   `rejected` on regression, and kept **`pending`** (retained, not active,
+   candidates `pending-comparison`) when the comparison is inconclusive,
+   insufficient, disabled or out of budget. `measuredImprovement` is set only
+   when a non-fake comparison improved; otherwise `improvementNote` states
+   why no improvement is claimed. Runs and `validation.json` files written
+   before layering are read as one behavioral version `v001`.
+
+**Multi-round series (opt-in).** `--play --rounds N` (1..20) writes
+`output/llm-v2-learning/series/<id>.json` and runs N ordinary learning runs
+(`<timestamp>-rNN`). Round k plays seed `--round-seeds[k]` (default
+`<seed>-rNN`) with round k−1's run as parent memory, which means its
+**active** memory; pending versions are not used. Each round's run keeps its
+own `memory/v000..` versions, and the series records every round's seed, run,
+parent, outcome, pending version, trained decision types, coverage gaps and
+calls, plus a `memoryChain`. `--max-series-calls` (default: the sum of one
+round's budgets × N) caps all model calls across rounds. Each round gets the
+remaining calls as a run-level `callCap` checked by every budgeted call, and
+no further round starts once the cap is reached (`status: stopped`). Human
+notes cannot be combined with rounds. `--resume-series <id>` resumes the
+unfinished round (finished stages and its game are reused) and continues.
+`/learning.html` shows the series table for any round's run.
 
 Budgets are per pool and persisted (`--max-play-calls`, `--max-review-calls`
 [default `--max-cases`], `--max-validation-calls` [default 2 × held-out × calls
@@ -289,16 +373,28 @@ CLI is called. Each call's pool, model, effort, duration, cost and error is in
 `run.json`. A per-run lock prevents concurrent writers; `--resume` skips done
 stages and finished case reviews (errored cases are retried) and may raise
 budgets. Browse runs at **`/learning.html`** (stage progress, per-step reasons,
-reviews, candidate checks and before/after strategy diffs, validation,
-activation, model calls, errors and events; auto-refreshes while running). The
-page and `/api/llm-v2-learning` need a server restart after this change.
+decision types and selection modes, exploration draws, prior exposure chain,
+held-out coverage, reviews, candidate novelty checks and downgrades,
+before/after strategy diffs, paired validation per state, case-only and
+behavioral versions, pending changes, series rounds, activation, model calls,
+errors and events; auto-refreshes while running). `/api/llm-v2-learning` is
+unchanged in shape; the run detail adds a `series` record. The page and
+`backend/learning_history.py` changes need a server restart.
 
-**Limits.** Held-out states come from the same game as the training cases, so
-they are correlated; one model sample per state and arm is a regression guard,
-not a performance estimate. Route-confusion labels follow the distinct-reach
-rule, which is itself a hypothesis; text-derived signals are heuristic. The
-orchestrator is offline-tested with fake models only; no live Opus/Haiku
-learning run has been made.
+**Limits.** Unless `--held-out-log` is given, held-out states come from the same
+game as the training cases, so they are correlated. One model decision per
+focused state and arm, with a few common refill samples, is an adoption gate,
+not a performance estimate. Small runs (e.g. `--held-out 2`) will often report
+insufficient coverage and keep behavioral edits pending; that is intended.
+Decision types and informativeness are heuristics over the existing tool
+evidence; the stem-overlap duplicate checks are lexical and can miss a
+paraphrase that uses new words, which is why the reviewer's explicit novelty
+decision is also required. Route-confusion labels follow the distinct-reach
+rule, which is itself a hypothesis; text-derived signals are heuristic.
+Pending versions are not re-evaluated automatically by later rounds. Exploration,
+novelty, paired validation and series are offline-tested with fake models only.
+Earlier live Opus/Haiku runs (e.g. `20261211T145616148579Z-opus-round-2`)
+predate them.
 
 ## Comparison (`scripts/llm_v2_compare.py`)
 
@@ -332,7 +428,9 @@ self-play-log and fresh states; gameplay logging; comparison harness.
 verification of the v2 button and of `/learning.html`, and a live learning run.
 
 **Deferred:** adaptive recall (re-weighting by usefulness, confidence or
-staleness), exploration, RL and long-horizon credit assignment; matched-budget
+staleness), exploration during gameplay (learning-time case selection is
+explored, see above), automatic re-evaluation of pending strategy versions, RL
+and long-horizon credit assignment; matched-budget
 self-play vs. human vs. human+rationale; advisor rationale prediction/generation.
 
 ### Rocket creation versus finishing now

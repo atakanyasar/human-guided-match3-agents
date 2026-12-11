@@ -163,10 +163,14 @@ tested offline with fake models only. See [v2](docs/LLM_AGENT_V2.md) and
 [v1](docs/LLM_AGENT_V1.md).
 
 `python3 scripts/llm_v2_learn.py --game-log <v2 log>` (or `--play`) runs a
-bounded, resumable V2 learning iteration: evidence-based case selection, Opus
-review, validated versioned strategy edits and automatic adoption into the
-run's own memory (`play_llm_v2.py --memory <run>`). The shipped memory stays the
-default baseline. Runs are browsable at `/learning.html`; see
+bounded, resumable V2 learning iteration: seeded exploratory case selection
+across decision types, Opus review with an explicit novelty decision,
+validated versioned strategy edits, and adoption into the run's own memory
+(`play_llm_v2.py --memory <run>`). Case-only edits are adopted. Strategy text
+changes are adopted only after a focused, paired held-out comparison improves;
+otherwise they stay pending. `--play --rounds N` chains N seeded games, each
+using the previous round's active memory. The shipped memory stays the default
+baseline. Runs are browsable at `/learning.html`; see
 [learning orchestration](docs/LLM_AGENT_V2.md#learning-orchestration-scriptsllm_v2_learnpy).
 
 ## Pending research experiments

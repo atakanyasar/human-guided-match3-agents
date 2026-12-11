@@ -59,14 +59,43 @@ function render(data) {
   ]);
   const act = run.activation || {};
   kv('activation', [['Outcome', esc(act.outcome)], ['Active version', esc(act.active)], ['Reason', esc(act.reason)],
+    ['Case-only version', esc(act.caseOnlyVersion)], ['Behavioral version', esc(act.behavioralVersion)],
+    ['Comparison', act.behavioralVersion ? `${esc(act.comparisonStatus)} · ${esc(act.comparison)}` : null],
     ['Measured improvement', act.measuredImprovement ? esc(act.measuredImprovement) : null],
     ['Improvement note', esc(act.improvementNote)]]);
 
   const selection = data.selection || {};
-  $('selection').innerHTML = (selection.steps || []).map(e => `<tr><td>${esc(e.step)}</td><td>${esc(e.status)}</td><td>${esc(e.score)}</td><td>${signals(e.signals)}${e.humanNote ? `<span class="signal"><b>human note</b> ${js(e.humanNote)}</span>` : ''}</td><td>${esc(e.reason)}<br><span class="muted">${esc(action(e.action))} · ${esc(e.route)} · goals +${esc(e.goalsClearedDelta)}</span></td></tr>`).join('');
+  const typeCell = e => e.decisionType ? `${esc(e.decisionType)}${e.selectionMode ? `<br><span class="badge">${esc(e.selectionMode)}</span>` : ''}${e.priorExposure != null ? `<br><span class="muted">prior ${esc(e.priorExposure)}</span>` : ''}${e.focusType ? `<br><span class="muted">focus ${esc(e.focusType)}</span>` : ''}` : '<span class="muted">—</span>';
+  const stepRow = (e, prefix) => `<tr><td>${esc(prefix || '')}${esc(e.step)}</td><td>${esc(e.status)}</td><td>${typeCell(e)}</td><td>${esc(e.score)}${e.informativeness ? `<br><span class="muted">info ${esc(e.informativeness)}</span>` : ''}</td><td>${signals(e.signals)}${e.humanNote ? `<span class="signal"><b>human note</b> ${js(e.humanNote)}</span>` : ''}</td><td>${esc(e.reason)}<br><span class="muted">${esc(action(e.action))} · ${esc(e.route)} · goals +${esc(e.goalsClearedDelta)}${(e.decisionFeatures || []).length ? ' · ' + esc(e.decisionFeatures.join(', ')) : ''}</span></td></tr>`;
+  $('selection').innerHTML = (selection.steps || []).map(e => stepRow(e)).join('')
+    + (selection.heldOutSteps || []).filter(e => e.status === 'held-out').map(e => stepRow(e, 'held-out log ')).join('');
   $('selection-note').textContent = [selection.method, ...(selection.warnings || [])].filter(Boolean).join(' ');
+  const ex = selection.exploration || {};
+  const exposure = selection.priorExposure || {};
+  const counts = obj => Object.entries(obj || {}).map(([k, v]) => `${esc(k)} ${esc(v)}`).join(' · ') || 'none';
+  kv('exploration', selection.exploration ? [
+    ['Seed / explore fraction', `${esc(ex.seed)} / ${esc(ex.exploreFraction)}`],
+    ['Picks (human / exploit / explore)', `${esc(ex.humanPicks)} / ${esc(ex.exploitPicks)} / ${esc(ex.explorePicks)}`],
+    ['Trained decision types', counts(ex.pickedTypes)], ['Available decision types', counts(ex.availableTypes)],
+    ['Exploration draws', (ex.draws || []).map(d => `type ${esc(d.decisionType)} (exposure ${esc(d.typeExposure)}) → step ${esc(d.chosen)} of [${esc(d.steps.join(', '))}]`).join('<br>') || 'none'],
+    ['Prior runs in provenance chain', (exposure.chain || []).map(c => c.run ? `${esc(c.run)}: steps ${esc((c.trainingSteps || []).join(', '))} · ${counts(c.decisionTypes)} · ${esc(c.outcome)}` : esc(c.note)).join('<br>') || 'none (baseline parent)'],
+    ['Prior exposure by type', counts(exposure.decisionTypes)], ['Strategies targeted before', counts(exposure.strategiesTargeted)],
+    ['Pending changes in chain', (exposure.pendingChanges || []).map(p => `${esc(p.run)} ${esc(p.candidate)} ${esc(p.strategy)}`).join('<br>') || 'none'],
+    ['Held-out source', `${esc(selection.heldOutSource)}${selection.heldOutLog ? ' · ' + esc(selection.heldOutLog) : ''}`],
+    ['Coverage (training / held-out)', Object.entries(selection.coverage || {}).map(([k, v]) => `${esc(k)}: ${esc(v.training)} / ${esc(v.heldOut)}${v.sufficient ? '' : ' <b class="diff-del">insufficient</b>'}`).join('<br>')],
+  ] : [['Exploration', '<span class="muted">Run made before seeded exploration.</span>']]);
+  const series = data.series;
+  $('series-panel').hidden = !series;
+  if (series) {
+    $('series-status').textContent = `${series.status} · ${series.seriesId}`;
+    kv('series-overview', [['Rounds', `${(series.rounds || []).filter(r => r.status === 'completed').length} / ${esc(series.settings.rounds)} completed`],
+      ['Seeds', esc((series.settings.seeds || []).join(', '))], ['Initial parent memory', esc(series.settings.initialParentMemory)],
+      ['Series calls (used / cap)', `${esc(series.callsUsed)} / ${esc(series.settings.maxSeriesCalls)}`], ['Stop reason', esc(series.stopReason)],
+      ['Resume', `<code>python3 scripts/llm_v2_learn.py --resume-series ${esc(series.seriesId)}</code>`]]);
+    $('series-rounds').innerHTML = (series.rounds || []).map(r => `<tr><td>${esc(r.round)}</td><td>${esc(r.seed)}</td><td><a href="?run=${encodeURIComponent(r.runId)}">${esc(r.runId)}</a></td><td>${esc(r.parentMemory)}</td><td>${esc(r.status)}${r.error ? ' — ' + esc(r.error) : ''}</td><td>${esc(r.outcome)}${r.pendingVersion ? ' (pending ' + esc(r.pendingVersion) + ')' : ''}</td><td>${esc(r.activeMemoryPath)}</td><td>${counts(r.trainingTypes)}${(r.coverageGaps || []).length ? `<br><span class="muted">gaps ${esc(r.coverageGaps.join(', '))}</span>` : ''}</td><td>${counts(r.modelCalls)}</td></tr>`).join('');
+  }
 
-  $('reviews').innerHTML = (data.reviews || []).map(r => `<div class="case"><strong>Step ${esc(r.step)}</strong> · ${esc(r.status)} · ${esc(r.reviewSource)} · ${esc(r.reviewModel && r.reviewModel.model)} (${esc(r.reviewModel && r.reviewModel.effort)}) · ${esc(r.durationMs)} ms
+  $('reviews').innerHTML = (data.reviews || []).map(r => `<div class="case"><strong>Step ${esc(r.step)}</strong>${r.decisionType ? ' · ' + esc(r.decisionType) + ' (' + esc(r.selectionMode) + ')' : ''} · ${esc(r.status)} · ${esc(r.reviewSource)} · ${esc(r.reviewModel && r.reviewModel.model)} (${esc(r.reviewModel && r.reviewModel.effort)}) · ${esc(r.durationMs)} ms
     ${r.error ? `<p class="diff-del">${esc(r.error)}</p>` : ''}
     <p>${signals(r.signals)}</p>
     <dl class="kv"><dt>Logged (blind) move</dt><dd>${esc(action(r.blindAction))} — ${esc(r.blindRationale)}</dd>
@@ -76,8 +105,10 @@ function render(data) {
     <details><summary>Raw review response</summary><pre>${esc(r.reviewRawText)}</pre></details></div>`).join('') || '<p class="muted">No reviews yet.</p>';
 
   const candidates = (data.candidates || {}).candidates || [];
-  $('candidates').innerHTML = candidates.map(c => `<div class="case"><strong>${esc(c.id)}</strong> · step ${esc(c.step)} · ${esc(c.kind)} ${esc(c.strategy || '')} ${c.tag ? '(' + esc(c.tag) + ')' : ''} · <span class="badge">${esc(c.status)}</span>
+  const novelty = n => n ? `<p><em>Novelty:</em> <b>${esc(n.decision)}</b> (reviewer ${esc(n.reviewerDecision || 'not stated')}, ${esc(n.source)})${n.newClaim ? ' — claim: ' + esc(n.newClaim) : ''}${n.closestExisting ? ' · closest ' + esc(n.closestExisting) : ''}</p><ul>${(n.checks || []).map(k => `<li>${k.duplicate ? '✗ duplicate' : '✓'} <b>${esc(k.check)}</b>${k.informational ? ' (info)' : ''}: ${esc(k.detail)}</li>`).join('')}</ul>` : '';
+  $('candidates').innerHTML = candidates.map(c => `<div class="case"><strong>${esc(c.id)}</strong> · step ${esc(c.step)}${c.decisionType ? ' · ' + esc(c.decisionType) : ''} · ${esc(c.kind)} ${esc(c.strategy || '')} ${c.tag ? '(' + esc(c.tag) + ')' : ''}${c.changeClass ? ' · ' + esc(c.changeClass) : ''} · <span class="badge">${esc(c.status)}</span>
     <p>${esc(c.reason)}</p>${c.revisedSummary ? `<p><em>Revised summary:</em> ${esc(c.revisedSummary)}</p>` : ''}
+    ${c.downgradedFrom ? `<p class="muted">Downgraded from ${esc(c.downgradedFrom.kind)} ${esc(c.downgradedFrom.strategy || '')}${c.downgradedFrom.revisedSummary ? ': ' + esc(c.downgradedFrom.revisedSummary) : ''}</p>` : ''}${novelty(c.novelty)}
     <p class="muted">Evidence: ${esc(c.evidence && c.evidence.verdict)} · ${esc(c.evidence && c.evidence.decisionImpact)} · source ${js(c.evidence && c.evidence.source)}</p>
     ${c.validation ? `<ul>${c.validation.checks.map(k => `<li>${k.passed ? '✓' : '✗'} <b>${esc(k.check)}</b>${k.informational ? ' (info)' : ''}: ${esc(k.detail)}</li>`).join('')}</ul>` : ''}
     ${c.diff ? diffBlock(c.diff) : ''}</div>`).join('') || '<p class="muted">No candidates yet.</p>';
@@ -91,13 +122,18 @@ function render(data) {
       <dt>Baseline unchanged</dt><dd>${esc(v.baselineUnchanged)}</dd><dt>Passed candidates</dt><dd>${esc((v.passedCandidates || []).join(', ') || 'none')}</dd>
       <dt>Model comparison</dt><dd>${esc(b.status)}${b.reason ? ' — ' + esc(b.reason) : ''}</dd>
       ${b.regressions ? `<dt>Regressions</dt><dd>${esc(b.regressions.join('; ') || 'none')}</dd><dt>Improvements</dt><dd>${esc(b.improvements.join('; ') || 'none')}</dd>` : ''}
-      ${b.note ? `<dt>Note</dt><dd>${esc(b.note)}</dd>` : ''}</dl>
-      ${arms ? `<div class="scroll"><table><thead><tr><th>Arm</th><th>Decisions</th><th>Failures</th><th>Route confusions</th><th>Human agreements</th><th>Human-comparable</th><th>Goal delta (single outcomes)</th></tr></thead><tbody>${arms}</tbody></table></div>` : ''}`;
+      ${b.note ? `<dt>Note</dt><dd>${esc(b.note)}</dd>` : ''}
+      ${b.verdict ? `<dt>Verdict</dt><dd><b>${esc(b.verdict)}</b> — ${esc(b.why)}</dd>` : ''}
+      ${b.coverage ? `<dt>Focused coverage</dt><dd>${esc(b.coverage.focusedStates)} of ${esc(b.coverage.heldOutStates)} held-out states match ${esc((b.coverage.focusTypes || []).join(', ') || 'any type')} (need ${esc(b.coverage.minFocused)})</dd>` : ''}
+      ${b.paired ? `<dt>Paired outcome</dt><dd>${esc(b.paired.changedDecisions)} changed decisions · ${esc(b.paired.pairedWins)} wins / ${esc(b.paired.pairedLosses)} losses · mean paired goal delta ${esc(b.paired.meanPairedGoalDelta)} (threshold ${esc(b.paired.minEffect)})</dd>` : ''}
+      <dt>Case-only / behavioral versions</dt><dd>${esc((v.caseOnly || {}).version || '—')} / ${esc((v.behavioralEdits || {}).version || '—')}</dd></dl>
+      ${arms ? `<div class="scroll"><table><thead><tr><th>Arm</th><th>Decisions</th><th>Failures</th><th>Route confusions</th><th>Human agreements</th><th>Human-comparable</th><th>Goal delta (single outcomes)</th></tr></thead><tbody>${arms}</tbody></table></div>` : ''}
+      ${(b.pairedStates || []).length ? `<div class="scroll"><table><thead><tr><th>Step</th><th>Type</th><th>Parent action</th><th>Candidate action</th><th>Changed</th><th>Paired deltas</th><th>Mean</th></tr></thead><tbody>${b.pairedStates.map(s => `<tr><td>${esc(s.step)}</td><td>${esc(s.decisionType)}</td><td>${esc(action(s.parentAction))}</td><td>${esc(action(s.candidateAction))}</td><td>${esc(s.changed)}</td><td>${esc(((s.paired || {}).pairedDeltas || []).join(', '))}</td><td>${esc((s.paired || {}).meanPairedDelta)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
   }
 
-  $('memory').innerHTML = (data.memory || []).map(m => `<div class="case"><strong>${esc(m.version)}</strong> · ${esc(m.status)} · parent ${esc(m.parent)} · ${esc(m.createdUtc)}${m.candidates ? ' · from ' + esc(m.candidates.join(', ')) : ''}${m.diff ? diffBlock(m.diff) : ''}</div>`).join('') || '<p class="muted">No memory versions yet.</p>';
+  $('memory').innerHTML = (data.memory || []).map(m => `<div class="case"><strong>${esc(m.version)}</strong> · ${esc(m.status)}${m.changeClass ? ' · ' + esc(m.changeClass) : ''} · parent ${esc(m.parent)} · ${esc(m.createdUtc)}${m.candidates ? ' · from ' + esc(m.candidates.join(', ')) : ''}${m.diff ? diffBlock(m.diff) : ''}</div>`).join('') || '<p class="muted">No memory versions yet.</p>';
   $('proposals').innerHTML = (data.detectorProposals || []).map(p => `<div class="case"><strong>${esc(p.name)}</strong> · ${esc(p.status)} · from ${esc(p.fromCandidate)} (step ${esc(p.step)})<p>${esc(p.summary)}</p><pre>${esc((p.nextSteps || []).join('\n'))}</pre></div>`).join('')
-    + candidates.filter(c => c.status === 'unresolved').map(c => `<div class="case"><strong>${esc(c.id)}</strong> · unresolved · step ${esc(c.step)}<p>${esc(c.reason)}</p></div>`).join('') || '<p class="muted">Nothing retained.</p>';
+    + candidates.filter(c => ['unresolved', 'pending-comparison'].includes(c.status)).map(c => `<div class="case"><strong>${esc(c.id)}</strong> · ${esc(c.status)} · step ${esc(c.step)}${c.strategy ? ' · ' + esc(c.strategy) : ''}<p>${esc(c.reason)}</p></div>`).join('') || '<p class="muted">Nothing retained.</p>';
   $('calls').innerHTML = (run.calls || []).map(c => `<tr><td>${esc(c.utc)}</td><td>${esc(c.pool)}</td><td>${esc(c.role)}</td><td>${esc(c.model)}</td><td>${esc(c.effort)}</td><td>${c.ok ? '✓' : '✗'}</td><td>${esc(c.durationMs)}</td><td>${esc(c.costUsd ?? '')}</td><td>${esc(c.error || '')}</td></tr>`).join('');
   $('errors').textContent = (run.errors || []).map(e => `${e.utc} [${e.stage}] ${e.error}`).join('\n') || 'No errors.';
   $('events').textContent = (data.events || []).map(e => `${e.utc} [${e.kind}] ${e.message}`).join('\n');
@@ -126,7 +162,7 @@ async function list() {
     const response = await fetch('/api/llm-v2-learning');
     const data = await response.json();
     const current = $('run').value || new URLSearchParams(location.search).get('run');
-    $('run').innerHTML = data.runs.map(r => `<option value="${esc(r.runId)}">${esc(r.runId)} · ${esc(r.status)}${r.activation ? ' · ' + esc(r.activation) : ''}${r.fake ? ' · fake' : ''}</option>`).join('');
+    $('run').innerHTML = data.runs.map(r => `<option value="${esc(r.runId)}">${esc(r.runId)} · ${esc(r.status)}${r.activation ? ' · ' + esc(r.activation) : ''}${r.series ? ' · series round ' + esc(r.series.round) : ''}${r.fake ? ' · fake' : ''}</option>`).join('');
     if (current && data.runs.some(r => r.runId === current)) $('run').value = current;
     if (!data.runs.length) $('message').textContent = 'No learning runs yet. Start one with python3 scripts/llm_v2_learn.py --game-log <dir>.';
     else load();

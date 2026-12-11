@@ -71,6 +71,15 @@ class ScriptedReviewer:
 REFINE = {'kind': 'refine', 'strategy': 'prepare_rocket_vs_immediate', 'tag': 'supporting',
           'summary': 'Tighten the tie rule.', 'revisedSummary': NEW_SUMMARY}
 DETECTOR = {'kind': 'propose-detector', 'name': 'missed_lane_rocket', 'summary': 'Detect missed lane rockets.'}
+LINK = {'kind': 'link', 'strategy': 'prepare_rocket_vs_immediate', 'tag': 'supporting',
+        'summary': 'The case supports the existing rule.', 'novelty': {'decision': 'case-only'}}
+IMPROVED = {'status': 'ran', 'verdict': 'improved', 'why': 'paired goal delta +1.5 (2 wins vs 0 losses)',
+            'regressions': [], 'improvements': ['paired goal delta +1.5 (2 wins vs 0 losses)'], 'fakeModel': False,
+            'arms': {}, 'note': 'test'}
+
+
+def _baseline_summary():
+    return json.loads(BASELINE_FILES[0].read_text())['strategies'][0]['summary']
 
 
 def models(reviewer):
@@ -85,6 +94,9 @@ class LearningRunBase(unittest.TestCase):
         cls.log = Path(cls.tmp.name) / 'game'
         play_llm_v2.run_game(training.FakeDecisionModel(), level='royal-kingdom-48', seed='learn-test-001',
                              max_decisions=6, output=cls.log)
+        cls.log2 = Path(cls.tmp.name) / 'game-held-out'
+        play_llm_v2.run_game(training.FakeDecisionModel(), level='royal-kingdom-48', seed='learn-test-003',
+                             max_decisions=6, output=cls.log2)
         target = states.from_game_log(cls.log, 1)
         cls.human_action = next(a for a in target.env.legal_actions()
                                 if canonical_action(a) != canonical_action(target.recorded))
@@ -119,21 +131,33 @@ class LearningRunBase(unittest.TestCase):
 class EndToEndOffline(LearningRunBase):
     def test_run_selects_reviews_validates_and_adopts(self):
         reviewer = ScriptedReviewer(REFINE, DETECTOR)
-        run = learn.main(self.argv(), models=models(reviewer))
+        with patch.object(learn, 'behavioral_check', return_value=IMPROVED) as check:
+            run = learn.main(self.argv(), models=models(reviewer))
         self.assertEqual(run.data['status'], 'completed')
         self.assertTrue(all(s['status'] == 'done' for s in run.data['stages'].values()))
 
         selection = self.read(run, 'selection.json')
-        self.assertIn(1, selection['training'])  # human disagreement ranks first
+        self.assertEqual(selection['training'][0], 1)  # human disagreement is selected first
         self.assertFalse(set(selection['training']) & set(selection['heldOut']))
-        self.assertTrue(selection['heldOut'])
+        trained_types = {e['decisionType'] for e in selection['steps'] if e['status'] == 'training'}
+        self.assertTrue(all(h['decisionType'] in trained_types for h in selection['heldOutStates']))
+        self.assertEqual(selection['heldOutSource'], 'same-game')
+        self.assertEqual(selection['exploration']['seed'], f'learn-test-001|{learn._rel(self.log)}')
+        self.assertEqual(set(selection['coverage']), trained_types)
         step1 = next(e for e in selection['steps'] if e['step'] == 1)
         self.assertIn('human-disagreement', [s['kind'] for s in step1['signals']])
-        self.assertTrue(all(e['sha256'] for e in selection['steps']))
+        self.assertEqual(step1['selectionMode'], 'human')
+        self.assertIn(step1['decisionType'], learn.explore.DECISION_TYPES)
+        self.assertTrue(all(e['sha256'] and e['reason'] for e in selection['steps']))
 
         # One Opus-role call per training case, inside budget; learning context reached the reviewer.
         self.assertEqual(len(reviewer.prompts), len(selection['training']))
         self.assertIn('learningSignals', reviewer.prompts[0])
+        packet = prompt_module.read_payload(reviewer.prompts[0])['REVIEW']
+        self.assertEqual(packet['selection']['decisionType'], step1['decisionType'])
+        self.assertTrue(any(t['name'].startswith('detector:') for t in packet['availableTools']))
+        self.assertIn('activeMemory', packet)
+        self.assertIn('NOVELTY', reviewer.prompts[0])
         self.assertEqual(run.data['budgets']['review']['used'], len(selection['training']))
         review = json.loads(learn.review_path(run, 1).read_text())
         self.assertEqual(review['reviewSource'], 'model-second-stage')
@@ -144,7 +168,11 @@ class EndToEndOffline(LearningRunBase):
         candidates = {c['id']: c for c in self.read(run, 'candidates.json')['candidates']}
         refine = candidates['c01']
         self.assertEqual(refine['status'], 'adopted')
+        self.assertEqual(refine['changeClass'], 'behavioral')
+        self.assertEqual(refine['novelty']['decision'], 'new-condition')
+        self.assertEqual(refine['novelty']['source'], 'deterministic-only')
         self.assertTrue(all(c['passed'] for c in refine['validation']['checks']))
+        self.assertEqual(check.call_args.kwargs['focus_types'], [step1['decisionType']])
         diff = refine['diff'][0]
         self.assertEqual((diff['oldVersion'], diff['newVersion']), (1, 2))
         self.assertIn('summary', diff['changedFields'])
@@ -168,10 +196,10 @@ class EndToEndOffline(LearningRunBase):
 
         validation = self.read(run, 'validation.json')
         self.assertTrue(validation['baselineUnchanged'])
-        self.assertEqual(validation['behavioral']['status'], 'ran')
-        self.assertTrue(validation['behavioral']['fakeModel'])
-        self.assertIsNone(run.data['activation']['measuredImprovement'])  # fake: no claim
-        self.assertIn('fake', run.data['activation']['improvementNote'])
+        self.assertEqual(validation['behavioralEdits']['version'], 'v001')
+        self.assertIsNone(validation['caseOnly']['version'])
+        self.assertEqual(run.data['activation']['comparison'], 'improved')
+        self.assertTrue(run.data['activation']['measuredImprovement'])
 
         # The normal gameplay runner uses the learned memory and records it.
         game = Path(self.runs.name) / 'next-game'
@@ -203,6 +231,68 @@ class EndToEndOffline(LearningRunBase):
         self.assertEqual(again.data['status'], 'completed')
         self.assertEqual(again.path('memory', 'v000', 'strategies.json').read_bytes(),
                          run.path('memory', 'v001', 'strategies.json').read_bytes())
+        exposure = self.read(again, 'selection.json')['priorExposure']
+        self.assertEqual(exposure['chain'][0]['run'], run.root.name)
+        self.assertEqual(sum(exposure['decisionTypes'].values()), len(selection['training']))
+
+    def test_fake_comparison_keeps_behavioral_edit_pending(self):
+        run = learn.main(self.argv(), models=models(ScriptedReviewer(REFINE, DETECTOR)))
+        activation = run.data['activation']
+        self.assertEqual(activation['outcome'], 'pending')
+        self.assertEqual(run.data['activeMemory'], 'v000')
+        self.assertEqual(activation['behavioralVersion'], 'v001')
+        self.assertIsNone(activation['measuredImprovement'])
+        self.assertIn(self.read(run, 'validation.json')['behavioral']['status'], ('ran', 'insufficient-coverage'))
+        meta = json.loads(run.path('memory', 'v001', 'meta.json').read_text())
+        self.assertEqual((meta['status'], meta['changeClass']), ('pending', 'behavioral'))
+        candidate = self.read(run, 'candidates.json')['candidates'][0]
+        self.assertEqual(candidate['status'], 'pending-comparison')
+        self.assertEqual(memory_module.resolve(run.root)[2], str(run.path('memory', 'v000')))
+        detail = learning_history.read_run(run.root.name, root=Path(self.runs.name))
+        self.assertEqual(detail['memory'][1]['status'], 'pending')
+        self.assertIsNone(detail['series'])
+
+    def test_restated_refine_becomes_case_only_link(self):
+        reworded = _baseline_summary().replace('Prefer immediate creation', 'Favour immediate creation')
+        restated = dict(REFINE, revisedSummary=reworded,
+                        novelty={'decision': 'new-condition', 'newClaim': ''})
+        with patch.object(learn, 'behavioral_check', side_effect=AssertionError('no comparison for case-only')):
+            run = learn.main(self.argv('--max-cases', '1'), models=models(ScriptedReviewer(restated)))
+        candidate = self.read(run, 'candidates.json')['candidates'][0]
+        self.assertEqual(candidate['novelty']['decision'], 'restatement')
+        self.assertEqual((candidate['kind'], candidate['downgradedFrom']['kind']), ('link', 'refine'))
+        self.assertEqual((candidate['changeClass'], candidate['status']), ('case-only', 'adopted'))
+        activation = run.data['activation']
+        self.assertEqual((activation['outcome'], activation['caseOnlyVersion'], activation['behavioralVersion']),
+                         ('adopted', 'v001', None))
+        self.assertEqual(self.read(run, 'validation.json')['behavioral']['status'], 'not-needed')
+        store = StrategyStore.load(run.path('memory', 'v001', 'strategies.json'))
+        central = store.get('prepare_rocket_vs_immediate')
+        self.assertEqual(central['summary'], _baseline_summary())  # text unchanged, one more case ref
+        self.assertEqual(len(central['caseRefs']), 3)
+
+    def test_separate_held_out_replay(self):
+        run = learn.main(self.argv('--held-out-log', str(self.log2)), models=models(ScriptedReviewer(LINK)))
+        selection = self.read(run, 'selection.json')
+        self.assertEqual(selection['heldOutSource'], 'separate-log')
+        self.assertTrue(all(h['log'] == learn._rel(self.log2) for h in selection['heldOutStates']))
+        self.assertTrue(self.read(run, 'source.json')['heldOutLog']['files'])
+        train_fps = {e['boardFingerprint'] for e in selection['steps'] if e['status'] == 'training'}
+        self.assertFalse(train_fps & {h['boardFingerprint'] for h in selection['heldOutStates']})
+        with self.assertRaises(learn.RunError):
+            learn.main(self.argv('--held-out-log', str(self.log)), models=models(ScriptedReviewer(LINK)))
+
+    def test_follow_up_run_skips_boards_already_reviewed(self):
+        first = learn.main(self.argv(), models=models(ScriptedReviewer(LINK)))
+        trained = self.read(first, 'selection.json')['training']
+        second = learn.main(['--game-log', str(self.log), '--fake', '--parent-memory', str(first.root),
+                             '--max-cases', '2', '--held-out', '1', '--rollouts', '1', '--alternatives', '0'],
+                            models=models(ScriptedReviewer(LINK)))
+        selection = self.read(second, 'selection.json')
+        self.assertFalse(set(trained) & set(selection['training']))
+        skipped = [e['step'] for e in selection['steps'] if e['status'] == 'already-reviewed']
+        self.assertEqual(sorted(skipped), sorted(trained))
+        self.assertEqual(selection['priorExposure']['chain'][0]['run'], first.root.name)
 
     def test_resume_after_failure_reuses_finished_work(self):
         broken = ScriptedReviewer(REFINE, fail_with=RuntimeError('reviewer crashed'))
@@ -245,12 +335,17 @@ class EndToEndOffline(LearningRunBase):
                       'fakeModel': False, 'arms': {}, 'note': 'test'}
         with patch.object(learn, 'behavioral_check', return_value=regression):
             run = learn.main(self.argv(), models=models(ScriptedReviewer(REFINE)))
-        self.assertEqual(run.data['activation']['outcome'], 'rejected-regression')
-        self.assertEqual(run.data['activeMemory'], 'v000')
-        meta = json.loads(run.path('memory', 'v001', 'meta.json').read_text())
+        activation = run.data['activation']
+        self.assertEqual(activation['outcome'], 'rejected-regression')
+        # A second identical refine in the same run is a restatement -> case-only link (adopted);
+        # the behavioral refine is rejected and never becomes active.
+        self.assertEqual(run.data['activeMemory'], activation['caseOnlyVersion'] or 'v000')
+        meta = json.loads(run.path('memory', activation['behavioralVersion'], 'meta.json').read_text())
         self.assertEqual(meta['status'], 'rejected')
         candidates = self.read(run, 'candidates.json')['candidates']
         self.assertEqual(candidates[0]['status'], 'rejected')
+        for later in candidates[1:]:
+            self.assertEqual((later['kind'], later['novelty']['decision']), ('link', 'restatement'))
 
     def test_invalid_review_output_is_unresolved(self):
         bad = ScriptedReviewer({'kind': 'refine', 'strategy': 'no_such_strategy', 'tag': 'supporting'})
@@ -258,6 +353,80 @@ class EndToEndOffline(LearningRunBase):
         candidates = self.read(run, 'candidates.json')['candidates']
         self.assertTrue(all(c['status'] == 'unresolved' for c in candidates))
         self.assertEqual(run.data['activeMemory'], 'v000')
+
+
+class SeriesOffline(unittest.TestCase):
+    """Opt-in multi-round mode: each round plays a new seeded game with the previous active memory."""
+
+    def setUp(self):
+        decision_cache.clear()
+        self.runs = TemporaryDirectory()
+        patcher = patch.object(learn, 'RUNS_ROOT', Path(self.runs.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.runs.cleanup)
+        self.baseline = _hashes()
+
+    def tearDown(self):
+        self.assertEqual(_hashes(), self.baseline, 'shipped baseline memory must never change')
+
+    def argv(self, *extra):
+        return ['--play', '--rounds', '2', '--fake', '--seed', 'series-test', '--play-decisions', '3',
+                '--max-cases', '1', '--held-out', '1', '--rollouts', '1', '--alternatives', '0', *extra]
+
+    def test_rounds_chain_active_memory_and_record_trace(self):
+        data = learn.main(self.argv(), models=models(ScriptedReviewer(LINK)))
+        self.assertEqual(data['status'], 'completed')
+        first, second = data['rounds']
+        self.assertEqual((first['seed'], second['seed']), ('series-test-r01', 'series-test-r02'))
+        self.assertEqual(first['parentMemory'], 'baseline')
+        self.assertEqual(second['parentMemory'], first['run'])
+        run1, run2 = learn.Run(learn._abs(first['run'])), learn.Run(learn._abs(second['run']))
+        active1 = memory_module.resolve(run1.root)[0]
+        self.assertEqual(run2.path('memory', 'v000', 'strategies.json').read_bytes(), active1.read_bytes())
+        config = json.loads(run2.path('game', 'config.json').read_text())
+        self.assertEqual(config['memory']['memory'], str(run1.root / 'memory' / run1.data['activeMemory']))
+        self.assertEqual(run2.data['settings']['series'], {'id': data['seriesId'], 'round': 2})
+        exposure = json.loads(run2.path('selection.json').read_text())['priorExposure']
+        self.assertEqual(exposure['chain'][0]['run'], run1.root.name)
+        self.assertEqual(data['callsUsed'], sum(sum(b['used'] for b in r.data['budgets'].values())
+                                                for r in (run1, run2)))
+        self.assertLessEqual(data['callsUsed'], data['settings']['maxSeriesCalls'])
+        self.assertTrue(run1.path('memory', 'v000').exists())  # earlier versions are retained
+        # The Learning History reader exposes the series trace for each round.
+        detail = learning_history.read_run(run2.root.name, root=Path(self.runs.name))
+        self.assertEqual(detail['series']['seriesId'], data['seriesId'])
+        self.assertEqual([r['round'] for r in detail['series']['rounds']], [1, 2])
+        listed = {r['runId']: r for r in learning_history.runs(root=Path(self.runs.name))}
+        self.assertEqual(listed[run1.root.name]['series']['round'], 1)
+
+    def test_resume_series_after_a_failed_round(self):
+        with patch.object(learn, 'stage_select', side_effect=learn.RunError('injected failure')):
+            with self.assertRaises(learn.RunError):
+                learn.main(self.argv(), models=models(ScriptedReviewer(LINK)))
+        path = next((Path(self.runs.name) / learn.SERIES_DIR).glob('*.json'))
+        failed = json.loads(path.read_text())
+        self.assertEqual(failed['status'], 'failed')
+        self.assertEqual([r['status'] for r in failed['rounds']], ['failed'])
+        run1 = learn.Run(learn._abs(failed['rounds'][0]['run']))
+        play_calls = run1.data['budgets']['play']['used']
+        data = learn.main(['--resume-series', path.stem], models=models(ScriptedReviewer(LINK)))
+        self.assertEqual(data['status'], 'completed')
+        self.assertEqual(len(data['rounds']), 2)
+        self.assertEqual(learn.Run(run1.root).data['budgets']['play']['used'], play_calls)  # game not replayed
+
+    def test_series_call_cap_stops_further_rounds(self):
+        data = learn.main(self.argv('--max-series-calls', '3'), models=models(ScriptedReviewer(LINK)))
+        self.assertEqual(data['status'], 'stopped')
+        self.assertEqual(len(data['rounds']), 1)
+        self.assertIn('cap', data['stopReason'])
+        self.assertLessEqual(data['callsUsed'], 3)
+
+    def test_rounds_need_play_and_no_step_notes(self):
+        with self.assertRaises(SystemExit):
+            learn.main(['--game-log', 'x', '--rounds', '2'], models=models(ScriptedReviewer(LINK)))
+        with self.assertRaises(SystemExit):
+            learn.main(self.argv('--human-note', '1=text'), models=models(ScriptedReviewer(LINK)))
 
 
 class SelectionSignals(unittest.TestCase):

@@ -47,8 +47,17 @@ def runs(root=None):
                     'activeMemory': data.get('activeMemory'),
                     'activation': (data.get('activation') or {}).get('outcome'),
                     'gameLog': (data.get('settings') or {}).get('gameLog'),
-                    'fake': (data.get('settings') or {}).get('fake')})
+                    'fake': (data.get('settings') or {}).get('fake'),
+                    'series': (data.get('settings') or {}).get('series')})
     return out
+
+
+def series(series_id, root=None):
+    """A multi-round series record (``series/<id>.json``), or None."""
+    if not isinstance(series_id, str) or not _RUN_ID.match(series_id):
+        return None
+    path = (root or RUNS) / 'series' / f'{series_id}.json'
+    return _read(path) if not path.is_symlink() else None
 
 
 def _review_summary(record):
@@ -56,6 +65,7 @@ def _review_summary(record):
     stage2 = report.get('stage2Review') or {}
     final = report.get('final') or {}
     return {'step': record.get('step'), 'status': record.get('status'), 'signals': record.get('signals'),
+            'decisionType': record.get('decisionType'), 'selectionMode': record.get('selectionMode'),
             'humanNote': record.get('humanNote'), 'reviewModel': record.get('reviewModel'),
             'reviewSource': record.get('reviewSource'), 'error': record.get('error'),
             'startedUtc': record.get('startedUtc'), 'durationMs': record.get('durationMs'),
@@ -83,12 +93,16 @@ def read_run(run_id, root=None):
         meta = _read(version / 'meta.json', {}) or {}
         memory.append({'version': version.name, 'status': meta.get('status'), 'createdUtc': meta.get('createdUtc'),
                        'candidates': meta.get('candidates'), 'diff': meta.get('diff'),
+                       'changeClass': meta.get('changeClass'),
                        'activation': meta.get('activation'),
                        'parent': meta.get('parent') if isinstance(meta.get('parent'), str)
                        else (meta.get('parent') or {}).get('memory')})
     proposals = [_read(p) for p in sorted((path / 'proposals').glob('*.json')) if not p.is_symlink()]
     selection = _read(path / 'selection.json')
-    return {'runId': run_id, 'run': _read(path / 'run.json'), 'source': _read(path / 'source.json'),
+    run = _read(path / 'run.json')
+    series_info = ((run or {}).get('settings') or {}).get('series') or {}
+    return {'runId': run_id, 'run': run, 'source': _read(path / 'source.json'),
             'selection': selection, 'reviews': reviews, 'candidates': _read(path / 'candidates.json'),
             'validation': _read(path / 'validation.json'), 'memory': memory,
-            'detectorProposals': proposals, 'events': events}
+            'detectorProposals': proposals, 'events': events,
+            'series': series(series_info.get('id'), root) if series_info else None}

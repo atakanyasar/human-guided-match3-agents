@@ -674,6 +674,13 @@ def _validate_review(choice, strategy_ids):
         raise ValueError('revisedSummary must be a non-empty string (<= 600 chars) for refine/propose-strategy.')
     out['proposal'] = {k: proposal[k] for k in ('kind', 'strategy', 'tag', 'summary', 'name', 'revisedSummary')
                        if k in proposal}
+    # Optional structured novelty decision / tool specification (learning runs).
+    # Kept only when well-formed; the learning orchestrator re-checks them.
+    for key in ('novelty', 'toolSpec'):
+        value = proposal.get(key)
+        if isinstance(value, dict) and all(isinstance(v, (str, list)) for v in value.values()):
+            out['proposal'][key] = {str(k)[:40]: (v[:600] if isinstance(v, str) else [str(i)[:200] for i in v][:8])
+                                    for k, v in list(value.items())[:8]}
     return out
 
 
