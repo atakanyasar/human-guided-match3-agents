@@ -521,7 +521,9 @@ class TrainingReview(unittest.TestCase):
     def test_recorded_move_differs_outcomes_stay_with_their_actions(self):
         env = fresh_env()
         evidence = tools.collect(env, policy.load_parameters())
-        blind_choice = evidence['rows'][evidence['candidateOrder'][0]]['action']
+        # The paired review's blind choice is the memory arm; on the neutral prompt (no shortlist)
+        # the offline fake takes the first listed legal action.
+        blind_choice = evidence['rows'][0]['action']
         recorded = next(a for a in env.legal_actions() if canonical_action(a) != canonical_action(blind_choice))
         target = states.Target(env, recorded, {'text': 'Human reason.', 'author': 'human'},
                                {'source': 'human-episode', 'actor': 'human', 'episode': 'f' * 32, 'step': 0,
@@ -618,7 +620,8 @@ class OutcomeSummary(unittest.TestCase):
 class IndependenceFromV1(unittest.TestCase):
     def test_v2_surfaces_do_not_import_other_agent_versions_transitively(self):
         code = ('import sys; sys.path[:0] = [{root!r}, {backend!r}, {scripts!r}]\n'
-                'import agents.match3.llm_v2.policy, llm_v2_training, llm_v2_compare, play_llm_v2, llm_v2_learn\n'
+                'import agents.match3.llm_v2.policy, llm_v2_training, llm_v2_compare, play_llm_v2, llm_v2_learn, '
+                'llm_v2_discover\n'
                 'bad = sorted(m for m in sys.modules if m.startswith(("agents.match3.llm_v1", '
                 '"agents.match3.human_", "agents.match3.registry", "human_review", "llm_training", '
                 '"play_llm", "play_tool_llm")) and m != "play_llm_v2")\n'

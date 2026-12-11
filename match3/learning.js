@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const js = value => esc(JSON.stringify(value));
-const STAGES = ['source', 'select', 'review', 'candidates', 'validate', 'activate'];
+const STAGES = ['source', 'select', 'review', 'candidates', 'author', 'validate', 'activate'];
 let timer = null;
 
 function action(a) {
@@ -42,8 +42,8 @@ function render(data) {
   const settings = run.settings || {};
   $('content').hidden = false;
   $('run-status').textContent = `${run.status || '?'}${run.currentStage ? ' · ' + run.currentStage : ''} · updated ${run.updatedUtc || ''}`;
-  $('stages').innerHTML = STAGES.map(name => {
-    const s = (run.stages || {})[name] || {};
+  $('stages').innerHTML = STAGES.filter(name => (run.stages || {})[name]).map(name => {
+    const s = run.stages[name];
     return `<span class="stage ${esc(s.status)}">${esc(name)} · ${esc(s.status)}${s.durationMs != null ? ' · ' + (s.durationMs / 1000).toFixed(1) + ' s' : ''}${s.error ? ' · ' + esc(s.error) : ''}</span>`;
   }).join('');
   const budgets = Object.entries(run.budgets || {}).map(([k, v]) => `${esc(k)} ${v.used}/${v.limit}`).join(' · ');
@@ -95,11 +95,35 @@ function render(data) {
     $('series-rounds').innerHTML = (series.rounds || []).map(r => `<tr><td>${esc(r.round)}</td><td>${esc(r.seed)}</td><td><a href="?run=${encodeURIComponent(r.runId)}">${esc(r.runId)}</a></td><td>${esc(r.parentMemory)}</td><td>${esc(r.status)}${r.error ? ' — ' + esc(r.error) : ''}</td><td>${esc(r.outcome)}${r.pendingVersion ? ' (pending ' + esc(r.pendingVersion) + ')' : ''}</td><td>${esc(r.activeMemoryPath)}</td><td>${counts(r.trainingTypes)}${(r.coverageGaps || []).length ? `<br><span class="muted">gaps ${esc(r.coverageGaps.join(', '))}</span>` : ''}</td><td>${counts(r.modelCalls)}</td></tr>`).join('');
   }
 
-  $('reviews').innerHTML = (data.reviews || []).map(r => `<div class="case"><strong>Step ${esc(r.step)}</strong>${r.decisionType ? ' · ' + esc(r.decisionType) + ' (' + esc(r.selectionMode) + ')' : ''} · ${esc(r.status)} · ${esc(r.reviewSource)} · ${esc(r.reviewModel && r.reviewModel.model)} (${esc(r.reviewModel && r.reviewModel.effort)}) · ${esc(r.durationMs)} ms
+  const ARMS = ['no-memory', 'memory'];
+  const pairedBlock = r => {
+    const p = r.paired;
+    if (!p) return `<dt>Logged (blind) move</dt><dd>${esc(action(r.blindAction))} — ${esc(r.blindRationale)}</dd>`;
+    const arms = p.arms || {};
+    const review = p.review || {};
+    const assess = review.arms || {};
+    const cell = (arm, f) => `<td>${f(arms[arm] || {}, assess[arm] || {})}</td>`;
+    const row = (label, f) => `<tr><th>${esc(label)}</th>${ARMS.map(arm => cell(arm, f)).join('')}</tr>`;
+    const table = `<div class="scroll"><table><thead><tr><th></th>${ARMS.map(a => `<th>${esc(a)} arm</th>`).join('')}</tr></thead><tbody>
+      ${row('Status', a => esc(a.status) + (a.error ? ' — ' + esc(a.error) : '') + ((a.blindingProblems || []).length ? ' — ' + esc(a.blindingProblems.join('; ')) : ''))}
+      ${row('Choice', a => a.action ? `#${esc(a.actionId)} ${esc(action(a.action))}${a.matchesRecorded != null ? (a.matchesRecorded ? ' · <b>matches recorded</b>' : ' · differs from recorded') : ''}` : '—')}
+      ${row('Reason', a => esc(a.rationale || '—'))}
+      ${row('Expectation', a => a.expectation ? esc(a.expectation.observable) + (a.expectation.conditions ? ' (' + esc(a.expectation.conditions) + ')' : '') : '—')}
+      ${row('Memory offered / cited', a => `${esc((a.strategiesOffered || []).join(', ') || 'none')} / ${esc((a.strategiesCited || []).join(', ') || 'none')}`)}
+      ${row('Cases offered / fetched', a => `${esc((a.caseRefsOffered || []).join(', ') || 'none')} / ${esc((a.caseRefsFetched || []).join(', ') || 'none')}`)}
+      ${row('Excluded (isolation)', a => esc([...(a.excludedCaseIds || []), ...(a.excludedStrategies || [])].join(', ') || 'none'))}
+      ${row('Model / calls', a => `${esc(a.model)} (${esc(a.effort)}) · ${esc(a.modelCalls ?? '—')}`)}
+      ${row('Reviewer assessment', (a, s) => s.assessment ? `<b>${esc(s.assessment)}</b>${s.memoryEffect ? ' · memory ' + esc(s.memoryEffect) : ''} — ${esc(s.explanation)}` : '—')}
+    </tbody></table></div>`;
+    const missed = (review.missedOpportunities || []).map(m => `#${esc(m.actionId)} missed by ${esc(m.missedBy.join(', '))} — ${esc(m.why)}`).join('<br>');
+    return `<dt>Paired blind arms</dt><dd>${esc(p.state)}${p.problem ? ' — ' + esc(p.problem) : ''}${table}</dd>
+      ${review.arms ? `<dt>Missed opportunities</dt><dd>${missed || 'none named'}</dd>` : ''}`;
+  };
+  $('reviews').innerHTML = (data.reviews || []).map(r => `<div class="case"><strong>Step ${esc(r.step)}</strong>${r.decisionType ? ' · ' + esc(r.decisionType) + ' (' + esc(r.selectionMode) + ')' : ''} · ${esc(r.status)} · ${esc(r.reviewMode)} · ${esc(r.reviewSource)} · ${esc(r.reviewModel && r.reviewModel.model)} (${esc(r.reviewModel && r.reviewModel.effort)}) · ${esc(r.durationMs)} ms
     ${r.error ? `<p class="diff-del">${esc(r.error)}</p>` : ''}
     <p>${signals(r.signals)}</p>
-    <dl class="kv"><dt>Logged (blind) move</dt><dd>${esc(action(r.blindAction))} — ${esc(r.blindRationale)}</dd>
-    <dt>Revealed move</dt><dd>${esc(action(r.recordedAction))}</dd><dt>Verdict</dt><dd>${esc(r.verdict)}</dd>
+    <dl class="kv">${pairedBlock(r)}
+    <dt>Revealed move</dt><dd>${esc(action(r.recordedAction))}${r.recordedRationale && r.recordedRationale.text ? ` — “${esc(r.recordedRationale.text)}” (${esc(r.recordedRationale.author)})` : ''}</dd><dt>Verdict</dt><dd>${esc(r.verdict)}</dd>
     <dt>Proposal</dt><dd>${js(r.proposal)}</dd><dt>Applicability</dt><dd>${esc(r.applicability)}</dd>
     <dt>Decision impact</dt><dd>${esc(r.decisionImpact)}</dd><dt>Exceptions</dt><dd>${esc((r.exceptions || []).join(' | '))}</dd></dl>
     <details><summary>Raw review response</summary><pre>${esc(r.reviewRawText)}</pre></details></div>`).join('') || '<p class="muted">No reviews yet.</p>';
@@ -132,7 +156,23 @@ function render(data) {
   }
 
   $('memory').innerHTML = (data.memory || []).map(m => `<div class="case"><strong>${esc(m.version)}</strong> · ${esc(m.status)}${m.changeClass ? ' · ' + esc(m.changeClass) : ''} · parent ${esc(m.parent)} · ${esc(m.createdUtc)}${m.candidates ? ' · from ' + esc(m.candidates.join(', ')) : ''}${m.diff ? diffBlock(m.diff) : ''}</div>`).join('') || '<p class="muted">No memory versions yet.</p>';
-  $('proposals').innerHTML = (data.detectorProposals || []).map(p => `<div class="case"><strong>${esc(p.name)}</strong> · ${esc(p.status)} · from ${esc(p.fromCandidate)} (step ${esc(p.step)})<p>${esc(p.summary)}</p><pre>${esc((p.nextSteps || []).join('\n'))}</pre></div>`).join('')
+  const authoring = data.toolAuthoring || [];
+  const authorStage = ((run.stages || {}).author || {}).summary || {};
+  $('tool-author-status').textContent = authorStage.status === 'not-configured' ? 'not configured (run predates the Tool Author)'
+    : authorStage.status ? `${authoring.filter(a => a.modelCalled).length} call(s) · pool ${esc((authorStage.budget || {}).used)}/${esc((authorStage.budget || {}).limit)}${authorStage.enabled === false ? ' · disabled' : ''}` : '';
+  $('tool-author').innerHTML = authoring.map(a => `<div class="case"><strong>${esc(a.candidate)} · ${esc(a.name)}</strong> · step ${esc(a.step)}${a.decisionType ? ' · ' + esc(a.decisionType) : ''} · <span class="badge">${esc(a.outcome)}</span>${a.modelCalled ? ` · ${esc(a.model && a.model.model)} (${esc(a.model && a.model.effort)})${a.timing ? ' · ' + esc(a.timing.wallMs) + ' ms' : ''}` : ' · no call'}
+    <p>${esc(a.reason)}</p>
+    <p class="muted">Spec ${esc(a.specFingerprint || '—')}${a.sourceFingerprint ? ' · source ' + esc(a.sourceFingerprint) : ''} · executed ${esc(a.executed)} · promoted ${esc(a.promoted)}</p>
+    ${a.spec && a.spec.toolSpec ? `<p><em>toolSpec:</em> ${js(a.spec.toolSpec)}</p>` : ''}
+    ${(a.missingInputs || []).length ? `<p class="diff-del">Missing / unsupported inputs: ${a.missingInputs.map(m => esc(m.input) + (m.matched ? ' (“' + esc(m.matched) + '”)' : '') + (m.why ? ' — ' + esc(m.why) : '')).join('; ')}</p>` : ''}
+    <ul>${((a.eligibility || {}).checks || []).map(k => `<li>${k.passed ? '✓' : '✗'} <b>${esc(k.check)}</b>: ${esc(k.detail)}</li>`).join('')}</ul>
+    ${a.gate ? `<p>AST gate: ${a.gate.passed ? '✓ passed' : '✗ ' + esc(a.gate.reasons.join('; '))}</p>` : ''}
+    ${(a.fixtures || []).length ? `<p>Fixtures: ${a.fixtures.map(f => `${esc(f.name)} (${esc(f.role)}, expect ${esc(f.expectCount)}${f.contextRef ? ', ' + esc(f.contextRef) : ', inline'})`).join(' · ')}</p>` : ''}
+    ${a.handoff ? `<pre>${esc([a.handoff.command, ...(a.handoff.then || [])].join('\n'))}</pre>` : ''}
+    ${a.sourceText ? `<details><summary>Gated source (not executed)</summary><pre>${esc(a.sourceText)}</pre></details>` : ''}
+    ${a.promptText ? `<details><summary>Prompt</summary><pre>${esc(a.promptText)}</pre></details>` : ''}
+    ${a.rawResponseText ? `<details><summary>Raw response</summary><pre>${esc(a.rawResponseText)}</pre></details>` : ''}</div>`).join('') || '<p class="muted">No tool proposals reached the Tool Author stage.</p>';
+  $('proposals').innerHTML = (data.detectorProposals || []).map(p => `<div class="case"><strong>${esc(p.name)}</strong> · ${esc(p.status)} · from ${esc(p.fromCandidate)} (step ${esc(p.step)})${p.toolAuthor ? ' · author ' + esc(p.toolAuthor.outcome) : ''}<p>${esc(p.summary)}</p><pre>${esc((p.nextSteps || []).join('\n'))}</pre></div>`).join('')
     + candidates.filter(c => ['unresolved', 'pending-comparison'].includes(c.status)).map(c => `<div class="case"><strong>${esc(c.id)}</strong> · ${esc(c.status)} · step ${esc(c.step)}${c.strategy ? ' · ' + esc(c.strategy) : ''}<p>${esc(c.reason)}</p></div>`).join('') || '<p class="muted">Nothing retained.</p>';
   $('calls').innerHTML = (run.calls || []).map(c => `<tr><td>${esc(c.utc)}</td><td>${esc(c.pool)}</td><td>${esc(c.role)}</td><td>${esc(c.model)}</td><td>${esc(c.effort)}</td><td>${c.ok ? '✓' : '✗'}</td><td>${esc(c.durationMs)}</td><td>${esc(c.costUsd ?? '')}</td><td>${esc(c.error || '')}</td></tr>`).join('');
   $('errors').textContent = (run.errors || []).map(e => `${e.utc} [${e.stage}] ${e.error}`).join('\n') || 'No errors.';

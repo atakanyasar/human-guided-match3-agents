@@ -10,23 +10,39 @@ version-neutral shared modules only.
                  or a RECORDED SELF-PLAY step when the recorded actor is the
                  agent), --game-log DIR --step N (a play_llm_v2.py log), or a
                  fresh --level/--seed state.
-                 Stage 1 (blind): the agent decides with the recorded move, its
-                   rationale, its outcome and this state's own cases excluded.
+                 Stage 1 (paired blind arms, ``llm_v2_paired``): two fresh,
+                   independent calls of the same decision model on the same
+                   neutral board/actions/goals view, one WITHOUT and one WITH
+                   strategy memory, both blind to the recorded move, its reason,
+                   its outcome and each other; each arm is persisted under
+                   output/llm-v2-training/review-<source>-<utc>/ before any
+                   review call (--resume-review DIR reuses finished arms). An
+                   incomplete arm stops the review; nothing is reviewed or
+                   persisted. --single-blind keeps the earlier one-call agent-
+                   prompt blind decision.
                  Reveal: the recorded move and rationale (labelled human or
-                   agent-model) are compared with the blind choice.
+                   agent-model; a human reason is optional) are compared with
+                   both arms (the memory arm is the blind choice).
                  Training rollouts (one outcome each, refill-dependent) are run
                    for the blind choice, the recorded move and top alternatives,
                    each outcome stored WITH its own action.
-                 Stage 2 (review): applicability, decision impact, exceptions and
-                   a strategy/detector proposal are derived from that evidence,
-                   then a second model call reviews the packet; its validated
-                   answer is used, else the evidence-derived one (labelled).
+                 Stage 2 (review / synthesis): applicability, decision impact,
+                   exceptions and a strategy/detector proposal are derived from
+                   that evidence, then ONE review call (Claude Opus 5.5 at medium
+                   effort by default: --review-model/--review-effort) sees both
+                   persisted arm answers, the recorded move and observed evidence,
+                   names missed opportunities and assesses each arm; its validated
+                   answer is used, else the evidence-derived one (labelled; in the
+                   paired flow such a fallback is never persisted).
                  Persist with --action keep|link|refine|propose-strategy|
                  propose-detector|proposed (writes need --yes; append-only).
 
   --simulate     Sampled candidate investigation (training-only).
   --draft NAME   Stage a detector proposal template.
   --generate NAME  Author a detector proposal via the model (AST-gated, staged).
+  --stage-authored RECORD --yes
+                 Explicit handoff of a learning-run Tool Author result: re-gate,
+                 check the fingerprint and stage it with its FIXTURES (not run).
   --validate NAME  AST-gate the WHOLE proposal file before importing it, check
                  GENERATED_SOURCE equals the executed detect(), run the
                  proposal's FIXTURES and structural invariants on real contexts,
@@ -56,6 +72,7 @@ from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
 from agents.match3.llm_v2.strategies import StrategyStore, CASE_TAGS  # noqa: E402
 from agents.match3.llm_common import detector_codegen as codegen  # noqa: E402  (version-neutral authoring)
 from agents.match3.llm_common.model import ClaudeModel, ModelError, DEFAULT_MODEL  # noqa: E402
+import llm_v2_paired as paired  # noqa: E402
 import llm_v2_states as states  # noqa: E402
 
 PROPOSALS_DIR = ROOT / 'backend' / 'agents' / 'match3' / 'llm_v2' / 'proposals'
@@ -118,15 +135,22 @@ class FakeDecisionModel:
         payload = prompt_module.read_payload(prompt_text)
         if 'REVIEW' in payload:
             derived = payload['REVIEW']['derived']
-            return self._reply(json.dumps({
-                'verdict': derived['verdict'], 'applicability': derived['applicabilityText'],
-                'decisionImpact': derived['decisionImpactText'], 'exceptions': derived['exceptions'],
-                'proposal': derived['proposal']}))
+            reply = {'verdict': derived['verdict'], 'applicability': derived['applicabilityText'],
+                     'decisionImpact': derived['decisionImpactText'], 'exceptions': derived['exceptions'],
+                     'proposal': derived['proposal']}
+            if 'paired' in payload['REVIEW']:  # paired synthesis: assess both arms, claim nothing
+                reply.update(arms={'no-memory': {'assessment': 'uncertain', 'explanation': 'Offline fake.'},
+                                   'memory': {'assessment': 'uncertain', 'explanation': 'Offline fake.',
+                                              'memoryEffect': 'unclear'}},
+                             missedOpportunities=[])
+            return self._reply(json.dumps(reply))
+        # Agent prompt (SHORTLIST/STRATEGIES) or the shared neutral arm prompt (ACTIONS/STRATEGY_MEMORY).
+        memory = payload.get('STRATEGIES', payload.get('STRATEGY_MEMORY')) or []
         shortlist = [s['actionId'] for s in payload.get('SHORTLIST', [])] or [payload['ACTIONS'][0]['actionId']]
-        offered = [r['id'] for s in payload.get('STRATEGIES', []) for r in s.get('caseRefs', [])]
+        offered = [r['id'] for s in memory for r in s.get('caseRefs', [])]
         if self.retrieve and payload['RETRIEVAL']['remainingRounds'] > 0 and 'RETRIEVED' not in payload:
             return self._reply(json.dumps({'request': {'actions': shortlist[:2], 'cases': offered[:1]}}))
-        strategies = [s['id'] for s in payload.get('STRATEGIES', [])][:2]
+        strategies = [s['id'] for s in memory][:2]
         return self._reply(json.dumps({
             'actionId': shortlist[0], 'strategies': strategies,
             'rationale': 'Offline fake: first shortlisted action by evidence.',
@@ -453,14 +477,68 @@ def generate(name, args, model=None):
     if gate_reasons:
         raise SystemExit('Generated source REJECTED by the AST gate; nothing staged. Reasons: '
                          + '; '.join(gate_reasons) + f'\nFull record: {sidecar}')
-    body = (f'"""PROPOSED v2 detector: {name} (model-generated, staged, NOT used at evaluation)."""\n\n'
-            f'NAME = {parsed["name"]!r}\nDESCRIPTION = {parsed["description"]!r}\n'
-            f'APPLICABILITY = {parsed["applicability"]!r}\nFIXTURES = []\n'
-            f'GENERATED_SOURCE = {source!r}\n\n'
-            f'# --- generated detect(context); runs only after the whole file passes the gate ---\n{source}')
-    target_path.write_text(body, encoding='utf8')
+    target_path.write_text(_proposal_body(name, parsed, source), encoding='utf8')
     print(f'Staged generated proposal: {target_path}\nSource fingerprint: {fingerprint}\nRecord: {sidecar}')
     print(f'NOT executed. Add FIXTURES, then --validate {name}, then --promote {name} --weight-key <key> --yes.')
+
+
+def _proposal_body(name, parsed, source, *, fixtures=(), provenance=None):
+    """Text of a staged, model-generated proposal file (``--generate`` / ``--stage-authored``)."""
+    return (f'"""PROPOSED v2 detector: {name} (model-generated, staged, NOT used at evaluation)."""\n\n'
+            f'NAME = {parsed["name"]!r}\nDESCRIPTION = {parsed["description"]!r}\n'
+            f'APPLICABILITY = {parsed["applicability"]!r}\nFIXTURES = {list(fixtures)!r}\n'
+            + (f'PROVENANCE = {provenance!r}\n' if provenance is not None else '')
+            + f'GENERATED_SOURCE = {source!r}\n\n'
+            f'# --- generated detect(context); runs only after the whole file passes the gate ---\n{source}')
+
+
+def stage_authored(record_path, *, yes=False, name=None):
+    """Explicit, reviewed handoff of a learning-run Tool Author result into ``proposals/``.
+
+    Re-reads the run record, requires outcome ``authored``, re-applies the AST
+    gate and checks the saved source against the recorded fingerprint, then
+    writes ``<name>_proposal.py`` with the authored FIXTURES and PROVENANCE.
+    Nothing is imported or executed; ``--validate`` and ``--promote`` follow as usual.
+    """
+    record_path = Path(record_path)
+    if not record_path.is_file() or record_path.name != 'record.json':
+        raise SystemExit(f'No Tool Author record at {record_path}.')
+    directory = record_path.parent
+    record = json.loads(record_path.read_text(encoding='utf8'))
+    if record.get('outcome') != 'authored':
+        raise SystemExit(f'Record outcome is {record.get("outcome")!r}; only "authored" records can be staged.')
+    name = name or record['name']
+    target = _proposal_path(name)
+    if target.exists():
+        raise SystemExit(f'Proposal already staged: {target}.')
+    source = (directory / record['source']['file']).read_text(encoding='utf8')
+    reasons = plugins.ast_gate(source)
+    if reasons:
+        raise SystemExit('Authored source fails the AST gate: ' + '; '.join(reasons))
+    fingerprint = plugins.source_fingerprint(source)
+    if fingerprint != record.get('sourceFingerprint'):
+        raise SystemExit(f'Authored source changed since the run ({fingerprint} != {record.get("sourceFingerprint")}).')
+    fixtures = [{k: f[k] for k in ('name', 'context', 'expectCount', 'expectDistinctReach', 'role') if k in f}
+                for f in json.loads((directory / 'fixtures.json').read_text(encoding='utf8'))]
+    if not fixtures or any(not isinstance(f.get('context'), dict) or type(f.get('expectCount')) is not int
+                           for f in fixtures):
+        raise SystemExit('Authored fixtures are missing or malformed.')
+    provenance = {'source': 'llm-v2-learning tool author', 'run': record.get('run'),
+                  'candidate': record.get('candidate'), 'step': record.get('step'), 'record': str(record_path),
+                  'specFingerprint': record.get('specFingerprint'), 'sourceFingerprint': fingerprint,
+                  'model': (record.get('model') or {}).get('model'), 'effort': (record.get('model') or {}).get('effort'),
+                  'toolSpec': (record.get('spec') or {}).get('toolSpec')}
+    body = _proposal_body(name, record['parsed'], source, fixtures=fixtures, provenance=provenance)
+    if plugins.ast_gate(body):
+        raise SystemExit('The assembled proposal file fails the AST gate; nothing staged.')
+    if not yes:
+        print(f'Would stage {target} ({fingerprint}, {len(fixtures)} fixtures). Review the source, then re-run '
+              'with --yes.')
+        return None
+    target.write_text(body, encoding='utf8')
+    print(f'Staged authored proposal: {target}\nSource fingerprint: {fingerprint}\nNOT executed. Next: '
+          f'--validate {name}, then --promote {name} --weight-key <key> --reviewer <name> --yes.')
+    return target
 
 
 # --- evidence-derived review analysis --------------------------------------------
@@ -684,8 +762,12 @@ def _validate_review(choice, strategy_ids):
     return out
 
 
-def second_stage(model, packet, strategy_ids, extra_task=None):
-    """One review model call over the revealed evidence packet."""
+def second_stage(model, packet, strategy_ids, extra_task=None, validator=None):
+    """One review model call over the revealed evidence packet.
+
+    ``validator(choice)`` (paired reviews) validates the extra part of the
+    answer; its result is kept under ``review['paired']``.
+    """
     task = REVIEW_TASK + ('\n' + extra_task if extra_task else '')
     text = task + '\n\n' + json.dumps({'REVIEW': packet}, separators=(',', ':'), default=str)
     completion = None
@@ -693,11 +775,14 @@ def second_stage(model, packet, strategy_ids, extra_task=None):
         completion = model.decide(text)
         choice = prompt_module._extract_json(completion['text'])
         review = _validate_review(choice, strategy_ids)
+        if validator is not None:
+            review['paired'] = validator(choice)
         return {'ok': True, 'review': review, 'model': completion['model'],
                 'modelConfig': model.config(), 'durationMs': completion['durationMs'],
                 'costUsd': completion.get('costUsd'), 'rawText': completion['text'], 'prompt': text}
     except (ModelError, ValueError, json.JSONDecodeError) as exc:
-        failed = {'ok': False, 'error': str(exc), 'prompt': text, 'modelConfig': model.config()}
+        failed = {'ok': False, 'error': str(exc), 'prompt': text, 'modelConfig': model.config(),
+                  'errorKind': 'model-error' if isinstance(exc, ModelError) else 'invalid-output'}
         if completion is not None:
             failed.update(rawText=completion.get('text'), durationMs=completion.get('durationMs'),
                           costUsd=completion.get('costUsd'))
@@ -723,6 +808,42 @@ def _mechanical_expectation(env, action):
     }
 
 
+def _target_identity(target):
+    return {'source': target.meta.get('source'), 'episode': target.meta.get('episode'),
+            'log': target.meta.get('log'), 'step': target.meta.get('step'), 'level': target.meta.get('level'),
+            'seed': target.meta.get('seed'), 'boardFingerprint': policy.board_fingerprint(target.env),
+            'recordedAction': target.recorded}
+
+
+def _recorded_inputs(target):
+    """(blinding texts, observed evidence) for the recorded move of a target."""
+    logged = decision = None
+    meta = target.meta
+    if meta.get('log') is not None and meta.get('step') is not None:
+        path = Path(meta['log']) / f'{meta["step"]:03d}.json'
+        logged = json.loads(path.read_text(encoding='utf8')) if path.is_file() else None
+    elif meta.get('episode'):
+        try:
+            decision = states.read_episode(meta['episode'])['decisions'][meta['step']]
+        except (ValueError, OSError, KeyError, IndexError, TypeError):
+            decision = None  # the restored target's own rationale is still checked
+    observed = None
+    if logged and logged.get('observedResult') is not None:
+        observed = {'loggedAction': logged.get('action'), 'observedResult': logged['observedResult'],
+                    'note': 'The single observed outcome of the logged move in its game (refill as it happened).'}
+    return paired.recorded_texts(target, logged=logged, decision=decision), observed
+
+
+def paired_arms_for_target(target, directory, *, decision_model, strategy_store, case_store, texts,
+                           retry_invalid=False, event=None):
+    """Run (or reuse) both blind arms for one target; each persisted in ``directory``."""
+    ctx = paired.case_context(target, texts=texts, identifiers=[target.meta.get('episode')])
+    paths = {arm: Path(directory) / f'arm-{arm}.json' for arm in paired.ARMS}
+    arms = paired.run_arms(paths, ctx, decision_model, strategy_store, case_store, retry_invalid=retry_invalid,
+                           case_label=target.meta.get('source'), event=event)
+    return arms, ctx, paths
+
+
 def review(args, model=None, review_model=None):
     try:
         target = states.select(args)
@@ -731,6 +852,63 @@ def review(args, model=None, review_model=None):
     model = model or (FakeDecisionModel() if args.fake else ClaudeModel(model=args.model,
                       timeout=args.timeout, effort=args.effort))
     case_store, strategy_store = cases_module.CaseStore.load(), StrategyStore.load()
+    explicit_reviewer = getattr(args, 'review_model', None)
+    if review_model is None and explicit_reviewer and not args.fake:
+        review_model = ClaudeModel(model=explicit_reviewer, timeout=getattr(args, 'review_timeout', None) or 300,
+                                   effort=getattr(args, 'review_effort', None) or paired.REVIEW_EFFORT)
+    if getattr(args, 'single_blind', False):
+        return _single_blind_review(args, target, model, review_model, case_store, strategy_store)
+    if review_model is None:
+        review_model = model if args.fake else ClaudeModel(
+            model=paired.REVIEW_MODEL, timeout=getattr(args, 'review_timeout', None) or 300,
+            effort=getattr(args, 'review_effort', None) or paired.REVIEW_EFFORT)
+    resume = getattr(args, 'resume_review', None)
+    directory = Path(resume) if resume else OUTPUT_DIR / f'review-{target.meta["source"]}-{_now("%Y%m%dT%H%M%S%fZ")}'
+    identity = _target_identity(target)
+    saved = paired.read_json(directory / 'case.json')
+    if resume and (saved is None or json.loads(json.dumps(saved['target'], default=str))
+                   != json.loads(json.dumps(identity, default=str))):
+        raise SystemExit(f'{directory} is not a paired review of this target; refusing to resume on it.')
+    if saved is None:
+        paired.write_json(directory / 'case.json', {'createdUtc': paired.utc(), 'target': identity,
+                                                    'memory': 'baseline', 'decisionModel': model.config(),
+                                                    'reviewModel': review_model.config()})
+    texts, observed = _recorded_inputs(target)
+    limit = getattr(args, 'max_decision_calls', None)
+    decider = paired.LimitedModel(model, limit if limit is not None
+                                  else len(paired.ARMS) * paired.needed_calls(policy.load_parameters()))
+    arms, ctx, paths = paired_arms_for_target(target, directory, decision_model=decider,
+                                              strategy_store=strategy_store, case_store=case_store, texts=texts,
+                                              retry_invalid=getattr(args, 'retry_invalid', False),
+                                              event=lambda kind, message: print(f'[{kind}] {message}'))
+    state = paired.arms_state(arms)
+    if state != 'complete':
+        raise SystemExit(f'Paired arms incomplete ({paired.arms_problem(arms)}); nothing was reviewed or '
+                         f'persisted. Arms are saved in {directory}; resume with --resume-review {directory}'
+                         + (' --retry-invalid' if state == 'incomplete' else ''))
+    report = review_target(target, review_model=review_model, rollouts=args.rollouts,
+                           alternatives=args.alternatives, model_review=not args.no_model_review,
+                           case_store=case_store, strategy_store=strategy_store, paired_arms=arms, paired_ctx=ctx,
+                           extra_packet={'observedEvidence': observed} if observed else None)
+    report['paired']['records'] = {arm: str(path) for arm, path in paths.items()}
+    final, derived, proposed_case = report['final'], report['derived'], report['proposedCase']
+    if report['stage2Review'].get('ok'):
+        report['applied'] = _apply_review_action(args, proposed_case, final, derived, case_store, strategy_store)
+    else:
+        report['applied'] = {'action': args.action, 'written': False, 'suggested': final['proposal'],
+                             'note': 'Paired review incomplete (no validated synthesis); nothing persisted.'}
+    log_path = paired.write_json(directory / 'report.json', report)
+    report['logPath'] = str(log_path)
+    arm_text = ' | '.join(f'{arm} {report["paired"]["arms"][arm]["action"]}' for arm in paired.ARMS)
+    print(f'Paired review ({report["mode"]}): {arm_text} vs recorded {target.recorded} | verdict '
+          f'{final["verdict"]} ({proposed_case["reviewSource"]}) | proposal {final["proposal"]}')
+    print(f'Proposed case id: {proposed_case["id"]} | applied: {report["applied"]}')
+    print('Wrote', log_path)
+    return report
+
+
+def _single_blind_review(args, target, model, review_model, case_store, strategy_store):
+    """The earlier one-call review (agent prompt blind decision); kept behind --single-blind."""
     report = review_target(target, model=model, review_model=review_model, rollouts=args.rollouts,
                            alternatives=args.alternatives, model_review=not args.no_model_review,
                            case_store=case_store, strategy_store=strategy_store)
@@ -749,7 +927,7 @@ def review(args, model=None, review_model=None):
 
 def review_target(target, *, model=None, review_model=None, blind=None, rollouts=2, alternatives=2,
                   model_review=True, case_store=None, strategy_store=None, memory=None,
-                  extra_packet=None, extra_task=None):
+                  extra_packet=None, extra_task=None, paired_arms=None, paired_ctx=None):
     """Blind decision, reveal, rollouts and second-stage review of ONE restored
     target. Persists NOTHING; returns the full report (incl. ``final``).
 
@@ -759,12 +937,23 @@ def review_target(target, *, model=None, review_model=None, blind=None, rollouts
     used for the blind decision and the review packet (default: shipped
     baseline). ``extra_packet`` adds keys to the REVIEW packet and
     ``extra_task`` appends instructions to the review task text.
+
+    ``paired_arms`` (``{arm: persisted record}``, both ``answered``) with their
+    ``paired_ctx`` (``llm_v2_paired.case_context``) make this the paired
+    synthesis: the memory arm is the blind decision, both answers and the
+    shared neutral board/actions go to the reviewer under ``paired``, and the
+    answer must also assess each arm and list missed opportunities.
     """
     env, recorded, meta = target.env, target.recorded, target.meta
     parameters = policy.load_parameters()
     if case_store is None or strategy_store is None:
         strategy_store, case_store = memory_module.load(memory)
     observed_before = json.dumps(env.observe(), sort_keys=True)
+
+    if paired_arms is not None:
+        if paired.arms_state(paired_arms) != 'complete' or paired_ctx is None:
+            raise ValueError('A paired review needs both arms answered and persisted first.')
+        blind = paired.blind_from_arm(paired_arms['memory'], env)
 
     # STAGE 1 — blind decision (recorded move, rationale, outcome and this
     # state's own cases are not visible to the model).
@@ -781,18 +970,25 @@ def review_target(target, *, model=None, review_model=None, blind=None, rollouts
     key = lambda action: json.dumps(canonical_action(action), sort_keys=True)  # noqa: E731
     agent_row = by_key[key(blind['action'])]
     recorded_row = by_key[key(recorded)] if recorded is not None else None
+    no_memory_row = by_key[key(paired_arms['no-memory']['choice']['action'])] if paired_arms else None
     candidates = [agent_row] + ([recorded_row] if recorded_row is not None and recorded_row is not agent_row else [])
+    if no_memory_row is not None and all(no_memory_row is not c for c in candidates):
+        candidates.append(no_memory_row)
     for index in evidence['candidateOrder']:
-        if len(candidates) >= 2 + alternatives:
+        if len(candidates) >= 2 + alternatives + (1 if no_memory_row is not None else 0):
             break
         if all(evidence['rows'][index] is not c for c in candidates):
             candidates.append(evidence['rows'][index])
     outcomes = {key(row['action']): {'action': row['action'], 'role': (
-        'blind-agent' if row is agent_row else 'recorded' if row is recorded_row else 'alternative'),
+        'blind-agent' if row is agent_row else 'recorded' if row is recorded_row
+        else 'blind-no-memory' if row is no_memory_row else 'alternative'),
         'evidence': _compact_row(row), 'rollouts': _rollouts(env, row['action'], rollouts)}
         for row in candidates}
     if recorded_row is agent_row and recorded_row is not None:
         outcomes[key(agent_row['action'])]['role'] = 'blind-agent+recorded'
+    if paired_arms:
+        for arm, row in (('memory', agent_row), ('no-memory', no_memory_row)):
+            outcomes[key(row['action'])].setdefault('pairedArms', []).append(arm)
 
     derived = derive_analysis(evidence, agent_row, recorded_row, outcomes, blind, target, strategy_store)
     related = case_store.for_state(blind['boardFingerprint'], episode=meta.get('episode'), step=meta.get('step'))
@@ -815,8 +1011,14 @@ def review_target(target, *, model=None, review_model=None, blind=None, rollouts
                                             'exceptions', 'proposal', 'ruleRoute')},
     }
     packet.update(extra_packet or {})
-    stage2 = second_stage(review_model, packet, strategy_ids, extra_task=extra_task) if model_review else \
-        {'ok': False, 'error': 'model review disabled (--no-model-review)'}
+    validator = None
+    if paired_arms:
+        packet['paired'] = paired.review_section(paired_arms, paired_ctx, recorded, strategy_store)
+        extra_task = (extra_task + '\n' if extra_task else '') + paired.PAIRED_REVIEW_TASK
+        legal_ids = set(range(len(evidence['rows'])))
+        validator = lambda choice: paired.validate_review_part(choice, legal_ids)  # noqa: E731
+    stage2 = second_stage(review_model, packet, strategy_ids, extra_task=extra_task, validator=validator) \
+        if model_review else {'ok': False, 'error': 'model review disabled (--no-model-review)'}
     final = stage2['review'] if stage2['ok'] else {
         'verdict': derived['verdict'], 'applicability': derived['applicabilityText'],
         'decisionImpact': derived['decisionImpactText'], 'exceptions': derived['exceptions'],
@@ -888,6 +1090,14 @@ def review_target(target, *, model=None, review_model=None, blind=None, rollouts
         'final': final,
         'availableActions': list(REVIEW_ACTIONS),
     }
+    if paired_arms:
+        report['stage1Blind']['pairedArm'] = 'memory'
+        report['paired'] = {'arms': {arm: paired.arm_summary(record, recorded)
+                                     for arm, record in paired_arms.items()},
+                            'comparison': packet['paired']['comparison'],
+                            'review': final.get('paired'),
+                            'note': 'Two fresh, independent blind calls (same model, neutral prompt); only '
+                                    'strategy memory differed. Both were persisted before this review.'}
     return report
 
 
@@ -988,6 +1198,8 @@ def main():
     group.add_argument('--simulate', action='store_true', help='Sampled candidate investigation (training-only).')
     group.add_argument('--draft', metavar='NAME', help='Stage a detector proposal template.')
     group.add_argument('--generate', metavar='NAME', help='Author a detector proposal via the model.')
+    group.add_argument('--stage-authored', metavar='RECORD',
+                       help='Stage a learning-run Tool Author record (tool-authoring/<id>/record.json); needs --yes.')
     group.add_argument('--validate', metavar='NAME', help='Gate, fixture-test and invariant-check a proposal.')
     group.add_argument('--promote', metavar='NAME', help='Reviewed promotion into the approved manifest.')
     parser.add_argument('--episode', help='Episode id (human or recorded self-play step).')
@@ -1005,6 +1217,18 @@ def main():
     parser.add_argument('--rollouts', type=int, default=2, help='Training rollouts per candidate (default 2).')
     parser.add_argument('--alternatives', type=int, default=2, help='Extra evidence alternatives (default 2).')
     parser.add_argument('--no-model-review', action='store_true', help='Skip the second model call.')
+    parser.add_argument('--review-model', help=f'Review/synthesis model (paired default {paired.REVIEW_MODEL}; '
+                                               '--single-blind default: --model).')
+    parser.add_argument('--review-effort', default=paired.REVIEW_EFFORT,
+                        choices=('low', 'medium', 'high', 'xhigh', 'max'))
+    parser.add_argument('--review-timeout', type=int, default=300, help='Review CLI timeout (seconds).')
+    parser.add_argument('--max-decision-calls', type=int,
+                        help='Blind-arm decision call budget (default 2 arms x calls per decision).')
+    parser.add_argument('--resume-review', metavar='DIR',
+                        help='Resume a paired review directory: answered arms are reused, failed ones retried.')
+    parser.add_argument('--retry-invalid', action='store_true', help='With --resume-review, retry invalid arms.')
+    parser.add_argument('--single-blind', action='store_true',
+                        help='Earlier one-call review (agent-prompt blind decision) instead of paired arms.')
     parser.add_argument('--fake', action='store_true', help='Use the offline deterministic model (no CLI).')
     parser.add_argument('--weight-key', help='parameters.json weight key for --promote.')
     parser.add_argument('--reviewer', help='Reviewer name recorded on promotion.')
@@ -1018,8 +1242,11 @@ def main():
     parser.add_argument('--samples', type=int, default=3, help='Transition samples per candidate.')
     args = parser.parse_args()
     if args.review:
-        if args.rollouts < 1 or args.alternatives < 0:
-            parser.error('--rollouts must be positive and --alternatives non-negative.')
+        if args.rollouts < 1 or args.alternatives < 0 or (args.max_decision_calls is not None
+                                                          and args.max_decision_calls < 0):
+            parser.error('--rollouts must be positive and --alternatives/--max-decision-calls non-negative.')
+        if args.single_blind and (args.resume_review or args.retry_invalid):
+            parser.error('--resume-review/--retry-invalid apply to the paired review only.')
         review(args)
     elif args.draft:
         draft(args.draft)
@@ -1027,6 +1254,8 @@ def main():
         if args.samples < 1:
             parser.error('--samples must be positive.')
         generate(args.generate, args)
+    elif args.stage_authored:
+        stage_authored(args.stage_authored, yes=args.yes, name=args.name)
     elif args.validate:
         if not validate(args.validate)['passed']:
             sys.exit(1)

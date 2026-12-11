@@ -1,8 +1,9 @@
 """Read-only access to V2 learning runs (``output/llm-v2-learning``) for the site.
 
-Serves run lists and per-run detail (progress, per-case reasons, candidate
-edits with before/after strategy diffs, validation and activation records,
-model calls, errors and events). It never writes and only reads files inside a
+Serves run lists and per-run detail (progress, per-case reasons, both paired
+blind-arm choices and reasons, candidate edits with before/after strategy
+diffs, Tool Author records, validation and
+activation records, model calls, errors and events). It never writes and only reads files inside a
 validated run directory.
 """
 import json
@@ -60,11 +61,34 @@ def series(series_id, root=None):
     return _read(path) if not path.is_symlink() else None
 
 
+_ARM_KEYS = ('status', 'actionId', 'action', 'tag', 'rationale', 'expectation', 'strategiesCited',
+             'strategiesOffered', 'caseRefsOffered', 'caseRefsFetched', 'actionDetailsFetched', 'matchesRecorded',
+             'modelCalls', 'model', 'effort', 'error', 'blindingProblems', 'record')
+
+
+def _paired_summary(record, report):
+    """Both blind arm answers of a paired review (None for earlier logged-decision reviews)."""
+    info = record.get('paired')
+    if not isinstance(info, dict):
+        return None
+    arms = {}
+    for arm, summary in (info.get('arms') or {}).items():
+        summary = summary or {}
+        isolation = summary.get('isolation') or {}
+        arms[arm] = {**{k: summary.get(k) for k in _ARM_KEYS},
+                     'excludedCaseIds': isolation.get('excludedCaseIds'),
+                     'excludedStrategies': isolation.get('excludedStrategies')}
+    return {'state': info.get('state'), 'problem': info.get('problem'), 'arms': arms,
+            'review': info.get('review'), 'comparison': (report.get('paired') or {}).get('comparison')}
+
+
 def _review_summary(record):
     report = record.get('report') or {}
     stage2 = report.get('stage2Review') or {}
     final = report.get('final') or {}
     return {'step': record.get('step'), 'status': record.get('status'), 'signals': record.get('signals'),
+            'reviewMode': record.get('reviewMode') or 'logged-blind', 'paired': _paired_summary(record, report),
+            'recordedRationale': (report.get('reveal') or {}).get('recordedRationale'),
             'decisionType': record.get('decisionType'), 'selectionMode': record.get('selectionMode'),
             'humanNote': record.get('humanNote'), 'reviewModel': record.get('reviewModel'),
             'reviewSource': record.get('reviewSource'), 'error': record.get('error'),
@@ -77,6 +101,38 @@ def _review_summary(record):
             'exceptions': final.get('exceptions'), 'reviewRawText': stage2.get('rawText'),
             'reviewDurationMs': stage2.get('durationMs'), 'reviewCostUsd': stage2.get('costUsd'),
             'candidates': report.get('candidates')}
+
+
+_TEXT_LIMIT = 60000
+
+
+def _text(directory, entry):
+    """A run-local text artifact named by a record (bounded; no path escapes)."""
+    name = (entry or {}).get('file') if isinstance(entry, dict) else None
+    if not isinstance(name, str) or '/' in name or '\\' in name or name.startswith('.'):
+        return None
+    path = directory / name
+    if not path.is_file() or path.is_symlink():
+        return None
+    return path.read_text(encoding='utf8')[:_TEXT_LIMIT]
+
+
+def _tool_authoring(path):
+    out = []
+    for record_path in sorted((path / 'tool-authoring').glob('*/record.json')):
+        if record_path.is_symlink() or record_path.parent.is_symlink():
+            continue
+        record = _read(record_path) or {}
+        directory = record_path.parent
+        out.append({**{k: record.get(k) for k in (
+            'candidate', 'step', 'name', 'decisionType', 'outcome', 'reason', 'modelCalled', 'model',
+            'respondingModel', 'timing', 'startedUtc', 'finishedUtc', 'specFingerprint', 'sourceFingerprint', 'gate',
+            'fixtures', 'missingInputs', 'eligibility', 'contexts', 'parsed', 'handoff', 'spec', 'executed',
+            'promoted')},
+            'promptText': _text(directory, record.get('prompt')),
+            'rawResponseText': _text(directory, record.get('rawResponse')),
+            'sourceText': _text(directory, record.get('source'))})
+    return out
 
 
 def read_run(run_id, root=None):
@@ -104,5 +160,5 @@ def read_run(run_id, root=None):
     return {'runId': run_id, 'run': run, 'source': _read(path / 'source.json'),
             'selection': selection, 'reviews': reviews, 'candidates': _read(path / 'candidates.json'),
             'validation': _read(path / 'validation.json'), 'memory': memory,
-            'detectorProposals': proposals, 'events': events,
+            'detectorProposals': proposals, 'toolAuthoring': _tool_authoring(path), 'events': events,
             'series': series(series_info.get('id'), root) if series_info else None}

@@ -60,10 +60,17 @@ class ScriptedReviewer:
             raise self.fail_with
         payload = prompt_module.read_payload(prompt_text)['REVIEW']
         proposal = self.proposals[min(len(self.prompts) - 1, len(self.proposals) - 1)]
-        text = json.dumps({'verdict': 'recorded-better' if payload.get('humanNote') else 'uncertain',
-                           'applicability': 'Rocket boards with obstacle goals.',
-                           'decisionImpact': 'The agent preferred a weaker rocket route.',
-                           'exceptions': ['Refill may break the run.'], 'proposal': proposal})
+        reply = {'verdict': 'recorded-better' if payload.get('humanNote') else 'uncertain',
+                 'applicability': 'Rocket boards with obstacle goals.',
+                 'decisionImpact': 'The agent preferred a weaker rocket route.',
+                 'exceptions': ['Refill may break the run.'], 'proposal': proposal}
+        if 'paired' in payload:  # paired synthesis also assesses both blind arms
+            reply.update(arms={'no-memory': {'assessment': 'worse', 'explanation': 'Missed the lane rocket.'},
+                               'memory': {'assessment': 'equivalent', 'explanation': 'Cited the rocket rule.',
+                                          'memoryEffect': 'helped'}},
+                         missedOpportunities=[{'actionId': payload['paired']['actions'][0]['actionId'],
+                                               'missedBy': ['no-memory'], 'why': 'Reaches more obstacles.'}])
+        text = json.dumps(reply)
         return {'text': text, 'model': 'fake-opus', 'durationMs': 3, 'cliDurationMs': None,
                 'costUsd': 0.0, 'raw': {}}
 

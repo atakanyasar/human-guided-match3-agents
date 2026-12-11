@@ -21,18 +21,22 @@ CONTEXT_CONTRACT = (
     "'followupAction'. Return an empty list when context['supported'] is false."
 )
 
-TASK = (
-    "You are authoring ONE new Match-3 strategy detector for an offline training "
-    "proposal. You are given a verified human example (state, the move the human "
-    "chose, and their rationale) plus training-only simulation evidence sampled "
-    "from that move. Capture the REUSABLE structural pattern behind the human's "
-    "choice as a pure detector function.\n\n"
+SOURCE_REQUIREMENTS = (
     "Hard requirements for the function you return:\n"
     "- Define exactly `def detect(context):` (helper `def`s are allowed).\n"
     "- Pure function of `context` only: NO imports, NO file/network/OS access, no "
     "exec/eval/getattr, no dunder attributes, no global state, no randomness.\n"
     "- Never raise; guard every lookup. Do not mutate `context`.\n"
     f"- {CONTEXT_CONTRACT}\n\n"
+)
+
+TASK = (
+    "You are authoring ONE new Match-3 strategy detector for an offline training "
+    "proposal. You are given a verified human example (state, the move the human "
+    "chose, and their rationale) plus training-only simulation evidence sampled "
+    "from that move. Capture the REUSABLE structural pattern behind the human's "
+    "choice as a pure detector function.\n\n"
+    + SOURCE_REQUIREMENTS +
     "Return a SINGLE JSON object and nothing else:\n"
     '{"name": "<snake_case identifier>", "description": "<one line>", '
     '"applicability": "<when this detector is relevant>", '
@@ -81,6 +85,11 @@ def _extract_json(raw):
     if best is None:
         raise ValueError('No JSON object found in generation output.')
     return json.loads(best)
+
+
+def extract_json(raw):
+    """The last top-level JSON object in a model reply (fences tolerated)."""
+    return _extract_json(raw)
 
 
 def parse_generation(raw):

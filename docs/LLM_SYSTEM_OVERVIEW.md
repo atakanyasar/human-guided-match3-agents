@@ -175,7 +175,7 @@ new game. The parent strategy memory is copied as version v000.
 | Step | Who | What happens | Possible outcomes |
 | --- | --- | --- | --- |
 | 1. Pick moves | Review tools (Python) | Replay the game, pick moves worth reviewing and set aside held-back positions | — |
-| 2. Review | Strategy Reviewer (Opus), one call per picked move; offline only, never run live | Receives board evidence, short simulated outcomes, all strategy summaries and related example labels | Valid answer: keep, link example, refine or add strategy. Unusable answer: code's own draft kept, marked unresolved. Missing measurement: tool proposal note only, no code, waits for a person |
+| 2. Review | Two blind Players (same model; one without and one with strategy memory), then the Strategy Reviewer (Opus), one call per picked move; offline only, never run live | Both Players answer the same neutral board view without seeing the played move, its reason or outcome, or each other; both answers are saved first. The Reviewer then receives both answers, the played move (optional human note), board evidence, short simulated outcomes, all strategy summaries and related example labels | Valid answer: keep, link example, refine or add strategy. Unusable answer: code's own draft kept, marked unresolved. Missing measurement: tool proposal note; a novel, supported one gets one Tool Author draft that is never run and waits for a person |
 | 3. Structural checks | Python | Check the proposed edits | No edit passes: active memory stays v000. Pass: new version v001, strategy version +1, old version kept, examples added, never overwritten |
 | 4. Compare | Validation Player (Haiku); offline only | Re-decides held-back positions once with v000 and once with v001 | Regression observed: stays v000. No regression observed: v001 becomes active, no improvement claimed. Comparison could not run: v001 becomes active, reason recorded |
 | 5. Use | Script | Picks the active version explicitly for a later Player game | Never the browser |
@@ -184,8 +184,11 @@ The learning history records reviews, evidence, edits, outcomes and call counts 
 
 Moves are picked when the outcome missed the expectation, a better rocket was overlooked or the
 choice mixed up the two rocket routes. When the Strategy Reviewer finds a missing measurement, it
-can only leave a note for a person. It does not act as a Tool Author, and learning never writes or
-runs code. Structural checks confirm that:
+leaves a note for a person. When that note is a new, well-specified tool whose inputs the existing
+board context provides, a separate Tool Author (Opus) is asked once to draft it. The draft includes
+example positions where it should and should not fire. The draft is checked and saved for a person
+to review. Learning never runs it or switches it on. A note that needs information the context
+lacks, such as an engine trace of chained activations, is recorded as missing with no call. Structural checks confirm that:
 
 - nothing old was deleted or overwritten;
 - every new example traces back to a real move in that game;

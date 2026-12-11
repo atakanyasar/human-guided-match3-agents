@@ -8,8 +8,8 @@ Pure offline helpers used by ``llm_v2_learn.py``; nothing here calls a model.
   special activation, setup, finish, low-signal) from the replayed tool evidence.
 * ``prior_exposure`` walks the parent-memory provenance chain (learning run ->
   its parent memory -> ...) and counts which decision types, boards and
-  strategies earlier runs already trained on, plus retained tool proposals and
-  pending strategy changes.
+  strategies earlier runs already trained on, plus retained tool proposals,
+  tool specs already sent to the Tool Author and pending strategy changes.
 * ``choose_training`` / ``choose_held_out`` make a bounded, seeded selection:
   human disagreement first, then exploitation of strong recorded signals with an
   exposure discount, then exploration across the least-exposed decision types
@@ -173,7 +173,7 @@ def prior_exposure(parent_spec, *, root=ROOT, max_depth=12):
     their stored route/signals (``legacy_type``).
     """
     types, strategies = Counter(), Counter()
-    boards, chain, tool_proposals, pending = set(), [], [], []
+    boards, chain, tool_proposals, pending, authored = set(), [], [], [], []
     spec, seen = parent_spec, set()
     while spec and spec != 'baseline' and len(chain) < max_depth:
         run_dir = _run_dir_for(spec, root)
@@ -186,6 +186,12 @@ def prior_exposure(parent_spec, *, root=ROOT, max_depth=12):
         data = _read(run_dir / 'run.json', {}) or {}
         selection = _read(run_dir / 'selection.json', {}) or {}
         candidates = (_read(run_dir / 'candidates.json', {}) or {}).get('candidates', [])
+        for path in sorted((run_dir / 'tool-authoring').glob('*/record.json')):
+            record = _read(path, {}) or {}
+            if record.get('specFingerprint') and record.get('modelCalled') \
+                    and record.get('outcome') not in (None, 'calling', 'author-error'):
+                authored.append({'run': run_dir.name, 'name': record.get('name'), 'outcome': record.get('outcome'),
+                                 'specFingerprint': record['specFingerprint']})
         trained = [e for e in selection.get('steps', []) if e.get('status') == 'training']
         run_types = Counter(legacy_type(e) for e in trained)
         types.update(run_types)
@@ -208,7 +214,7 @@ def prior_exposure(parent_spec, *, root=ROOT, max_depth=12):
     return {'chain': chain, 'depth': len([c for c in chain if 'run' in c]),
             'truncated': len(chain) >= max_depth, 'decisionTypes': dict(sorted(types.items())),
             'strategiesTargeted': dict(sorted(strategies.items())), 'reviewedBoards': sorted(boards),
-            'toolProposals': tool_proposals, 'pendingChanges': pending}
+            'toolProposals': tool_proposals, 'pendingChanges': pending, 'authoredTools': authored}
 
 
 # --- seeded selection --------------------------------------------------------------

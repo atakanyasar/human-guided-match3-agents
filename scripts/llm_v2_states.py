@@ -33,12 +33,16 @@ class Target:
     meta: dict = field(default_factory=dict)
 
 
-def read_episode(identity):
-    """Validated read of one schema-v2 episode file (id = 32 lowercase hex)."""
+def read_episode(identity, root=None):
+    """Validated read of one schema-v2 episode file (id = 32 lowercase hex).
+
+    ``root`` defaults to ``data/episodes``; the discovery experiment and its
+    tests pass another directory of the same layout.
+    """
     if (not isinstance(identity, str) or len(identity) != 32
             or any(c not in '0123456789abcdef' for c in identity)):
         raise ValueError('Invalid episode ID.')
-    path = EPISODES / (identity + '.json')
+    path = Path(root or EPISODES) / (identity + '.json')
     if path.is_symlink():
         raise ValueError('Invalid episode path.')
     return json.loads(path.read_text(encoding='utf8'))
@@ -66,13 +70,14 @@ def _agent_rationale(decision):
             'initiatedBy': context.get('initiatedBy'), 'model': context.get('model')} if text else None
 
 
-def from_episode(episode_id, step):
+def from_episode(episode_id, step, *, root=None):
     from episode_state import restore
-    episode = read_episode(episode_id)
+    episode = read_episode(episode_id, root) if root is not None else read_episode(episode_id)
     decisions = episode.get('decisions', [])
     if type(step) is not int or not 0 <= step < len(decisions):
         raise ValueError('step is out of range for this episode.')
-    env = restore(episode, step, read_episode)
+    load = (lambda identity: read_episode(identity, root)) if root is not None else read_episode
+    env = restore(episode, step, load)
     env.directional_swaps = False
     decision = decisions[step]
     recorded = match_legal(env, decision['action'])

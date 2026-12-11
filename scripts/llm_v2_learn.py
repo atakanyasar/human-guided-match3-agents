@@ -22,12 +22,24 @@ and (if it passes) adopted strategy-memory version:
             included). HELD-OUT states match the training decision types, are
             distinct from training, and may come from a separate replay
             (``--held-out-log``). They are never reviewed or stored as cases.
-  review    Each training case goes through the existing two-stage V2 review
-            (``llm_v2_training.review_target``): the agent's logged decision is
-            the blind decision (no extra decision call), training rollouts are
-            run, and ONE review call is made to Claude Opus 5.5 at medium effort
-            with the learning signals, decision type, prior exposure, strategy
-            history and the available evidence tools in the packet.
+  review    Paired blind review (``llm_v2_paired``) of each training case:
+            two fresh, independent calls of the decision model (``arms`` pool)
+            on the same neutral board/actions/goals view, one WITHOUT and one
+            WITH the parent strategy memory (cases of this decision and of this
+            game log excluded), both blind to the logged move, its rationale,
+            expectation and outcome, to any human note and to each other. Both
+            arm records are persisted under ``reviews/arms/step-NNN/`` before
+            ONE synthesis call (``llm_v2_training.review_target``; Claude Opus
+            5.5 at medium effort, ``review`` pool) that sees both answers, the
+            recorded move (the agent's logged move, or a human-preferred one; a
+            human note is optional), the logged observed outcome, training
+            rollouts, the learning signals, decision type, prior exposure,
+            strategy history and the available tools; it assesses each arm,
+            names missed opportunities and proposes at most one edit. An arm
+            transport error stops the stage (resume reuses answered arms); an
+            invalid, leaking or budget-skipped arm leaves the case UNRESOLVED
+            (no synthesis call, never adopted). Runs created before paired
+            review keep their logged-decision review on resume.
   candidates
             Validated model reviews become versioned candidate edits
             (link / refine / propose-strategy) with linked evidence. Each carries
@@ -35,6 +47,16 @@ and (if it passes) adopted strategy-memory version:
             duplicate checks); restatements are downgraded to case-only links.
             Detector proposals and evidence-derived fallbacks are RETAINED for
             human review, never adopted; generated code is never executed.
+  author    Conditional Tool Author (``llm_v2_tool_author``): only a validated,
+            reviewer-stated new-tool proposal with a well-formed ``toolSpec``
+            whose inputs the detector context supports gets ONE call to an
+            independently configured author model (Claude Opus 5.5 at medium
+            effort by default; ``--max-author-calls`` pool, default 1, counted in
+            the series cap). Duplicate, case-only, missing, invalid or
+            unsupported specs are recorded with no call. Prompt, reply, AST-gated
+            source, fixtures and fingerprints go to ``tool-authoring/``; nothing
+            is executed or promoted (handoff: ``llm_v2_training.py
+            --stage-authored``).
   validate  Each candidate is applied to a copy of the parent memory and must
             pass structural checks (schema round-trip, resolved case refs,
             version+1 with the full previous version retained, append-only
@@ -76,7 +98,6 @@ from pathlib import Path
 import re
 import shutil
 import sys
-import tempfile
 import time
 import traceback
 
@@ -86,13 +107,15 @@ sys.path.insert(0, str(ROOT / 'backend'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 from match3 import Match3, canonical_action  # noqa: E402
-from agents.match3.llm_v2 import policy, tools  # noqa: E402
+from agents.match3.llm_v2 import plugins, policy, tools  # noqa: E402
 from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
 from agents.match3.llm_v2.cases import CaseStore  # noqa: E402
 from agents.match3.llm_v2.strategies import StrategyStore  # noqa: E402
 from agents.match3.llm_common.model import ClaudeModel, ModelError, DEFAULT_MODEL  # noqa: E402
 import llm_v2_explore as explore  # noqa: E402
+import llm_v2_paired as paired  # noqa: E402
 import llm_v2_states as states  # noqa: E402
+import llm_v2_tool_author as tool_author  # noqa: E402
 import llm_v2_training as training  # noqa: E402
 
 RUNS_ROOT = ROOT / 'output' / 'llm-v2-learning'
@@ -100,9 +123,12 @@ SERIES_DIR = 'series'
 DEFAULTS = {'exploreFraction': 0.5, 'exploreSeed': None, 'riskMoves': 3, 'heldOutLog': None,
             'minFocusedHeldOut': 2, 'pairedRollouts': 4, 'minPairedEffect': 0.5}
 SCHEMA_VERSION = 1
-STAGES = ('source', 'select', 'review', 'candidates', 'validate', 'activate')
-REVIEW_MODEL = 'claude-opus-5-5'
-REVIEW_EFFORT = 'medium'
+STAGES = ('source', 'select', 'review', 'candidates', 'author', 'validate', 'activate')
+REVIEW_MODEL = paired.REVIEW_MODEL
+REVIEW_EFFORT = paired.REVIEW_EFFORT
+REVIEW_MODE = 'paired'
+# Arm states that stop the review stage (resume retries them); other failures leave the case unresolved.
+ARM_STOP = ('model-error', 'calling')
 EDIT_KINDS = ('link', 'refine', 'propose-strategy')
 
 LEARNING_TASK = (
@@ -126,7 +152,9 @@ LEARNING_TASK = (
     'case is still stored as evidence). Rewording, reordering or re-emphasising an existing clause is a '
     'restatement: use link, not refine. A rule a tool already computes (for example considerFinishNow) is not '
     'new. A propose-detector must name the missing capability and may add "toolSpec": {"inputs": "...", '
-    '"output": "...", "whyToolsLack": "..."}; it stays a reviewable proposal. `priorExposure` lists decision '
+    '"output": "...", "whyToolsLack": "..."}; name in "inputs" the detector-context fields it needs (removedCells, '
+    'tileMovements, knownBoard, specials, opportunities, knownCascadeWaves) or the engine evidence that is missing. '
+    'It stays a reviewable proposal. `priorExposure` lists decision '
     'types, strategies and tool proposals earlier runs already covered.'
 )
 
@@ -139,28 +167,13 @@ def _ms(started):
     return round((time.monotonic() - started) * 1000)
 
 
-def _sha(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+_sha = paired.sha_file
+_write_json = paired.write_json  # atomic (temp file + replace): a crash never leaves half a record
+_read_json = paired.read_json
 
 
 def _key(action):
     return json.dumps(canonical_action(action), sort_keys=True)
-
-
-def _write_json(path, value):
-    """Atomic JSON write (temp file + replace) so a crash never leaves half a record."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp = tempfile.mkstemp(dir=str(path.parent), prefix='.' + path.name, suffix='.tmp')
-    with os.fdopen(handle, 'w', encoding='utf8') as stream:
-        stream.write(json.dumps(value, indent=2, default=str) + '\n')
-    os.replace(temp, path)
-    return path
-
-
-def _read_json(path, default=None):
-    path = Path(path)
-    return json.loads(path.read_text(encoding='utf8')) if path.exists() else default
 
 
 def _rel(path):
@@ -192,13 +205,13 @@ class Run:
             raise RunError(f'No learning run at {self.root}.')
 
     @classmethod
-    def create(cls, root, settings):
+    def create(cls, root, settings, stages=STAGES):
         root = Path(root)
         root.mkdir(parents=True, exist_ok=False)
         data = {'schemaVersion': SCHEMA_VERSION, 'runId': root.name, 'status': 'created',
                 'createdUtc': _utc(), 'updatedUtc': _utc(), 'policyId': policy.POLICY_ID,
                 'settings': settings, 'activeMemory': None,
-                'stages': {name: {'status': 'pending'} for name in STAGES},
+                'stages': {name: {'status': 'pending'} for name in stages},
                 'budgets': {pool: {'limit': limit, 'used': 0} for pool, limit in settings['budgets'].items()},
                 'calls': [], 'errors': [], 'summary': {}}
         _write_json(root / 'run.json', data)
@@ -296,8 +309,11 @@ class BudgetedModel:
         return self.inner.config()
 
     def remaining(self):
+        """Calls left in this pool, bounded by the series-wide cap when the run is part of a series."""
         budget = self.run.data['budgets'][self.pool]
-        return budget['limit'] - budget['used']
+        left = budget['limit'] - budget['used']
+        cap = self.run.data.get('callCap')
+        return left if cap is None else min(left, cap['limit'] - cap['used'])
 
     def decide(self, prompt_text):
         budget = self.run.data['budgets'][self.pool]
@@ -334,12 +350,15 @@ def _model_spec(model, effort, timeout):
 
 
 def make_models(settings):
-    """Real CLI adapters (or the offline fake) for each role."""
+    """Real CLI adapters (or the offline fakes) for each role (``arms``/``author`` only when configured)."""
+    roles = ('decision', 'review', 'validation') + tuple(r for r in ('arms', 'author') if r in settings['models'])
     if settings.get('fake'):
-        return {role: training.FakeDecisionModel(model=f'fake-{role}')
-                for role in ('decision', 'review', 'validation')}
+        out = {role: training.FakeDecisionModel(model=f'fake-{role}') for role in roles if role != 'author'}
+        if 'author' in roles:
+            out['author'] = tool_author.FakeToolAuthor()
+        return out
     out = {}
-    for role in ('decision', 'review', 'validation'):
+    for role in roles:
         spec = settings['models'][role]
         out[role] = ClaudeModel(model=spec['model'], timeout=spec['timeoutSeconds'], effort=spec['effort'])
     return out
@@ -680,6 +699,40 @@ def review_path(run, step):
     return run.path('reviews', f'step-{step:03d}.json')
 
 
+def arm_paths(run, step):
+    return {arm: run.path('reviews', 'arms', f'step-{step:03d}', f'arm-{arm}.json') for arm in paired.ARMS}
+
+
+def _paired_mode(run):
+    """Paired blind review for runs created with it; earlier runs keep their logged-decision review."""
+    return run.data['settings'].get('reviewMode') == REVIEW_MODE and 'arms' in run.data['budgets']
+
+
+def _observed_evidence(logged):
+    if not logged or logged.get('observedResult') is None:
+        return None
+    return {'loggedAction': logged.get('action'), 'observedResult': logged['observedResult'],
+            'note': 'The single observed outcome of the agent\'s logged move in this game (refill as it '
+                    'happened); a human-preferred move, if any, was not played.'}
+
+
+def _paired_arms(run, step, target, logged, note, decider, stores):
+    """Both blind arms for one training step, each persisted before any synthesis call."""
+    texts = paired.recorded_texts(target, logged=logged, human_note=note)
+    ctx = paired.case_context(target, texts=texts)
+    paths = arm_paths(run, step)
+    arms = paired.run_arms(paths, ctx, decider, *stores, case_label=f'step {step}',
+                           event=lambda kind, message: run.event(kind, message, step=step))
+    summaries = {}
+    for arm in paired.ARMS:
+        summaries[arm] = paired.arm_summary(arms[arm], target.recorded, paths[arm])
+        summaries[arm]['record'] = _rel(paths[arm])
+    statuses = [arms[a]['status'] for a in paired.ARMS]
+    state = 'complete' if all(s == 'answered' for s in statuses) else \
+        'stopped' if any(s in ARM_STOP for s in statuses) else 'incomplete'
+    return arms, ctx, {'state': state, 'arms': summaries, 'problem': paired.arms_problem(arms) or None}
+
+
 def stage_review(run, models):
     settings = run.data['settings']
     selection = _read_json(run.path('selection.json'))
@@ -687,7 +740,10 @@ def stage_review(run, models):
     memory_dir = run.path('memory', 'v000')
     by_step = {e['step']: e for e in selection['steps']}
     reviewer = BudgetedModel(models['review'], run, 'review', 'opus-review')
-    strategy_store, _ = memory_module.load(memory_dir)
+    paired_mode = _paired_mode(run)
+    decider = BudgetedModel(models.get('arms') or models['decision'], run, 'arms', 'blind-arm') \
+        if paired_mode else None
+    strategy_store, case_store = memory_module.load(memory_dir)
     exposure = selection.get('priorExposure') or {}
     context = {'activeMemory': explore.memory_history(strategy_store),
                'availableTools': explore.tool_catalog()['tools'],
@@ -710,31 +766,48 @@ def stage_review(run, models):
         record = {'step': step, 'startedUtc': _utc(), 'signals': entry['signals'],
                   'humanNote': entry.get('humanNote'), 'source': {k: entry[k] for k in ('file', 'sha256')},
                   'decisionType': entry.get('decisionType'), 'selectionMode': entry.get('selectionMode'),
-                  'reviewModel': models['review'].config(), 'parentMemory': 'v000'}
+                  'reviewModel': models['review'].config(), 'parentMemory': 'v000',
+                  'reviewMode': REVIEW_MODE if paired_mode else 'logged-blind'}
         try:
             target = states.from_game_log(log_dir, step)
             logged = _read_json(log_dir / entry['file'])
-            blind = _logged_blind(logged, target.env)
             note = entry.get('humanNote') or {}
             if note.get('preferredAction') is not None:
                 target.recorded = note['preferredAction']
                 target.recorded_rationale = {'text': note.get('text'), 'author': 'human'}
                 target.meta = dict(target.meta, source='self-play-log-human-note', actor='human')
-            run.event('review', f'step {step}: reviewing with {models["review"].config().get("model")} '
-                                f'({", ".join(s["kind"] for s in entry["signals"])}).', step=step)
-            report = training.review_target(
-                target, review_model=reviewer, blind=blind, rollouts=settings['rollouts'],
-                alternatives=settings['alternatives'], model_review=True, memory=memory_dir,
-                extra_packet={'learningSignals': entry['signals'], 'humanNote': entry.get('humanNote'),
-                              'selection': {k: entry.get(k) for k in (
-                                  'decisionType', 'decisionFeatures', 'selectionMode', 'priorExposure',
-                                  'informativeness', 'reason')},
-                              **context},
-                extra_task=LEARNING_TASK)
-            ok = report['stage2Review'].get('ok')
-            record.update(status='reviewed' if ok else 'unresolved', report=report,
-                          reviewSource=report['proposedCase']['reviewSource'],
-                          error=None if ok else report['stage2Review'].get('error'))
+            extra_packet = {'learningSignals': entry['signals'], 'humanNote': entry.get('humanNote'),
+                            'selection': {k: entry.get(k) for k in (
+                                'decisionType', 'decisionFeatures', 'selectionMode', 'priorExposure',
+                                'informativeness', 'reason')},
+                            **context}
+            if paired_mode:
+                arms, ctx, record['paired'] = _paired_arms(run, step, target, logged, note, decider,
+                                                           (strategy_store, case_store))
+                blind = None
+                extra_packet['observedEvidence'] = _observed_evidence(logged)
+            else:
+                arms = ctx = None
+                blind = _logged_blind(logged, target.env)
+            if paired_mode and record['paired']['state'] == 'stopped':
+                record.update(status='error', error=f'Blind arm failed: {record["paired"]["problem"]}')
+                failures.append(step)
+            elif paired_mode and record['paired']['state'] == 'incomplete':
+                record.update(status='unresolved', reviewSource='paired-incomplete',
+                              error=f'Paired review incomplete, no synthesis call: {record["paired"]["problem"]}')
+            else:
+                run.event('review', f'step {step}: reviewing with {models["review"].config().get("model")} '
+                                    f'({", ".join(s["kind"] for s in entry["signals"])}).', step=step)
+                report = training.review_target(
+                    target, review_model=reviewer, blind=blind, rollouts=settings['rollouts'],
+                    alternatives=settings['alternatives'], model_review=True, memory=memory_dir,
+                    extra_packet=extra_packet, extra_task=LEARNING_TASK, paired_arms=arms, paired_ctx=ctx)
+                ok = report['stage2Review'].get('ok')
+                record.update(status='reviewed' if ok else 'unresolved', report=report,
+                              reviewSource=report['proposedCase']['reviewSource'],
+                              error=None if ok else report['stage2Review'].get('error'))
+                if paired_mode:
+                    record['paired']['review'] = report['final'].get('paired') if ok else None
         except Exception as exc:  # noqa: BLE001 — recorded, the stage fails and can be resumed
             record.update(status='error', error=f'{type(exc).__name__}: {exc}',
                           traceback=traceback.format_exc()[-3000:])
@@ -746,7 +819,9 @@ def stage_review(run, models):
     if failures:
         raise RunError(f'Review failed for steps {failures}; rerun with --resume to retry them.')
     run.data['stages']['review']['summary'] = {
-        'reviewed': len(selection['training']), 'reviewBudget': run.data['budgets']['review']}
+        'reviewed': len(selection['training']), 'reviewBudget': run.data['budgets']['review'],
+        'reviewMode': REVIEW_MODE if paired_mode else 'logged-blind',
+        **({'armBudget': run.data['budgets']['arms']} if paired_mode else {})}
 
 
 # --- stage: candidates -------------------------------------------------------------
@@ -773,6 +848,17 @@ def stage_candidates(run):
     candidates, earlier = [], []
     for number, step in enumerate(selection['training'], 1):
         saved = _read_json(review_path(run, step))
+        if saved.get('report') is None:  # paired review stopped before synthesis: nothing to propose
+            candidates.append({'id': f'c{number:02d}', 'step': step, 'kind': None, 'strategy': None, 'tag': None,
+                               'revisedSummary': None, 'summary': None,
+                               'decisionType': by_step.get(step, {}).get('decisionType'),
+                               'review': _rel(review_path(run, step)), 'reviewSource': saved.get('reviewSource'),
+                               'evidence': {'signals': saved.get('signals'), 'humanNote': saved.get('humanNote'),
+                                            'source': saved.get('source')},
+                               'status': 'unresolved',
+                               'reason': f'No synthesis ({saved.get("error")}). Retained for human review; '
+                                         'not adopted.'})
+            continue
         report = saved['report']
         final = report['final']
         proposal = final['proposal']
@@ -852,6 +938,188 @@ def stage_candidates(run):
     for candidate in candidates:
         counts[candidate['status']] = counts.get(candidate['status'], 0) + 1
     run.data['stages']['candidates']['summary'] = counts
+
+
+# --- stage: author (conditional Tool Author) ---------------------------------------
+
+def author_dir(run, candidate):
+    name = candidate.get('detector') or f'step_{candidate["step"]}'
+    return run.path('tool-authoring', f'{candidate["id"]}-{name}')
+
+
+def _authored_fingerprints(run, selection):
+    """Spec fingerprints already sent to an author (provenance chain + this run); errors excluded."""
+    known = {}
+    for item in (selection.get('priorExposure') or {}).get('authoredTools') or []:
+        known.setdefault(item['specFingerprint'], f'run {item["run"]} ({item["name"]}, {item["outcome"]})')
+    for path in sorted(run.path('tool-authoring').glob('*/record.json')):
+        record = _read_json(path) or {}
+        if record.get('specFingerprint') and record.get('outcome') in tool_author.CALLED \
+                and record['outcome'] != 'author-error':
+            known.setdefault(record['specFingerprint'], f'this run {record["candidate"]} ({record["outcome"]})')
+    return known
+
+
+def _existing_tools(selection, candidates):
+    out = [{'name': t['name'], 'provides': t['provides']} for t in explore.tool_catalog()['tools']]
+    out += [{'name': f'staged-proposal:{p.stem[:-len("_proposal")]}', 'provides': 'staged, unvalidated proposal'}
+            for p in sorted(training.PROPOSALS_DIR.glob('*_proposal.py'))]
+    out += [{'name': f'retained-proposal:{p["name"]}', 'provides': p.get('summary') or ''}
+            for p in (selection.get('priorExposure') or {}).get('toolProposals') or []]
+    out += [{'name': f'retained-proposal:{c["detector"]}', 'provides': c.get('summary') or ''}
+            for c in candidates if c.get('status') == 'retained-for-review' and c.get('detector')]
+    return out
+
+
+def _author_one(run, candidate, *, settings, selection, candidates, known, author, budget_ok):
+    """Decide, maybe call, and record ONE detector candidate. Returns the saved record."""
+    directory = author_dir(run, candidate)
+    saved = _read_json(_abs(candidate['review']))
+    report = saved['report']
+    final = report['final']
+    proposal = final['proposal']
+    name = candidate.get('detector') or f'step_{candidate["step"]}'
+    gate = tool_author.eligibility(candidate, proposal, known_fingerprints=known)
+    record = {'schemaVersion': tool_author.RECORD_SCHEMA, 'run': run.root.name, 'candidate': candidate['id'],
+              'step': candidate['step'], 'name': name, 'decisionType': candidate.get('decisionType'),
+              'review': candidate['review'], 'createdUtc': _utc(), 'specFingerprint': gate['specFingerprint'],
+              'spec': {'summary': proposal.get('summary'), 'toolSpec': proposal.get('toolSpec'),
+                       'novelty': candidate.get('novelty')},
+              'eligibility': gate, 'missingInputs': gate['missingInputs'], 'modelCalled': False,
+              'executed': False, 'promoted': False}
+
+    def finish(outcome, reason, **fields):
+        record.update(outcome=outcome, reason=reason, finishedUtc=_utc(), **fields)
+        _write_json(directory / 'record.json', record)
+        return record
+
+    if not gate['eligible']:
+        return finish(gate['outcome'], gate['reason'])
+    if not settings['toolAuthor'].get('enabled', True):
+        return finish('skipped-disabled', 'Eligible, but the Tool Author is disabled (--no-tool-author).')
+    if author is None:
+        return finish('skipped-no-model', 'Eligible, but no author model was provided to this run.')
+    target = states.from_game_log(_abs(settings['gameLog']), candidate['step'])
+    contexts, board = tool_author.decision_contexts(target.env, report)
+    decision = next((c for c in contexts if c['id'] == 'decision'), None)
+    record['contexts'] = [{'id': c['id'], 'role': c['role'], 'action': c['action'],
+                           'supported': c['context'].get('supported'), 'reason': c['context'].get('reason')}
+                          for c in contexts]
+    if decision is None or not decision['context'].get('supported'):
+        why = (decision or {}).get('context', {}).get('reason') or 'no reviewed move'
+        return finish('skipped-unsupported-context', f'The reviewed move\'s structural context is unsupported ({why}); '
+                      'there is no exact decision evidence to author from.',
+                      missingInputs=[{'input': 'supported-decision-context', 'matched': '', 'why': why}])
+    ok, why = budget_ok()
+    if not ok:
+        return finish('skipped-budget', why)
+    prompt = tool_author.build_prompt(
+        name=name, candidate=candidate, proposal=proposal, final=final,
+        decision={'signals': saved.get('signals'), 'humanNote': saved.get('humanNote'),
+                  'recordedAction': report['reveal']['recordedAction'],
+                  'blindAction': report['stage1Blind']['action'], 'blindRationale': report['stage1Blind']['rationale']},
+        contexts=contexts, board=board, existing_tools=_existing_tools(selection, candidates),
+        supported_inputs=gate['supportedInputs'])
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'prompt.txt').write_text(prompt, encoding='utf8')
+    _write_json(directory / 'contexts.json', contexts)
+    record.update(model=author.config(), prompt={'file': 'prompt.txt', 'chars': len(prompt),
+                                                 'sha256': hashlib.sha256(prompt.encode('utf8')).hexdigest()},
+                  outcome='calling', startedUtc=_utc(), modelCalled=True)
+    _write_json(directory / 'record.json', record)  # an interrupted call is retried on resume
+    run.event('author', f'{candidate["id"]} {name}: calling the Tool Author ({author.config().get("model")}, '
+                        f'{author.config().get("effort")}).', candidate=candidate['id'])
+    started = time.monotonic()
+    try:
+        completion = author.decide(prompt)
+    except ModelError as exc:
+        return finish('author-error', f'Tool Author call failed: {exc}'[:600], timing={'wallMs': _ms(started)})
+    raw = completion.get('text') or ''
+    (directory / 'raw-response.txt').write_text(raw, encoding='utf8')
+    record.update(timing={'wallMs': _ms(started), 'modelDurationMs': completion.get('durationMs'),
+                          'costUsd': completion.get('costUsd')}, respondingModel=completion.get('model'),
+                  rawResponse={'file': 'raw-response.txt', 'chars': len(raw)})
+    try:
+        parsed = tool_author.parse_response(raw, contexts)
+    except ValueError as exc:
+        return finish('invalid-response', f'Reply rejected by the parser: {exc}'[:600])
+    if parsed['declined']:
+        return finish('declined-unsupported', f'The Tool Author reported missing inputs: {parsed["reason"]}',
+                      missingInputs=[{'input': m, 'matched': '', 'why': 'reported by the Tool Author'}
+                                     for m in parsed['missingInputs']] or record['missingInputs'])
+    source = parsed['source']
+    reasons = plugins.ast_gate(source)
+    (directory / 'generated_source.txt').write_text(source, encoding='utf8')
+    _write_json(directory / 'fixtures.json', parsed['fixtures'])
+    record.update(parsed={k: parsed[k] for k in ('name', 'description', 'applicability')},
+                  source={'file': 'generated_source.txt', 'chars': len(source)},
+                  sourceFingerprint=plugins.source_fingerprint(source),
+                  gate={'passed': not reasons, 'reasons': reasons},
+                  fixtures=[{k: f.get(k) for k in ('name', 'role', 'expectCount', 'contextRef')}
+                            for f in parsed['fixtures']])
+    if reasons:
+        return finish('gate-rejected', 'Generated source REJECTED by the AST gate: ' + '; '.join(reasons))
+    rel = _rel(directory / 'record.json')
+    return finish('authored', 'Gated source and fixtures saved for human review; not executed or promoted.',
+                  handoff={'command': f'python3 scripts/llm_v2_training.py --stage-authored {rel} --yes',
+                           'then': [f'python3 scripts/llm_v2_training.py --validate {name}',
+                                    f'python3 scripts/llm_v2_training.py --promote {name} --weight-key <key> '
+                                    '--reviewer <name> --yes']})
+
+
+def stage_author(run, models):
+    settings = run.data['settings']
+    summary = run.data['stages']['author'].setdefault('summary', {})
+    if settings.get('toolAuthor') is None or 'author' not in run.data['budgets']:
+        summary.update(status='not-configured', reason='Run created before the Tool Author existed; no calls.')
+        return
+    selection = _read_json(run.path('selection.json'))
+    document = _read_json(run.path('candidates.json'))
+    candidates = document['candidates']
+    author = BudgetedModel(models['author'], run, 'author', 'tool-author') if models.get('author') else None
+    known = _authored_fingerprints(run, selection)
+
+    def budget_ok():
+        budget, cap = run.data['budgets']['author'], run.data.get('callCap')
+        if budget['used'] >= budget['limit']:
+            return False, f'Author call pool exhausted ({budget["used"]}/{budget["limit"]}).'
+        if cap is not None and cap['used'] >= cap['limit']:
+            return False, f'Series model-call cap exhausted ({cap["used"]}/{cap["limit"]}).'
+        return True, None
+
+    counts = {}
+    for candidate in candidates:
+        if candidate['kind'] != 'propose-detector':
+            continue
+        path = author_dir(run, candidate) / 'record.json'
+        existing = _read_json(path)
+        if existing and existing.get('outcome') not in tool_author.RETRY_ON_RESUME:
+            record = existing
+            run.event('author-skip', f'{candidate["id"]}: reusing the saved Tool Author record ({record["outcome"]}).')
+        else:
+            record = _author_one(run, candidate, settings=settings, selection=selection, candidates=candidates,
+                                 known=known, author=author, budget_ok=budget_ok)
+            run.event('author-done', f'{candidate["id"]} {record["name"]}: {record["outcome"]} - {record["reason"]}',
+                      candidate=candidate['id'])
+        if record['outcome'] in tool_author.CALLED and record['outcome'] != 'author-error' \
+                and record.get('specFingerprint'):
+            known.setdefault(record['specFingerprint'], f'this run {candidate["id"]} ({record["outcome"]})')
+        counts[record['outcome']] = counts.get(record['outcome'], 0) + 1
+        link = {'outcome': record['outcome'], 'reason': record['reason'], 'record': _rel(path),
+                'specFingerprint': record.get('specFingerprint'), 'sourceFingerprint': record.get('sourceFingerprint')}
+        candidate['toolAuthor'] = link
+        proposal_path = run.path('proposals', f'{candidate.get("detector")}.json')
+        retained = _read_json(proposal_path) if candidate.get('status') == 'retained-for-review' else None
+        if retained is not None and retained.get('fromCandidate') == candidate['id']:
+            retained['toolAuthor'] = link
+            if record['outcome'] == 'authored':
+                retained['nextSteps'] = [record['handoff']['command']] + record['handoff']['then']
+                retained['note'] = ('Source authored by the Tool Author, AST-gated and saved in the run; it was NOT '
+                                    'executed or promoted. Review it before the explicit handoff.')
+            _write_json(proposal_path, retained)
+    _write_json(run.path('candidates.json'), document)
+    summary.update(status='ran', outcomes=counts, enabled=settings['toolAuthor'].get('enabled', True),
+                   budget=run.data['budgets']['author'])
 
 
 # --- stage: validate ---------------------------------------------------------------
@@ -1316,8 +1584,10 @@ def run_pipeline(run, models=None):
     models = models or make_models(run.data['settings'])
     with run_lock(run):
         run.data.setdefault('modelsUsed', []).append({'utc': _utc(), **{role: m.config() for role, m in models.items()}})
+        run.data['stages'].setdefault('author', {'status': 'pending'})  # runs created before the Tool Author
         steps = (('source', lambda: stage_source(run, models)), ('select', lambda: stage_select(run)),
                  ('review', lambda: stage_review(run, models)), ('candidates', lambda: stage_candidates(run)),
+                 ('author', lambda: stage_author(run, models)),
                  ('validate', lambda: stage_validate(run, models)), ('activate', lambda: stage_activate(run)))
         for name, action in steps:
             if run.done(name):
@@ -1374,14 +1644,22 @@ def settings_from_args(args):
         'riskMoves': args.risk_moves, 'heldOutLog': _rel(_abs(args.held_out_log)) if args.held_out_log else None,
         'minFocusedHeldOut': args.min_focused_held_out, 'pairedRollouts': args.paired_rollouts,
         'minPairedEffect': args.min_paired_effect,
+        'toolAuthor': {'enabled': not args.no_tool_author},
+        'reviewMode': REVIEW_MODE,
         'models': {'decision': _model_spec(args.decision_model, args.decision_effort, args.timeout),
+                   'arms': _model_spec(args.decision_model, args.decision_effort, args.timeout),
                    'review': _model_spec(args.review_model, args.review_effort, args.review_timeout),
-                   'validation': _model_spec(args.decision_model, args.decision_effort, args.timeout)},
+                   'validation': _model_spec(args.decision_model, args.decision_effort, args.timeout),
+                   'author': _model_spec(args.author_model, args.author_effort, args.author_timeout)},
         'budgets': {'play': args.max_play_calls if args.max_play_calls is not None
                     else (args.play_decisions * (1 + rounds) if args.play else 0),
+                    'arms': args.max_arm_calls if args.max_arm_calls is not None
+                    else len(paired.ARMS) * args.max_cases * (1 + rounds),
                     'review': args.max_review_calls if args.max_review_calls is not None else args.max_cases,
                     'validation': args.max_validation_calls if args.max_validation_calls is not None
-                    else 2 * args.held_out * (1 + rounds)},
+                    else 2 * args.held_out * (1 + rounds),
+                    'author': 0 if args.no_tool_author else (1 if args.max_author_calls is None
+                                                             else args.max_author_calls)},
     }
 
 
@@ -1548,6 +1826,8 @@ def build_parser():
     parser.add_argument('--timeout', type=int, default=90, help='Decision CLI timeout (seconds).')
     parser.add_argument('--review-timeout', type=int, default=300, help='Review CLI timeout (seconds).')
     parser.add_argument('--max-play-calls', type=int, help='Model-call budget for --play (default decisions x rounds).')
+    parser.add_argument('--max-arm-calls', type=int,
+                        help='Paired blind-arm call budget (default 2 arms x --max-cases x calls per decision).')
     parser.add_argument('--max-review-calls', type=int, help='Opus review-call budget (default --max-cases).')
     parser.add_argument('--max-validation-calls', type=int,
                         help='Held-out validation call budget (default 2 x held-out x calls per decision).')
@@ -1571,6 +1851,17 @@ def build_parser():
                                help='Common refill samples per paired held-out comparison (default 4).')
     explore_group.add_argument('--min-paired-effect', type=float, default=DEFAULTS['minPairedEffect'],
                                help='Mean paired goal delta needed to call a comparison improved (default 0.5).')
+    author_group = parser.add_argument_group('conditional Tool Author (novel, supported toolSpecs only)')
+    author_group.add_argument('--author-model', default=tool_author.AUTHOR_MODEL,
+                              help=f'Tool Author model ({tool_author.AUTHOR_MODEL}).')
+    author_group.add_argument('--author-effort', default=tool_author.AUTHOR_EFFORT,
+                              choices=('low', 'medium', 'high', 'xhigh', 'max'))
+    author_group.add_argument('--author-timeout', type=int, default=tool_author.AUTHOR_TIMEOUT,
+                              help='Tool Author CLI timeout (seconds).')
+    author_group.add_argument('--max-author-calls', type=int,
+                              help='Tool Author call pool per run (default 1; counted in --max-series-calls).')
+    author_group.add_argument('--no-tool-author', action='store_true',
+                              help='Record eligibility only; never call the Tool Author.')
     series_group = parser.add_argument_group('multi-round series (opt-in, with --play)')
     series_group.add_argument('--rounds', type=int, help='Play and learn N rounds; each uses the previous active '
                                                          'memory on a new seeded game.')
@@ -1580,7 +1871,8 @@ def build_parser():
     return parser
 
 
-RESUME_OVERRIDES = {'max_review_calls': 'review', 'max_validation_calls': 'validation', 'max_play_calls': 'play'}
+RESUME_OVERRIDES = {'max_review_calls': 'review', 'max_validation_calls': 'validation', 'max_play_calls': 'play',
+                    'max_author_calls': 'author', 'max_arm_calls': 'arms'}
 
 
 def main(argv=None, models=None):
@@ -1601,14 +1893,18 @@ def main(argv=None, models=None):
         run = Run(root)
         for option, pool in RESUME_OVERRIDES.items():
             value = getattr(args, option)
-            if value is not None:
+            if value is not None and pool not in run.data['budgets']:
+                run.event('budget', f'{pool} call budget ignored on resume: this run has no {pool} pool.')
+            elif value is not None:
                 run.data['budgets'][pool]['limit'] = value
                 run.event('budget', f'{pool} call budget set to {value} on resume.')
         run.event('resume', f'Resuming run {run.root.name} (was {run.data["status"]}).')
     else:
-        if min(args.max_cases, args.play_decisions, args.timeout, args.review_timeout, args.rollouts) < 1 \
-                or args.held_out < 0 or args.alternatives < 0 or args.max_prompt_growth < 1:
-            parser.error('Counts and timeouts must be positive (held-out/alternatives non-negative, growth >= 1).')
+        if min(args.max_cases, args.play_decisions, args.timeout, args.review_timeout, args.author_timeout,
+               args.rollouts) < 1 or args.held_out < 0 or args.alternatives < 0 or args.max_prompt_growth < 1 \
+                or any(v is not None and v < 0 for v in (args.max_author_calls, args.max_arm_calls)):
+            parser.error('Counts and timeouts must be positive (held-out/alternatives/author calls non-negative, '
+                         'growth >= 1).')
         if args.run_name and not re.fullmatch(r'[a-z0-9-]{1,40}', args.run_name):
             parser.error('--run-name may contain lowercase letters, digits and dashes only.')
         if not 0 <= args.explore_fraction <= 1 or args.risk_moves < 0 or args.min_focused_held_out < 1 \

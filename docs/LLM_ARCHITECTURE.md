@@ -46,7 +46,7 @@ flowchart LR
   MOD --> P1
   SRV[backend/server.py] --> POL & P1
   REG[registry.py] --> POL & P1
-  SCR["scripts/play_llm_v2.py<br/>llm_v2_training.py<br/>llm_v2_learn.py + llm_v2_explore.py<br/>llm_v2_compare.py"] --> POL
+  SCR["scripts/play_llm_v2.py<br/>llm_v2_training.py + llm_v2_paired.py<br/>llm_v2_learn.py + llm_v2_explore.py<br/>llm_v2_discover.py<br/>llm_v2_compare.py"] --> POL
   SCR --> LS[scripts/llm_v2_states.py]
   LH[backend/learning_history.py] -. reads .-> RUNS[(output/llm-v2-learning/)]
   SRV --> LH
@@ -240,8 +240,9 @@ flowchart TD
   S0([CLI: --game-log DIR or --play]) --> SRC
   SRC["1 source<br/>hash every log file; or play a new game with Haiku (play budget)<br/>copy parent memory -> memory/v000"] --> SEL
   SEL["2 select<br/>replay log, verify each observation, re-run tools per step<br/>signals: expectation mismatch, missing rocket, prepared reach shortfall,<br/>route confusion, human disagreement (--human-*)<br/>-> training cases (≤ --max-cases) / held-out states"] --> REV
-  REV["3 review (per training step)<br/>logged decision = blind stage 1<br/>reveal + training rollouts + evidence analysis<br/>ONE Opus 5.5 medium call (review budget)<br/>-> reviews/step-NNN.json"] --> CAN
-  CAN["4 candidates<br/>model review -> link / refine / propose-strategy = proposed<br/>keep = no-edit; evidence fallback = unresolved<br/>propose-detector -> proposals/NAME.json (no code)"] --> VAL
+  REV["3 review (per training step)<br/>paired blind arms: no-memory + memory, same model + neutral prompt (arms budget)<br/>both persisted -> reviews/arms/step-NNN/ before any reveal<br/>reveal + training rollouts + evidence analysis<br/>ONE Opus 5.5 medium synthesis call (review budget)<br/>-> reviews/step-NNN.json"] --> CAN
+  CAN["4 candidates<br/>model review -> link / refine / propose-strategy = proposed<br/>keep = no-edit; evidence fallback = unresolved<br/>propose-detector -> proposals/NAME.json (no code)"] --> AUT
+  AUT["4b author (conditional)<br/>novel + valid + supported toolSpec only<br/>ONE Tool Author call (author budget)<br/>-> tool-authoring/ (gated source, fixtures; never executed)"] --> VAL
   VAL["5 validate<br/>apply each edit to a staged copy; structural checks<br/>passing edits -> memory/v001<br/>held-out re-decide v000 vs v001 with Haiku (validation budget)"] --> ACT
   ACT{"6 activate"}
   ACT -->|no edit passed| K0[activeMemory = v000<br/>outcome no-change]
@@ -271,7 +272,7 @@ agreements.
 
 ### Run state, resume and budgets
 
-* `run.json` holds settings, per-stage status and timings, `budgets{play,review,validation}`, every
+* `run.json` holds settings, per-stage status and timings, `budgets{play,arms,review,validation,author}`, every
   model call (pool, model, effort, duration, cost, error), errors with tracebacks, `activeMemory` and
   `activation`. `events.jsonl` is append-only. JSON writes are atomic (temp file + `os.replace`).
 * `run.lock` stores the owning PID, and a stale lock is replaced.
@@ -304,6 +305,25 @@ Status: the pipeline is **offline-verified** (`tests/test_llm_v2_learning.py`). 
 source, but every review and validation model was fake. Its activation record says
 `adopted`, with `measuredImprovement: null` because "the held-out comparison used the offline fake
 model". **No live Opus learning run has been made.**
+
+**Paired blind review** (`scripts/llm_v2_paired.py`) is the normal review for learning runs, series
+and `llm_v2_training.py --review` (human, recorded self-play, game-log or fresh targets; a human
+reason is optional). Per case, two fresh calls of the same decision model answer one shared neutral
+view; only `STRATEGY_MEMORY` differs (none vs. the parent memory with this decision's and this
+source's cases excluded). Neither sees the recorded move, its reason or outcome, or the other arm.
+Both arm records are written before the single synthesis call, which also assesses each arm and
+names missed opportunities. An arm transport error stops the stage for resume (the answered arm is
+reused); an invalid, leaking or budget-skipped arm leaves the case unresolved with no synthesis call,
+so it can never be adopted. The module imports no other review script (learn → training → paired;
+discover → learn, training, paired). Runs created earlier keep their logged-decision review.
+
+**Human-reason discovery** (`scripts/llm_v2_discover.py`) is a separate, bounded experiment on
+recorded human decisions. It reuses this section's run record, lock, budgets and paired arms, and writes to
+`output/llm-v2-learning/discovery/<run>/`. Per case it makes two blind decisions with the same
+model, one without and one with memory. Both use a shared neutral prompt (passed to
+`policy.run_decision` through its `render`/`details` hooks) and hint-free views. One synthesis
+call then sees the revealed human move and reason. It adopts and authors nothing. See
+`docs/LLM_AGENT_V2.md`.
 
 ## 7. Browser surfaces
 
@@ -369,8 +389,15 @@ stateDiagram-v2
   A human must therefore author fixtures before promotion.
 * Promotion is refused without a passing record for the exact current source fingerprint and an
   existing `parameters.json` weight key. It rolls back if the loader then rejects the module.
-* Learning runs only emit `proposals/NAME.json` pointers (`pending-human-review`). They never draft,
-  generate, or execute code.
+* Learning runs emit `proposals/NAME.json` pointers (`pending-human-review`). For a validated,
+  reviewer-stated new-tool `toolSpec` whose inputs the detector context supports, the `author` stage
+  makes one bounded Tool Author call (Opus 5.5 medium by default, `author` budget pool). The stage
+  saves the prompt, the reply, the AST-gated source, the fixtures and the fingerprints under
+  `tool-authoring/` in the run. It never imports, executes, stages or promotes code. Duplicate,
+  case-only, missing, invalid or unsupported specs (for example ones that need an engine
+  chain-activation trace) are recorded without a call. `llm_v2_training.py --stage-authored RECORD
+  --yes` is the explicit handoff into `Staged`. It re-gates the source, checks the fingerprint and
+  writes the authored FIXTURES and PROVENANCE. See `docs/LLM_AGENT_V2.md`.
 * Current state: `fall_enabled_rocket` revision 2 is promoted. Its manifest provenance reads
   "reviewed hand-written proposal", fixtures 5/5, 104 contexts, 2 opportunities, and the recorded
   `reviewedBy` is `Codex`, not a named human. It was not model-generated. No `--generate` output is
@@ -412,6 +439,8 @@ flowchart LR
 | Finish-now comparison (v2.2) | Unverified | no test, no live run |
 | Learning pipeline, resume, budgets, history reader | Offline-verified | `tests/test_llm_v2_learning.py`; fake-model archived run |
 | Live Opus learning review / activation | Not run | — |
+| Human-reason discovery (blinding, memory isolation, resume, budgets) | Offline tests written | `tests/test_llm_v2_discovery.py`; no live run |
+| Paired blind review in learning / training (`llm_v2_paired.py`) | Offline tests written | `tests/test_llm_v2_paired.py`; no live run |
 | Detector validate/promote | Offline-verified; `fall_enabled_rocket` promoted | manifest + `proposals/fall_enabled_rocket_validation.json` |
 | Model-generated detector | Not run live | no `generate-*.json` archived |
 | Training reviews in `output/llm-v2-training/review-*.json` | Fake only | every model field in the 20 files is `fake-v2` |

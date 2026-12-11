@@ -170,8 +170,23 @@ validated versioned strategy edits, and adoption into the run's own memory
 changes are adopted only after a focused, paired held-out comparison improves;
 otherwise they stay pending. `--play --rounds N` chains N seeded games, each
 using the previous round's active memory. The shipped memory stays the default
-baseline. Runs are browsable at `/learning.html`; see
+baseline. Every reviewed move (self-play or human, a human reason is optional)
+first gets two blind decisions from the same model on a shared neutral view, one
+without and one with strategy memory; both are saved before the Opus review
+compares them with the played move (`scripts/llm_v2_paired.py`, also used by
+`llm_v2_training.py --review`). A novel, supported tool proposal may get one bounded Tool Author
+call. Its gated draft is saved for human review and is never executed. Runs are
+browsable at `/learning.html`; see
 [learning orchestration](docs/LLM_AGENT_V2.md#learning-orchestration-scriptsllm_v2_learnpy).
+
+`python3 scripts/llm_v2_discover.py --case <episode>:<step>` (or `--max-cases N`
+for a seeded selection across reason types) runs a bounded, resumable
+**human-reason discovery** experiment on recorded human decisions. For each
+case, two blind decisions with the same model and a shared neutral prompt are
+made, one without and one with strategy memory. Both are saved before a third
+call reveals the human move and reason. That call recommends keeping the
+example, proposing a rule or requesting a tool. Nothing is adopted. See
+[human-reason discovery](docs/LLM_AGENT_V2.md#human-reason-discovery-scriptsllm_v2_discoverpy).
 
 ## Pending research experiments
 

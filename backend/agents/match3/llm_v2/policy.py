@@ -222,12 +222,24 @@ def _case_for_model(case):
     }
 
 
-def run_decision(evidence, strategies, offered_case_ids, case_store, strategy_ids, parameters, model):
+def _default_render(evidence, strategies, *, rounds_left, items_per_round, retrieved):
+    return prompt_module.build(evidence, strategies, RULES_DIGEST, rounds_left=rounds_left,
+                               items_per_round=items_per_round, retrieved=retrieved)
+
+
+def run_decision(evidence, strategies, offered_case_ids, case_store, strategy_ids, parameters, model,
+                 *, render=None, details=None):
     """The bounded decision loop shared by ``decide`` and the comparison harness.
+
+    ``render`` / ``details`` default to the agent's own prompt and on-demand
+    action details. The discovery experiment passes a neutral prompt and
+    hint-free details; the loop, budget and validation stay identical.
 
     Raises ``ModelError`` (transport) or ``ValueError`` (malformed/illegal/over-
     budget output). Returns the validated choice, retrieval trace and timings.
     """
+    render = render or _default_render
+    details_fn = details or tools.action_details
     t = parameters['thresholds']
     rounds = int(t['retrieval_rounds'])
     items = int(t['retrieval_items'])
@@ -239,8 +251,7 @@ def run_decision(evidence, strategies, offered_case_ids, case_store, strategy_id
     for round_index in range(rounds + 1):
         left = rounds - round_index
         build_start = time.monotonic()
-        text = prompt_module.build(evidence, strategies, RULES_DIGEST, rounds_left=left,
-                                   items_per_round=items, retrieved=retrieved)
+        text = render(evidence, strategies, rounds_left=left, items_per_round=items, retrieved=retrieved)
         build_ms = round((time.monotonic() - build_start) * 1000)
         completion = model.decide(text)
         calls.append({'round': round_index, 'modelMs': completion['durationMs'], 'promptBuildMs': build_ms,
@@ -265,7 +276,7 @@ def run_decision(evidence, strategies, offered_case_ids, case_store, strategy_id
                     'cliDurationMs': completion.get('cliDurationMs')}
         if left == 0:
             raise ValueError('Model requested retrieval after its budget was spent.')
-        details, rejected = tools.action_details(evidence, request['actions'], limit=items)
+        details, rejected = details_fn(evidence, request['actions'], limit=items)
         case_ids = [c for c in dict.fromkeys(request['cases']) if c in offered][:items]
         unavailable = [c for c in request['cases'] if c not in case_ids]
         bodies = [_case_for_model(c) for c in case_store.fetch(case_ids)]
