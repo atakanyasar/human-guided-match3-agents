@@ -23,6 +23,7 @@ Pure offline helpers used by ``llm_v2_learn.py``; nothing here calls a model.
 """
 from collections import Counter
 import difflib
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -38,6 +39,7 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
 from match3 import canonical_action  # noqa: E402
 from agents.match3.llm_v2 import plugins, tools  # noqa: E402
 from agents.match3.llm_v2.detectors import DETECTORS  # noqa: E402
+from agents.match3.llm_v2.strategies import StrategyStore, rule_text  # noqa: E402
 import llm_v2_training as training  # noqa: E402
 
 DECISION_TYPES = ('combo', 'finish-vs-rocket', 'endgame-risk', 'rocket-route', 'activate-special', 'setup',
@@ -46,7 +48,7 @@ LEGACY_TYPE = 'legacy-unclassified'
 NOVELTY_DECISIONS = ('no-change', 'case-only', 'new-condition', 'new-strategy', 'new-tool', 'restatement')
 KIND_NOVELTY = {'keep': 'no-change', 'link': 'case-only', 'refine': 'new-condition',
                 'propose-strategy': 'new-strategy', 'propose-detector': 'new-tool'}
-BEHAVIORAL_FIELDS = ('summary', 'applicability', 'name', 'expectedBenefit', 'detectorRef')
+BEHAVIORAL_FIELDS = ('summary', 'rule', 'verifier', 'applicability', 'name', 'expectedBenefit', 'detectorRef')
 
 # Deterministic duplicate thresholds (documented in docs/LLM_AGENT_V2.md).
 SUMMARY_RATIO = 0.85      # word-sequence similarity of a revised summary to any version
@@ -173,7 +175,7 @@ def prior_exposure(parent_spec, *, root=ROOT, max_depth=12):
     their stored route/signals (``legacy_type``).
     """
     types, strategies = Counter(), Counter()
-    boards, chain, tool_proposals, pending, authored = set(), [], [], [], []
+    boards, chain, tool_proposals, pending, authored, episodes = set(), [], [], [], [], []
     spec, seen = parent_spec, set()
     while spec and spec != 'baseline' and len(chain) < max_depth:
         run_dir = _run_dir_for(spec, root)
@@ -188,10 +190,13 @@ def prior_exposure(parent_spec, *, root=ROOT, max_depth=12):
         candidates = (_read(run_dir / 'candidates.json', {}) or {}).get('candidates', [])
         for path in sorted((run_dir / 'tool-authoring').glob('*/record.json')):
             record = _read(path, {}) or {}
-            if record.get('specFingerprint') and record.get('modelCalled') \
-                    and record.get('outcome') not in (None, 'calling', 'author-error'):
+            finished_call = record.get('modelCalled') and record.get('outcome') not in (None, 'calling', 'author-error')
+            if record.get('specFingerprint') and finished_call:
                 authored.append({'run': run_dir.name, 'name': record.get('name'), 'outcome': record.get('outcome'),
                                  'specFingerprint': record['specFingerprint']})
+            if record.get('episodeFingerprint') and finished_call:
+                episodes.append({'run': run_dir.name, 'outcome': record.get('outcome'),
+                                 'episodeFingerprint': record['episodeFingerprint']})
         trained = [e for e in selection.get('steps', []) if e.get('status') == 'training']
         run_types = Counter(legacy_type(e) for e in trained)
         types.update(run_types)
@@ -214,7 +219,60 @@ def prior_exposure(parent_spec, *, root=ROOT, max_depth=12):
     return {'chain': chain, 'depth': len([c for c in chain if 'run' in c]),
             'truncated': len(chain) >= max_depth, 'decisionTypes': dict(sorted(types.items())),
             'strategiesTargeted': dict(sorted(strategies.items())), 'reviewedBoards': sorted(boards),
-            'toolProposals': tool_proposals, 'pendingChanges': pending, 'authoredTools': authored}
+            'toolProposals': tool_proposals, 'pendingChanges': pending, 'authoredTools': authored,
+            'authoredEpisodes': episodes}
+
+
+def summary_sha(strategy_store, identity):
+    """Hash of a strategy's current summary (None when the strategy does not exist)."""
+    entry = strategy_store.get(identity or '')
+    return hashlib.sha256(entry['summary'].encode('utf8')).hexdigest() if entry else None
+
+
+def pending_edits(parent_spec, *, root=ROOT, max_depth=12):
+    """Behavioral edits still pending in the parent-memory chain, oldest first.
+
+    An edit keeps one ``lineage`` while later runs carry it; its newest state
+    decides, so an edit adopted, rejected or superseded later is not returned.
+    ``attempts`` lists the real (non-fake) comparisons already made with the
+    held-out boards they used. ``baseSummarySha256`` is the strategy text the
+    review replaced (from the run that first proposed the edit).
+    """
+    out, decided, seen, spec = [], set(), set(), parent_spec
+    for _ in range(max_depth):
+        run_dir = _run_dir_for(spec, root) if spec and spec != 'baseline' else None
+        if run_dir is None or run_dir.resolve() in seen:
+            break
+        seen.add(run_dir.resolve())
+        settings = (_read(run_dir / 'run.json', {}) or {}).get('settings') or {}
+        selection = _read(run_dir / 'selection.json', {}) or {}
+        validation = _read(run_dir / 'validation.json', {}) or {}
+        behavioral = validation.get('behavioral') or {}
+        compared = (validation.get('behavioralEdits') or {}).get('candidates') or []
+        focus = (behavioral.get('coverage') or {}).get('focusTypes') or []
+        for candidate in (_read(run_dir / 'candidates.json', {}) or {}).get('candidates', []):
+            lineage = candidate.get('lineage') or f'{run_dir.name}:{candidate.get("id")}'
+            if lineage in decided:
+                continue
+            decided.add(lineage)
+            if candidate.get('status') != 'pending-comparison':
+                continue
+            attempts = list(candidate.get('attempts') or [])
+            if candidate['id'] in compared and behavioral.get('status') == 'ran' and not behavioral.get('fakeModel'):
+                attempts.append({'run': run_dir.name, 'verdict': behavioral.get('verdict'),
+                                 'boards': [h['boardFingerprint'] for h in selection.get('heldOutStates') or []
+                                            if h.get('boardFingerprint')
+                                            and (not focus or h.get('decisionType') in focus)]})
+            base = candidate.get('baseSummarySha256')
+            parent_copy = run_dir / 'memory' / 'v000' / 'strategies.json'
+            if base is None and candidate.get('kind') == 'refine' and parent_copy.is_file():
+                base = summary_sha(StrategyStore.load(parent_copy), candidate.get('strategy'))
+            out.append({'run': run_dir.name, 'lineage': lineage, 'attempts': attempts, 'baseSummarySha256': base,
+                        'origin': candidate.get('origin') or {'kind': 'game-log', 'gameLog': settings.get('gameLog'),
+                                                              'step': candidate.get('step')},
+                        'candidate': candidate})
+        spec = settings.get('parentMemory')
+    return out[::-1]
 
 
 # --- seeded selection --------------------------------------------------------------
@@ -298,6 +356,53 @@ def choose_training(rows, *, max_cases, explore_fraction, seed, exposure, review
     return picked, record
 
 
+def choose_all_moves(rows, *, exposure, reviewed_boards=(), stored_boards=(), limit=None, limit_reason=None):
+    """``--all-moves``: every logged step in game order, with or without signals; marks rows in place.
+
+    Skips only boards reviewed earlier in the chain, boards already stored as
+    parent cases, and steps beyond ``limit`` (what an explicit budget or series
+    cap surely pays for; human notes are kept first). Steps cut by the limit are
+    not marked as reviewed, so a follow-up run selects them. Returns
+    ``(picked, record)``; ``record['selectionCounts']`` adds up to the logged steps.
+    """
+    reviewed, stored, counts = set(reviewed_boards), set(stored_boards), Counter()
+    skipped, available = [], []
+
+    def skip(entry, status, code, reason):
+        entry.update(status=status, skipCode=code, reason=reason)
+        skipped.append({'step': entry['step'], 'code': code, 'reason': reason})
+
+    for entry in rows:
+        if entry['boardFingerprint'] in reviewed:
+            skip(entry, 'already-reviewed', 'reviewed-in-chain',
+                 'This exact board was reviewed by an earlier run in the provenance chain.')
+        elif entry['boardFingerprint'] in stored:
+            skip(entry, 'already-reviewed', 'stored-case', 'This exact board is already a stored case of the parent memory.')
+        else:
+            available.append(entry)
+    chosen = {e['step'] for e in sorted(available, key=lambda e: not _human(e))[:limit]}
+    picked = [e for e in available if e['step'] in chosen]
+    for entry in available:
+        if entry['step'] not in chosen:
+            skip(entry, 'not-selected', 'budget', f'Not reviewed in this run: {limit_reason}. A follow-up run with this '
+                                                  'run as --parent-memory selects it.')
+            continue
+        kind = entry['decisionType']
+        entry.update(status='training', selectionMode='human' if _human(entry) else 'all-moves',
+                     priorExposure=exposure.get(kind, 0) + counts[kind],
+                     reason='All-moves review of every logged step'
+                            + ('.' if entry['signals'] else ' (no recorded learning signal).'))
+        counts[kind] += 1
+    record = {'mode': 'all-moves', 'humanPicks': sum(1 for e in picked if e['selectionMode'] == 'human'),
+              'pickedTypes': dict(sorted(counts.items())),
+              'availableTypes': dict(sorted(Counter(e['decisionType'] for e in available).items())),
+              'selectionCounts': {'logged': len(rows), 'selected': len(picked),
+                                  'selectedWithoutSignal': sum(1 for e in picked if not e['signals']),
+                                  'skipped': dict(sorted(Counter(s['code'] for s in skipped).items()))},
+              'skipped': sorted(skipped, key=lambda s: s['step'])}
+    return picked, record
+
+
 def choose_held_out(rows, *, quota, focus_types, seed, training_steps=(), same_game=True, excluded_boards=()):
     """Decision-relevant held-out states, distinct from the training states.
 
@@ -377,10 +482,12 @@ def tool_catalog():
         {'name': 'rocketPlan.prepareVsImmediate', 'provides': 'compares prepared rocket reach next turn with the best '
                                                               'immediate rocket reach: preparation-dominates, '
                                                               'immediate-matches-or-beats or no-payoff-turn-left'},
-        {'name': 'rocketPlan.finishNowComparison (considerFinishNow)',
+        {'name': 'rocketPlan.finishNowComparison',
          'provides': 'compares creating a rocket now (finishes now plus later activation contacts over two turns) '
                      'with the best obstacle finish available now; flags finish now when the best finish now is at '
                      'least half of creation finishes plus reach, or no move remains to fire it'},
+        {'name': 'goalEffect', 'provides': 'engine-measured credit per active goal type: first wave, guaranteed '
+                                           'minimum after the known fall, and what stays uncertain'},
         {'name': 'bestFinishNow', 'provides': 'the legal action with the most estimated obstacle finishes this turn'},
         {'name': 'rocketPlan repositionable / needsCombination',
          'provides': 'whether a rocket can be shifted by one legal swap before firing and whether the value needs '
@@ -433,7 +540,7 @@ def claim_coverage(claim, text):
 def memory_texts(strategy_store):
     out = []
     for entry in strategy_store.strategies():
-        out.append((f'{entry["id"]}@v{entry["version"]}', entry['summary']))
+        out.append((f'{entry["id"]}@v{entry["version"]}', f'{entry["summary"]} {rule_text(entry.get("rule"))}'))
         for prior in entry.get('previousVersions', []):
             out.append((f'{entry["id"]}@v{prior["version"]}', prior['summary']))
     return out
@@ -505,6 +612,13 @@ def assess_novelty(proposal, strategy_store, catalog, *, pending_tools=(), earli
             closest = closest if strategy_store.get(closest or '') else sid
             check('strategy-duplicate', ratio >= STRATEGY_RATIO or jaccard >= STRATEGY_JACCARD,
                   f'Closest existing strategy {sid}: sequence {ratio}, stem overlap {jaccard}.', closest=sid)
+        rule = rule_text(proposal.get('rule'))
+        if rule and strategy_store.strategies():  # the structured rule may restate one under a new summary
+            sid, ratio, jaccard = max(
+                ((entry['id'],) + similarity(rule, rule_text(entry.get('rule')) or entry['summary'])
+                 for entry in strategy_store.strategies()), key=lambda s: (s[1], s[2]))
+            check('rule-duplicate', ratio >= STRATEGY_RATIO or jaccard >= STRATEGY_JACCARD,
+                  f'Closest existing rule {sid}: sequence {ratio}, stem overlap {jaccard}.', closest=sid)
     if kind == 'propose-detector':
         name = str(proposal.get('name') or '')
         summary = proposal.get('summary') or ''

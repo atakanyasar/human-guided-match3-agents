@@ -18,36 +18,30 @@ Python tools did the analysis and the caller serves retrieval from it.
 """
 import json
 
+from .claims import GOAL_TASK, MEASUREMENT_TASK
+from .verifiers import VERIFICATION_TASK
+
 TASK = (
-    "You are selecting one Match-3 move. All analysis is already done for you by "
-    "read-only Python tools; do not use any tools, files, external sources, "
-    "simulation or other agents. Coordinates are zero-based [row, column]; tile "
-    "colours are integer indices.\n\n"
-    "Central decision: PREPARE a well-positioned rocket for next turn versus "
-    "CREATE an equally useful one immediately. Weigh (a) time to payoff — an "
-    "creating a rocket takes one move and firing it takes another; preparing "
-    "its creation takes an extra move; (b) distinct "
-    "obstacles reached (both routes are counted in distinct obstacle identities; a "
-    "multi-cell obstacle counts once); (c) whether the rocket can still be legally "
-    "shifted before firing; (d) whether value needs a combination; and (e) the best "
-    "immediate alternative (opportunity cost). Prefer creating now when its reach "
-    "matches or beats the preparation; prepare only when the prepared reach clearly "
-    "dominates and a payoff turn remains. Preparation depends on UNKNOWN refill, so "
-    "treat it as evidence, not a guarantee.\n\n"
-    "ACTIONS lists every legal action; `rocket.now` / `rocket.prep` are distinct "
-    "target estimates on later activation, not finishes this turn. BEST_FINISH_NOW "
-    "compares first-wave finishes across all legal actions. A rocket's "
-    "considerFinishNow points to an alternative worth checking using a rough "
-    "two-move comparison. Contacts and finishes are different; weigh remaining "
-    "goals, positioning and combinations before deciding. You may choose ANY actionId, not only a "
-    "shortlisted one. Cite the strategy ids you relied on.\n"
-    "If you need more evidence, you may instead reply ONLY with "
+    "Choose the Match-3 move that best helps finish all GOALS within the moves left. Read-only tools have already "
+    "measured the board; do not use any tools, files, simulation or other agents. Coordinates are zero-based "
+    "[row, column]; tile colours are integers.\n"
+    "ACTIONS lists every legal action and you may choose any of them. SHORTLIST has more measurements for some: "
+    "contacts damage an obstacle, finishes remove one. `rocket` counts the distinct targets a rocket would reach "
+    "when fired on a later turn (`now`: this move creates it, `prep`: one more move is needed).\n"
+    "STRATEGIES are named conditional rules from earlier play: when the trigger holds, prefer one kind of move over "
+    "an alternative, for a stated benefit and inside a boundary. They are advice to test, not orders. " + VERIFICATION_TASK + "\n"
+    "1. For each strategy, check its trigger and boundary against the measurements.\n"
+    "2. Find the best action for every strategy that applies, and the best action that follows none.\n"
+    "3. Compare them: goal progress now, what each prepares or gives up, what depends on unknown refill, moves left.\n"
+    "4. Choose. Cite only the strategy ids that decided the choice; cite none if none did.\n"
+    "Only if a missing fact could change the choice, reply instead with "
     '{"request": {"actions": [<actionId>, ...], "cases": ["<case id>", ...]}} '
-    "to receive full evidence for those actions and full bodies of offered cases "
-    "(see RETRIEVAL for the remaining budget). When the budget is 0 you must decide.\n"
+    "to get full evidence (RETRIEVAL shows the budget; at 0 you must decide).\n"
+    + GOAL_TASK + "\n" + MEASUREMENT_TASK + "\n"
     "To decide, return a single JSON object and nothing else:\n"
     '{"actionId": <integer from ACTIONS>, "strategies": ["<strategy id>", ...], '
-    '"rationale": "<one or two sentences citing coordinates>", '
+    '"rationale": "<one or two sentences: why this move over the best alternative, with coordinates>", '
+    '"goalClaims": [<see GOAL CLAIMS>], '
     '"expectation": {"observable": "<what to watch for>", "conditions": "<when it holds>"}}'
 )
 
@@ -62,7 +56,6 @@ def payload(evidence, strategies, rules_digest, *, rounds_left, items_per_round,
         'BOARD': {k: board[k] for k in ('width', 'height', 'movesLeft', 'activeGoals',
                                         'paletteIndices', 'coveredCells', 'obstacleCells',
                                         'legalActionCount')},
-        'BEST_IMMEDIATE_ROCKET_REACH': evidence.get('bestImmediateRocketReach', 0),
         'BEST_FINISH_NOW': evidence.get('bestFinishNow'),
         'STRATEGIES': strategies,
         'SHORTLIST': shortlist_view(evidence),
@@ -134,6 +127,24 @@ def _clean_expectation(value, *, max_len=240):
     return out
 
 
+def clean_measurement(value, *, strategy_ids=None, max_len=300):
+    """A bounded ``missingMeasurement`` request, or None when absent or not usable.
+
+    Data for offline training only: it never invalidates or changes the decision.
+    ``strategy_ids`` limits the linked strategy to known ids (None: any identifier).
+    """
+    if not isinstance(value, dict):
+        return None
+    need, why = value.get('need'), value.get('why')
+    if not isinstance(need, str) or len(need.strip()) < 8 or not isinstance(why, str) or not why.strip():
+        return None
+    strategy = value.get('strategy')
+    known = isinstance(strategy, str) and strategy.strip() and (strategy_ids is None or strategy in strategy_ids)
+    return {'need': need.strip()[:max_len], 'why': why.strip()[:max_len],
+            'actionId': value['actionId'] if type(value.get('actionId')) is int else None,
+            'strategy': strategy.strip()[:80] if known else None}
+
+
 def parse_request(choice):
     """Return a normalised retrieval request, or None when ``choice`` is not one."""
     request = choice.get('request') if isinstance(choice, dict) else None
@@ -183,8 +194,12 @@ def validate_choice(choice, legal_action_ids, strategy_ids, *, max_rationale=600
     proposed = [s.strip() for s in proposed if isinstance(s, str) and s.strip()]
     known = [s for s in proposed if s in strategy_ids]
     expectation = _clean_expectation(choice.get('expectation'))
+    measurement = clean_measurement(choice.get('missingMeasurement'), strategy_ids=strategy_ids)
+    if measurement and measurement['actionId'] not in legal_action_ids:
+        measurement['actionId'] = index
     return {'actionId': index, 'strategies': known, 'proposedStrategies': proposed,
-            'rationale': rationale.strip(), 'expectation': expectation}
+            'rationale': rationale.strip(), 'expectation': expectation, 'missingMeasurement': measurement,
+            'goalClaims': choice.get('goalClaims')}  # checked against the engine in claims.verify
 
 
 def read_payload(prompt_text):

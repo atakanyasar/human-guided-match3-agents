@@ -4,10 +4,12 @@ Run from the repository root (no server/browser required):
 
 ```sh
 python3 scripts/evaluate.py
-python3 scripts/evaluate.py --split train --levels candy-46-royal pilot --agents random greedy prior
+python3 scripts/evaluate.py --split train --levels royal-kingdom-64 royal-kingdom-69 --agents random greedy prior
 ```
 
-The default is a one-seed smoke check for all four agents on Classic 46.
+The default is a one-seed smoke check for all four agents on Kingdom 64. Candy 46
+is too easy to separate agents, so it runs only when named with `--levels`;
+earlier Candy 46 results and replays stay available.
 Use `--timeout 180` to bound each episode. Timeout/error episodes are reported,
 not silently dropped; any such episode makes the command exit nonzero. Each
 worker is isolated and terminated after its episode. This runner never creates

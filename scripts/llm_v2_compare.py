@@ -78,7 +78,8 @@ class ArmAwareFakeModel:
         if strategies and prep_ids and 'RETRIEVED' not in p and budget['remainingRounds'] > 0:
             return self._reply({'request': {'actions': prep_ids[:budget['maxItemsPerRound']], 'cases': []}})
         details = p.get('RETRIEVED', {}).get('actions', [])
-        action_id = self._pick(short, details, bool(strategies), p.get('BEST_IMMEDIATE_ROCKET_REACH', 0))
+        best_now = max((a.get('rocket', {}).get('now', 0) for a in p['ACTIONS']), default=0)
+        action_id = self._pick(short, details, bool(strategies), best_now)
         return self._reply({'actionId': action_id, 'strategies': [s['id'] for s in strategies][:2],
                             'rationale': 'Offline arm-aware fake decision.',
                             'expectation': {'observable': 'rocket reach as planned',
@@ -144,12 +145,17 @@ def _decide_arm(arm, evidence, strategy_store, case_store, parameters, model, co
         choice = loop['choice']
         result = {'decisionSource': 'llm', 'error': None, 'actionId': choice['actionId'],
                   'strategies': choice['strategies'], 'rationale': choice['rationale'],
+                  'explanationSource': choice['explanationSource'],
+                  'discardedExplanation': choice['discardedExplanation'],
+                  'claimVerification': loop['claimVerification'], 'invalidAnswers': loop['invalidAnswers'],
                   'modelCalls': len(loop['calls']), 'modelMs': loop['modelMs'],
                   'caseRefsFetched': loop['caseRefsFetched'], 'actionDetailsFetched': loop['actionDetailsFetched']}
     except (ModelError, ValueError, KeyError) as exc:
         best = max(range(len(evidence['rows'])), key=lambda i: evidence['rows'][i]['score'])
         result = {'decisionSource': 'evidence-fallback', 'error': f'{type(exc).__name__}: {exc}',
                   'actionId': best, 'strategies': [], 'rationale': None, 'modelCalls': None,
+                  'explanationSource': None, 'discardedExplanation': None, 'claimVerification': None,
+                  'invalidAnswers': getattr(exc, 'decisionRecord', {}).get('invalidAnswers', []),
                   'modelMs': None, 'caseRefsFetched': [], 'actionDetailsFetched': []}
     loop_ms = round((time.monotonic() - started) * 1000)
     result.update({
@@ -248,7 +254,7 @@ def run(args, model_factory=None):
                                 ('calls', r['modelCalls'])):
                 s[name].append(value)
             row = {k: r[k] for k in ('action', 'decisionSource', 'error', 'strategies', 'rationale',
-                                     'strategiesOffered', 'caseRefsOffered', 'caseRefsFetched',
+                                     'explanationSource', 'discardedExplanation', 'strategiesOffered', 'caseRefsOffered', 'caseRefsFetched',
                                      'actionDetailsFetched', 'modelCalls', 'timing', 'reachabilityOk')}
             matches = recorded is not None and _key(r['action']) == _key(recorded)
             if recorded is not None and is_llm:

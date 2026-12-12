@@ -63,7 +63,8 @@ def series(series_id, root=None):
 
 _ARM_KEYS = ('status', 'actionId', 'action', 'tag', 'rationale', 'expectation', 'strategiesCited',
              'strategiesOffered', 'caseRefsOffered', 'caseRefsFetched', 'actionDetailsFetched', 'matchesRecorded',
-             'modelCalls', 'model', 'effort', 'error', 'blindingProblems', 'record')
+             'modelCalls', 'model', 'effort', 'error', 'blindingProblems', 'record', 'goalSummary',
+             'missingMeasurement', 'strategyVerification', 'explanationSource', 'discardedExplanation')
 
 
 def _paired_summary(record, report):
@@ -97,6 +98,7 @@ def _review_summary(record):
             'blindRationale': (report.get('stage1Blind') or {}).get('rationale'),
             'recordedAction': (report.get('reveal') or {}).get('recordedAction'),
             'verdict': final.get('verdict'), 'proposal': final.get('proposal'),
+            'strategyGenerator': final.get('strategyGenerator'),
             'applicability': final.get('applicability'), 'decisionImpact': final.get('decisionImpact'),
             'exceptions': final.get('exceptions'), 'reviewRawText': stage2.get('rawText'),
             'reviewDurationMs': stage2.get('durationMs'), 'reviewCostUsd': stage2.get('costUsd'),
@@ -128,7 +130,9 @@ def _tool_authoring(path):
             'candidate', 'step', 'name', 'decisionType', 'outcome', 'reason', 'modelCalled', 'model',
             'respondingModel', 'timing', 'startedUtc', 'finishedUtc', 'specFingerprint', 'sourceFingerprint', 'gate',
             'fixtures', 'missingInputs', 'eligibility', 'contexts', 'parsed', 'handoff', 'spec', 'executed',
-            'promoted')},
+            'promoted', 'episodeFingerprint', 'episode', 'evidence', 'reviewerHints', 'answer',
+            'runtimeDependency')},
+            'kind': record.get('kind') or 'candidate',  # records before the episode author are per-candidate
             'promptText': _text(directory, record.get('prompt')),
             'rawResponseText': _text(directory, record.get('rawResponse')),
             'sourceText': _text(directory, record.get('source'))})
@@ -161,4 +165,5 @@ def read_run(run_id, root=None):
             'selection': selection, 'reviews': reviews, 'candidates': _read(path / 'candidates.json'),
             'validation': _read(path / 'validation.json'), 'memory': memory,
             'detectorProposals': proposals, 'toolAuthoring': _tool_authoring(path), 'events': events,
+            'missingSensors': (_read(path / 'missing-sensors.json') or {}).get('sensors') or [],
             'series': series(series_info.get('id'), root) if series_info else None}

@@ -211,6 +211,67 @@ is in `pattern_sensors.py`. It projects known removals/gravity/cascades with
 unknown refill slots and never calls `step()` or samples replacement colors.
 Unsupported initial special actions and hidden curtains are explicit.
 
+`Match3Features.known_gravity_context(action)` (`known_gravity.py`) is a separate,
+opt-in sensor. It returns the same context wherever that is supported. On
+turtle/grouped-column boards, where `structural_setup_context` stays unsupported,
+it replays the real `step()` on a private copy (`visible_fall.replay`): visible items
+carry their origin and every refill is a distinct unknown that cannot match. The result has the same
+keys plus `projection`. Nothing is sampled: a propeller or light-ball effect
+returns `supported: false` with a `missingInput`. No policy calls this sensor;
+only the training-time Tool Author does.
+
+Four projections answer different questions and stay separate:
+
+| Module | Runs | Stops at | Used by |
+| --- | --- | --- | --- |
+| `pattern_sensors.context` | its own removal/gravity code, no `step()` | settled board; unsupported on turtle/column boards | `structural_setup_context`, so also frozen policies and both LLM players |
+| `first_wave.geometry` | the engine `step()`; propellers hit only their neighbours | the first fall | `first_wave_geometry` |
+| `visible_fall.replay` | the engine `step()` | settled board; unsupported on any propeller or light ball | `known_gravity.py`, `color_setup.py` |
+| `goal_effects.measure` | the engine `step()` | the first wave if a target is random or a curtain is closed, else the settled board | `goal_effect` |
+
+The last two share `visible_fall.unknown_future_copy`: refills never match, and a random
+draw raises `UnknownDraw` instead of being sampled. Build a new engine-backed sensor on it
+and expose it through `Match3Features`.
+
+### Disco-ball setup by visible gravity (`color_ball_setup`)
+
+`Match3Features.color_ball_setup(action)` (`color_setup.py`) answers one question:
+does this legal move make visible tiles fall so that a legal swap next turn creates
+a disco ball (five in a row)? It replays the engine step as above
+(`visible_fall.replay`) and then runs each follow-up swap with the engine's own
+match and creation rules. It works on every board, changes nothing and samples
+nothing.
+
+| `status` | Meaning |
+| --- | --- |
+| `supported` | All five tiles are visible, at least one fell into place and the follow-up swap is legal. |
+| `conditional` | Exactly one needed cell is an unknown refill. `evidence.dependsOn` lists the cell and the colour it needs; the colour is never assumed. |
+| `contradicted` | No such swap results, it existed before the move, no tile fell into it, or no turn is left. |
+| `unknown` | A random effect or hidden cells decide the board (`evidence.missingInput`). |
+
+`trigger` and `effect` carry their own status; the overall one is the weaker of the
+two. `evidence` has the follow-up action, the line, the gap and where each tile
+started. Real refills can still make extra matches before the follow-up, so
+`supported` is about the visible tiles, not a promise.
+
+### Goal credit of one move (`goal_effect`)
+
+`Match3Features.goal_effect(action)` (`goal_effects.py`, contract `goal-effect-v1`)
+reads the engine's own goal counters on a private copy. It costs one `step()` per
+action (cached) and samples nothing. Never derive goal credit from obstacle
+counts: a column scores only when its last cell is gone, a birdhouse scores
+without being removed, and a removed blocker may not be a goal.
+
+| Field | Certainty | Meaning |
+| --- | --- | --- |
+| `firstWave.goalDelta` | `exact`, `at-least` or `unknown` | Credit per active goal from the move's own match or blast, before gravity. `at-least`: a propeller draws among several targets, so only its fixed cells count. `unknown` (`null`): random rocket conversions decide the blast. |
+| `firstWave.effects` | as above | Per type: `damagedCells`, `removedCells`, `goalCredit`, `activeGoal`. |
+| `knownCascade.goalDelta` | `at-least` or `unknown` | Cumulative guaranteed minimum after the first fall and the matches visible tiles then form. Refills can add to it, not take away. |
+| `furtherProjection` | `uncertain` or `null` | Later waves of the same projection. A refill can disrupt them; never use them as proof. |
+| `uncertainty` | — | `unknown-refill` always; also `random-target`, `random-conversion` or `hidden-curtain-cells`. |
+
+An illegal action raises `ValueError`. The live game and its RNG are not changed.
+
 V2.2 owns `human_v2_2/policy.py`, `parameters.json` and `patterns/`. Register new
 pure detectors through `patterns.PATTERNS`, then add their version-owned weights.
 Keep recognition separate from engine mechanics and score calculation. See

@@ -1,9 +1,16 @@
 """Versioned strategy store that shares case references.
 
-A *strategy* is a reusable, named decision pattern. It is versioned and keeps a
+A *strategy* is a reusable, named, conditional decision rule: a trigger made of
+observable facts, the action it prefers over an alternative, the expected
+benefit and the boundary where it stops holding. New strategies may state this
+as a structured ``rule`` (``RULE_FIELDS``); entries written before it existed
+have only the ``summary`` and stay valid. A strategy is versioned and keeps a
 change log (rationale for each change, applicability, expected benefit and an
 optional detector reference). It does not hold evidence itself: it references
 cases by id, each tagged ``supporting``, ``counterexample`` or ``uncertain``.
+An optional ``provenance`` says whether it came from a human or from self-play.
+An optional ``verifier`` names the read-only check of its mechanics
+(``verifiers.py``); an entry without one is a hypothesis and is labelled so.
 
 The initial prompt receives compact summaries (``applicable`` /
 ``compact_summaries``); the full case bodies are looked up on demand through the
@@ -17,6 +24,23 @@ from pathlib import Path
 
 SEED_PATH = Path(__file__).with_name('strategies.json')
 CASE_TAGS = ('supporting', 'counterexample', 'uncertain')
+RULE_FIELDS = ('trigger', 'preference', 'alternative', 'benefit', 'boundary')
+MAX_RULE_CHARS = 240
+
+
+def clean_rule(value):
+    """The structured conditional rule, bounded; None unless every field is stated."""
+    if not isinstance(value, dict) or any(
+            not isinstance(value.get(k), str) or not value[k].strip() for k in RULE_FIELDS):
+        return None
+    return {k: value[k].strip()[:MAX_RULE_CHARS] for k in RULE_FIELDS}
+
+
+def rule_text(rule):
+    """One-line form of a structured rule (duplicate checks); empty without a complete rule."""
+    rule = clean_rule(rule)
+    return '' if rule is None else (f'When {rule["trigger"]}, prefer {rule["preference"]} over {rule["alternative"]}: '
+                                    f'{rule["benefit"]}. Not when {rule["boundary"]}.')
 
 
 def _canonical(value):
@@ -52,6 +76,11 @@ class StrategyStore:
                 raise ValueError('Each case ref needs an id and a supporting/counterexample/uncertain tag.')
         if not isinstance(entry['changeLog'], list) or not entry['changeLog']:
             raise ValueError('Strategy must keep a non-empty change log.')
+        if 'rule' in entry and clean_rule(entry['rule']) != entry['rule']:
+            raise ValueError(f'A strategy rule needs {RULE_FIELDS}, each non-empty and at most {MAX_RULE_CHARS} chars.')
+        # Only the form is checked: an id that this version does not know loads and shows as unverified.
+        if 'verifier' in entry and not (isinstance(entry['verifier'], str) and entry['verifier'].isidentifier()):
+            raise ValueError('A strategy verifier must be an identifier (leave it out when there is none).')
         return entry
 
     def _add(self, entry):
@@ -69,12 +98,17 @@ class StrategyStore:
         return self._add(entry)
 
     def revise(self, identity, *, rationale, date, summary=None, applicability=None,
-               expected_benefit=None, detector_ref=None, add_case_refs=None):
+               expected_benefit=None, detector_ref=None, add_case_refs=None, rule=None, provenance=None,
+               verifier=None):
         """Create the next version of an existing strategy, retaining the change log.
 
         The previous version's fields carry over unless overridden. The change
         rationale, applicability, expected benefit and detector reference are all
-        retained in the new ``changeLog`` entry.
+        retained in the new ``changeLog`` entry, with the ``provenance`` of this
+        change when given. A new ``summary`` without a ``rule`` drops the earlier
+        structured rule, which would otherwise contradict the new text (the prior
+        version keeps it). It also drops the ``verifier`` unless one is given: a
+        check of the old mechanics must not vouch for the new text.
         """
         current = self._by_id.get(identity)
         if current is None:
@@ -87,6 +121,12 @@ class StrategyStore:
         updated['version'] = current['version'] + 1
         if summary is not None:
             updated['summary'] = summary
+            updated.pop('rule', None)
+            updated.pop('verifier', None)
+        if rule is not None:
+            updated['rule'] = rule
+        if verifier is not None:
+            updated['verifier'] = verifier
         if applicability is not None:
             updated['applicability'] = applicability
         if expected_benefit is not None:
@@ -104,6 +144,7 @@ class StrategyStore:
             'version': updated['version'], 'date': date, 'rationale': rationale,
             'applicability': updated['applicability'], 'expectedBenefit': updated['expectedBenefit'],
             'detectorRef': updated.get('detectorRef'),
+            **({'provenance': provenance} if provenance else {}),
         }]
         self._by_id[identity] = self._validate(updated)
         return updated
@@ -171,7 +212,8 @@ class StrategyStore:
         for entry in entries:
             out.append({
                 'id': entry['id'], 'version': entry['version'], 'name': entry['name'],
-                'summary': entry['summary'], 'expectedBenefit': entry['expectedBenefit'],
+                'summary': entry['summary'], **({'rule': entry['rule']} if entry.get('rule') else {}),
+                'expectedBenefit': entry['expectedBenefit'],
                 'detectorRef': entry.get('detectorRef'),
                 'caseRefs': [{'id': r['id'], 'tag': r['tag']} for r in entry['caseRefs']],
             })

@@ -85,6 +85,11 @@ IMPROVED = {'status': 'ran', 'verdict': 'improved', 'why': 'paired goal delta +1
             'arms': {}, 'note': 'test'}
 
 
+def legacy_gate():
+    """Runs created before registration: an edit of strategy text needs an improved comparison."""
+    return patch.object(learn, 'registers', return_value=False)
+
+
 def _baseline_summary():
     return json.loads(BASELINE_FILES[0].read_text())['strategies'][0]['summary']
 
@@ -138,7 +143,7 @@ class LearningRunBase(unittest.TestCase):
 class EndToEndOffline(LearningRunBase):
     def test_run_selects_reviews_validates_and_adopts(self):
         reviewer = ScriptedReviewer(REFINE, DETECTOR)
-        with patch.object(learn, 'behavioral_check', return_value=IMPROVED) as check:
+        with legacy_gate(), patch.object(learn, 'behavioral_check', return_value=IMPROVED) as check:
             run = learn.main(self.argv(), models=models(reviewer))
         self.assertEqual(run.data['status'], 'completed')
         self.assertTrue(all(s['status'] == 'done' for s in run.data['stages'].values()))
@@ -243,7 +248,8 @@ class EndToEndOffline(LearningRunBase):
         self.assertEqual(sum(exposure['decisionTypes'].values()), len(selection['training']))
 
     def test_fake_comparison_keeps_behavioral_edit_pending(self):
-        run = learn.main(self.argv(), models=models(ScriptedReviewer(REFINE, DETECTOR)))
+        with legacy_gate():
+            run = learn.main(self.argv(), models=models(ScriptedReviewer(REFINE, DETECTOR)))
         activation = run.data['activation']
         self.assertEqual(activation['outcome'], 'pending')
         self.assertEqual(run.data['activeMemory'], 'v000')
@@ -258,6 +264,25 @@ class EndToEndOffline(LearningRunBase):
         detail = learning_history.read_run(run.root.name, root=Path(self.runs.name))
         self.assertEqual(detail['memory'][1]['status'], 'pending')
         self.assertIsNone(detail['series'])
+
+    def test_self_play_refinement_is_registered_and_a_conflicting_one_is_superseded(self):
+        other = dict(REFINE, summary='Amber pebbles first.', revisedSummary=(
+            'Amber pebbles first: sweep violet ferns toward the northern gate whenever two swaps look equally quiet.'))
+        keep = {'kind': 'keep', 'summary': 'No change.'}
+        with patch.object(learn, 'behavioral_check', side_effect=AssertionError('no comparison is needed')):
+            run, _ = self.all_moves(reviewer=ScriptedReviewer(REFINE, other, keep))
+        first, second = self.read(run, 'candidates.json')['candidates'][:2]
+        self.assertEqual((first['status'], first['changeClass'], first['mechanics']),
+                         ('registered', 'registration', 'unverified'))
+        self.assertEqual(second['status'], 'superseded')
+        self.assertIn('c01 already replaced the text of prepare_rocket_vs_immediate', second['reason'])
+        activation = run.data['activation']
+        self.assertEqual((activation['outcome'], activation['refinedStrategies'], activation['measuredImprovement']),
+                         ('registered', ['prepare_rocket_vs_immediate'], None))
+        entry = memory_module.load(run.root)[0].get('prepare_rocket_vs_immediate')
+        self.assertEqual((entry['summary'], entry['version']), (NEW_SUMMARY, 2))
+        self.assertEqual(entry['previousVersions'][-1]['summary'], _baseline_summary())
+        self.assertEqual(entry['changeLog'][-1]['provenance']['origin'], 'self-play')
 
     def test_restated_refine_becomes_case_only_link(self):
         reworded = _baseline_summary().replace('Prefer immediate creation', 'Favour immediate creation')
@@ -301,6 +326,53 @@ class EndToEndOffline(LearningRunBase):
         self.assertEqual(sorted(skipped), sorted(trained))
         self.assertEqual(selection['priorExposure']['chain'][0]['run'], first.root.name)
 
+    def all_moves(self, *extra, reviewer=None):
+        run = learn.main(['--game-log', str(self.log), '--fake', '--all-moves', '--rollouts', '1', '--alternatives', '0',
+                          *extra], models=models(reviewer or ScriptedReviewer(LINK)))
+        return run, self.read(run, 'selection.json')
+
+    def test_all_moves_reviews_every_step_including_zero_signal(self):
+        with patch.object(learn, 'step_signals', return_value=[]):  # no step has a signal
+            run, selection = self.all_moves()
+        steps = [e['step'] for e in selection['steps']]
+        self.assertEqual(run.data['status'], 'completed')
+        self.assertEqual(selection['training'], steps)
+        self.assertEqual(selection['exploration']['selectionCounts'],
+                         {'logged': len(steps), 'selected': len(steps), 'selectedWithoutSignal': len(steps), 'skipped': {}})
+        self.assertTrue(all(learn.review_path(run, step).exists() for step in steps))
+        budgets = run.data['budgets']
+        self.assertEqual(budgets['review']['limit'], len(steps))
+        self.assertEqual(budgets['arms']['limit'], len(steps) * learn._arm_calls_per_case())
+        self.assertEqual((selection['heldOut'], selection['heldOutSource']), ([], 'none'))
+
+    def test_all_moves_explicit_budget_then_parent_reviews_the_rest(self):
+        first, selection = self.all_moves('--max-review-calls', '2')
+        steps = [e['step'] for e in selection['steps']]
+        self.assertEqual(selection['training'], steps[:2])
+        self.assertEqual(first.data['budgets']['review']['limit'], 2)
+        self.assertEqual(first.data['budgets']['arms']['limit'], 2 * learn._arm_calls_per_case())
+        self.assertEqual([(s['step'], s['code']) for s in selection['exploration']['skipped']],
+                         [(step, 'budget') for step in steps[2:]])
+        second, rest = self.all_moves('--parent-memory', str(first.root), '--held-out-log', str(self.log2))
+        self.assertEqual(rest['training'], steps[2:])
+        self.assertEqual(rest['exploration']['selectionCounts']['skipped'], {'reviewed-in-chain': 2})
+        self.assertEqual(second.data['budgets']['review']['limit'], len(steps) - 2)
+        source_boards = {e['boardFingerprint'] for e in rest['steps']}
+        self.assertEqual(rest['heldOutSource'], 'separate-log')
+        self.assertFalse(source_boards & {h['boardFingerprint'] for h in rest['heldOutStates']})
+
+    def test_all_moves_respects_series_cap_and_resume_budget(self):
+        per_step = learn._arm_calls_per_case()
+        run = type('Stub', (), {'data': {
+            'settings': {'derivedBudgets': ['review', 'arms']}, 'callCap': {'limit': 3 * (per_step + 1) + 5, 'used': 5},
+            'budgets': {'review': {'limit': 20, 'used': 0}, 'arms': {'limit': 20 * per_step, 'used': 0}}}})()
+        self.assertEqual(learn._all_moves_limit(run)[0], 3)
+        run.data['settings']['derivedBudgets'] = ['review']  # an explicit arm budget is the tighter bound
+        run.data['budgets']['arms']['limit'] = per_step
+        self.assertEqual(learn._all_moves_limit(run)[0], 1)
+        with self.assertRaises(SystemExit):
+            learn.main(['--resume', 'x', '--all-moves'])
+
     def test_resume_after_failure_reuses_finished_work(self):
         broken = ScriptedReviewer(REFINE, fail_with=RuntimeError('reviewer crashed'))
         with self.assertRaises(learn.RunError):
@@ -340,7 +412,7 @@ class EndToEndOffline(LearningRunBase):
     def test_held_out_regression_blocks_activation(self):
         regression = {'status': 'ran', 'regressions': ['route confusions 0 -> 2'], 'improvements': [],
                       'fakeModel': False, 'arms': {}, 'note': 'test'}
-        with patch.object(learn, 'behavioral_check', return_value=regression):
+        with legacy_gate(), patch.object(learn, 'behavioral_check', return_value=regression):
             run = learn.main(self.argv(), models=models(ScriptedReviewer(REFINE)))
         activation = run.data['activation']
         self.assertEqual(activation['outcome'], 'rejected-regression')

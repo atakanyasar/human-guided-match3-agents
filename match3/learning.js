@@ -51,6 +51,7 @@ function render(data) {
   const source = data.source || {};
   kv('overview', [
     ['Run', esc(data.runId)], ['Source game log', esc(settings.gameLog)],
+    ['Source discovery run', source.discovery ? esc(source.discovery.run) : null],
     ['Game', source.level ? `${esc(source.level)} · seed ${esc(source.seed)} · ${esc(source.steps)} steps · ${esc(source.gameStatus)}` : null],
     ['Parent memory', esc(settings.parentMemory)], ['Active memory', esc(run.activeMemory)],
     ['Models', settings.fake ? 'offline fake models (no CLI)' : models], ['Call budgets (used/limit)', budgets],
@@ -59,8 +60,11 @@ function render(data) {
   ]);
   const act = run.activation || {};
   kv('activation', [['Outcome', esc(act.outcome)], ['Active version', esc(act.active)], ['Reason', esc(act.reason)],
-    ['Case-only version', esc(act.caseOnlyVersion)], ['Behavioral version', esc(act.behavioralVersion)],
-    ['Comparison', act.behavioralVersion ? `${esc(act.comparisonStatus)} · ${esc(act.comparison)}` : null],
+    ['Case-only version', esc(act.caseOnlyVersion)],
+    ['Registered new or refined strategies (hypotheses)', act.registeredVersion ? `${esc((act.registeredStrategies || []).join(', '))} · ${esc(act.registeredVersion)}` : null],
+    ['Comparison of registered strategies (reporting only)', act.registrationComparison ? `${esc(act.registrationComparison.status)} · ${esc(act.registrationComparison.verdict || '—')} · ${esc(act.registrationComparison.why)}` : null],
+    ['Rewrite version', esc(act.behavioralVersion)],
+    ['Rewrite comparison', act.behavioralVersion ? `${esc(act.comparisonStatus)} · ${esc(act.comparison)}` : null],
     ['Measured improvement', act.measuredImprovement ? esc(act.measuredImprovement) : null],
     ['Improvement note', esc(act.improvementNote)]]);
 
@@ -73,9 +77,15 @@ function render(data) {
   const ex = selection.exploration || {};
   const exposure = selection.priorExposure || {};
   const counts = obj => Object.entries(obj || {}).map(([k, v]) => `${esc(k)} ${esc(v)}`).join(' · ') || 'none';
+  const picks = ex.selectionCounts;
   kv('exploration', selection.exploration ? [
-    ['Seed / explore fraction', `${esc(ex.seed)} / ${esc(ex.exploreFraction)}`],
-    ['Picks (human / exploit / explore)', `${esc(ex.humanPicks)} / ${esc(ex.exploitPicks)} / ${esc(ex.explorePicks)}`],
+    ...(picks ? [
+      ['All moves', `${esc(picks.selected)} of ${esc(picks.logged)} logged steps selected (${esc(picks.selectedWithoutSignal)} without a signal)`],
+      ['Skipped steps', counts(picks.skipped)],
+    ] : [
+      ['Seed / explore fraction', `${esc(ex.seed)} / ${esc(ex.exploreFraction)}`],
+      ['Picks (human / exploit / explore)', `${esc(ex.humanPicks)} / ${esc(ex.exploitPicks)} / ${esc(ex.explorePicks)}`],
+    ]),
     ['Trained decision types', counts(ex.pickedTypes)], ['Available decision types', counts(ex.availableTypes)],
     ['Exploration draws', (ex.draws || []).map(d => `type ${esc(d.decisionType)} (exposure ${esc(d.typeExposure)}) → step ${esc(d.chosen)} of [${esc(d.steps.join(', '))}]`).join('<br>') || 'none'],
     ['Prior runs in provenance chain', (exposure.chain || []).map(c => c.run ? `${esc(c.run)}: steps ${esc((c.trainingSteps || []).join(', '))} · ${counts(c.decisionTypes)} · ${esc(c.outcome)}` : esc(c.note)).join('<br>') || 'none (baseline parent)'],
@@ -107,9 +117,12 @@ function render(data) {
     const table = `<div class="scroll"><table><thead><tr><th></th>${ARMS.map(a => `<th>${esc(a)} arm</th>`).join('')}</tr></thead><tbody>
       ${row('Status', a => esc(a.status) + (a.error ? ' — ' + esc(a.error) : '') + ((a.blindingProblems || []).length ? ' — ' + esc(a.blindingProblems.join('; ')) : ''))}
       ${row('Choice', a => a.action ? `#${esc(a.actionId)} ${esc(action(a.action))}${a.matchesRecorded != null ? (a.matchesRecorded ? ' · <b>matches recorded</b>' : ' · differs from recorded') : ''}` : '—')}
-      ${row('Reason', a => esc(a.rationale || '—'))}
+      ${row('Goal progress (engine)', a => esc((a.goalSummary && a.goalSummary.text) || '—'))}
+      ${row('Reason', a => esc(a.rationale || '—') + (a.discardedExplanation ? `<details><summary>Refused model text (goal claims not proven)</summary>${esc(a.discardedExplanation.rationale)}<br>${esc((a.discardedExplanation.issues || []).map(i => i.detail).join(' '))}</details>` : ''))}
+      ${row('Missing measurement', a => esc((a.missingMeasurement && a.missingMeasurement.need) || 'none'))}
       ${row('Expectation', a => a.expectation ? esc(a.expectation.observable) + (a.expectation.conditions ? ' (' + esc(a.expectation.conditions) + ')' : '') : '—')}
       ${row('Memory offered / cited', a => `${esc((a.strategiesOffered || []).join(', ') || 'none')} / ${esc((a.strategiesCited || []).join(', ') || 'none')}`)}
+      ${row('Strategy mechanics (engine)', a => esc((a.strategyVerification || []).map(s => `${s.strategy}: ${s.status}`).join(', ') || '—'))}
       ${row('Cases offered / fetched', a => `${esc((a.caseRefsOffered || []).join(', ') || 'none')} / ${esc((a.caseRefsFetched || []).join(', ') || 'none')}`)}
       ${row('Excluded (isolation)', a => esc([...(a.excludedCaseIds || []), ...(a.excludedStrategies || [])].join(', ') || 'none'))}
       ${row('Model / calls', a => `${esc(a.model)} (${esc(a.effort)}) · ${esc(a.modelCalls ?? '—')}`)}
@@ -124,13 +137,13 @@ function render(data) {
     <p>${signals(r.signals)}</p>
     <dl class="kv">${pairedBlock(r)}
     <dt>Revealed move</dt><dd>${esc(action(r.recordedAction))}${r.recordedRationale && r.recordedRationale.text ? ` — “${esc(r.recordedRationale.text)}” (${esc(r.recordedRationale.author)})` : ''}</dd><dt>Verdict</dt><dd>${esc(r.verdict)}</dd>
-    <dt>Proposal</dt><dd>${js(r.proposal)}</dd><dt>Applicability</dt><dd>${esc(r.applicability)}</dd>
+    <dt>Proposal</dt><dd>${js(r.proposal)}</dd>${r.strategyGenerator ? `<dt>Strategy Generator</dt><dd>${js(r.strategyGenerator)}</dd>` : ''}<dt>Applicability</dt><dd>${esc(r.applicability)}</dd>
     <dt>Decision impact</dt><dd>${esc(r.decisionImpact)}</dd><dt>Exceptions</dt><dd>${esc((r.exceptions || []).join(' | '))}</dd></dl>
     <details><summary>Raw review response</summary><pre>${esc(r.reviewRawText)}</pre></details></div>`).join('') || '<p class="muted">No reviews yet.</p>';
 
   const candidates = (data.candidates || {}).candidates || [];
   const novelty = n => n ? `<p><em>Novelty:</em> <b>${esc(n.decision)}</b> (reviewer ${esc(n.reviewerDecision || 'not stated')}, ${esc(n.source)})${n.newClaim ? ' — claim: ' + esc(n.newClaim) : ''}${n.closestExisting ? ' · closest ' + esc(n.closestExisting) : ''}</p><ul>${(n.checks || []).map(k => `<li>${k.duplicate ? '✗ duplicate' : '✓'} <b>${esc(k.check)}</b>${k.informational ? ' (info)' : ''}: ${esc(k.detail)}</li>`).join('')}</ul>` : '';
-  $('candidates').innerHTML = candidates.map(c => `<div class="case"><strong>${esc(c.id)}</strong> · step ${esc(c.step)}${c.decisionType ? ' · ' + esc(c.decisionType) : ''} · ${esc(c.kind)} ${esc(c.strategy || '')} ${c.tag ? '(' + esc(c.tag) + ')' : ''}${c.changeClass ? ' · ' + esc(c.changeClass) : ''} · <span class="badge">${esc(c.status)}</span>
+  $('candidates').innerHTML = candidates.map(c => `<div class="case"><strong>${esc(c.id)}</strong> · step ${esc(c.step)}${c.decisionType ? ' · ' + esc(c.decisionType) : ''} · ${esc(c.kind)} ${esc(c.strategy || '')} ${c.tag ? '(' + esc(c.tag) + ')' : ''}${c.changeClass ? ' · ' + esc(c.changeClass) : ''} · <span class="badge">${esc(c.status)}</span>${c.mechanics ? ` · mechanics check: ${esc(c.mechanics)}` : ''}
     <p>${esc(c.reason)}</p>${c.revisedSummary ? `<p><em>Revised summary:</em> ${esc(c.revisedSummary)}</p>` : ''}
     ${c.downgradedFrom ? `<p class="muted">Downgraded from ${esc(c.downgradedFrom.kind)} ${esc(c.downgradedFrom.strategy || '')}${c.downgradedFrom.revisedSummary ? ': ' + esc(c.downgradedFrom.revisedSummary) : ''}</p>` : ''}${novelty(c.novelty)}
     <p class="muted">Evidence: ${esc(c.evidence && c.evidence.verdict)} · ${esc(c.evidence && c.evidence.decisionImpact)} · source ${js(c.evidence && c.evidence.source)}</p>
@@ -150,7 +163,7 @@ function render(data) {
       ${b.verdict ? `<dt>Verdict</dt><dd><b>${esc(b.verdict)}</b> — ${esc(b.why)}</dd>` : ''}
       ${b.coverage ? `<dt>Focused coverage</dt><dd>${esc(b.coverage.focusedStates)} of ${esc(b.coverage.heldOutStates)} held-out states match ${esc((b.coverage.focusTypes || []).join(', ') || 'any type')} (need ${esc(b.coverage.minFocused)})</dd>` : ''}
       ${b.paired ? `<dt>Paired outcome</dt><dd>${esc(b.paired.changedDecisions)} changed decisions · ${esc(b.paired.pairedWins)} wins / ${esc(b.paired.pairedLosses)} losses · mean paired goal delta ${esc(b.paired.meanPairedGoalDelta)} (threshold ${esc(b.paired.minEffect)})</dd>` : ''}
-      <dt>Case-only / behavioral versions</dt><dd>${esc((v.caseOnly || {}).version || '—')} / ${esc((v.behavioralEdits || {}).version || '—')}</dd></dl>
+      <dt>Case-only / registered / rewrite versions</dt><dd>${esc((v.caseOnly || {}).version || '—')} / ${esc((v.registered || {}).version || '—')} /${esc((v.behavioralEdits || {}).version || '—')}</dd></dl>
       ${arms ? `<div class="scroll"><table><thead><tr><th>Arm</th><th>Decisions</th><th>Failures</th><th>Route confusions</th><th>Human agreements</th><th>Human-comparable</th><th>Goal delta (single outcomes)</th></tr></thead><tbody>${arms}</tbody></table></div>` : ''}
       ${(b.pairedStates || []).length ? `<div class="scroll"><table><thead><tr><th>Step</th><th>Type</th><th>Parent action</th><th>Candidate action</th><th>Changed</th><th>Paired deltas</th><th>Mean</th></tr></thead><tbody>${b.pairedStates.map(s => `<tr><td>${esc(s.step)}</td><td>${esc(s.decisionType)}</td><td>${esc(action(s.parentAction))}</td><td>${esc(action(s.candidateAction))}</td><td>${esc(s.changed)}</td><td>${esc(((s.paired || {}).pairedDeltas || []).join(', '))}</td><td>${esc((s.paired || {}).meanPairedDelta)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
   }
@@ -159,21 +172,33 @@ function render(data) {
   const authoring = data.toolAuthoring || [];
   const authorStage = ((run.stages || {}).author || {}).summary || {};
   $('tool-author-status').textContent = authorStage.status === 'not-configured' ? 'not configured (run predates the Tool Author)'
-    : authorStage.status ? `${authoring.filter(a => a.modelCalled).length} call(s) · pool ${esc((authorStage.budget || {}).used)}/${esc((authorStage.budget || {}).limit)}${authorStage.enabled === false ? ' · disabled' : ''}` : '';
-  $('tool-author').innerHTML = authoring.map(a => `<div class="case"><strong>${esc(a.candidate)} · ${esc(a.name)}</strong> · step ${esc(a.step)}${a.decisionType ? ' · ' + esc(a.decisionType) : ''} · <span class="badge">${esc(a.outcome)}</span>${a.modelCalled ? ` · ${esc(a.model && a.model.model)} (${esc(a.model && a.model.effort)})${a.timing ? ' · ' + esc(a.timing.wallMs) + ' ms' : ''}` : ' · no call'}
-    <p>${esc(a.reason)}</p>
+    : authorStage.status ? `${authoring.filter(a => a.modelCalled).length} call(s) · pool ${esc((authorStage.budget || {}).used)}/${esc((authorStage.budget || {}).limit)}${authorStage.enabled === false ? ' · disabled' : ''} · episode author: ${authorStage.episode ? esc(authorStage.episode.outcome) + (authorStage.episode.outcome === 'not-configured' ? ' (run predates it)' : '') : 'not configured (run predates it)'}` : '';
+  const episodeBlock = a => a.kind !== 'episode' ? '' : `
+    <p class="muted">Episode ${esc(a.episodeFingerprint)} · ${esc((a.episode || {}).gameLog)} · ${esc((a.episode || {}).steps)} steps · game ${esc((a.episode || {}).gameStatus || '—')} · reviewer hints ${esc((a.reviewerHints || {}).count ?? 0)}</p>
+    ${a.evidence ? `<p>Evidence steps: ${(a.evidence.steps || []).map(s => `${esc(s.step)} (${esc(s.decisionType)}; ${esc(s.pickedBecause)})`).join(' · ')} · ${esc(a.evidence.supportedContexts)}/${esc(a.evidence.contexts)} supported contexts</p>` : ''}
+    ${a.answer && a.answer.missingMeasurement ? `<p><em>Missing measurement:</em> ${esc(a.answer.missingMeasurement)} · inputs ${esc((a.answer.inputs || []).join(', '))}</p>` : ''}
+    ${a.answer && (a.answer.evidenceRefs || []).length ? `<ul>${a.answer.evidenceRefs.map(r => `<li>step ${esc(r.step)}${r.contextRef ? ' · ' + esc(r.contextRef) : ''}: ${esc(r.why)}</li>`).join('')}</ul>` : ''}
+    ${a.answer && (a.answer.consideredGaps || []).length ? `<ul>${a.answer.consideredGaps.map(g => `<li>${esc(g.gap)}: ${esc(g.why)}</li>`).join('')}</ul>` : ''}`;
+  const authorTitle = a => a.kind === 'episode'
+    ? `<strong>Episode Tool Author${['authored', 'gate-rejected'].includes(a.outcome) ? ' · ' + esc(a.name) : ''}</strong>`
+    : `<strong>${esc(a.candidate)} · ${esc(a.name)}</strong> · step ${esc(a.step)}`;
+  const sensors = data.missingSensors || [];
+  const sensorBlock = sensors.length ? `<div class="case"><strong>Missing sensors (${sensors.length})</strong><ul>${sensors.map(s => `<li><b>${esc(s.sensor)}</b> · ${esc(s.status)}: ${esc(s.why)}<br><em>Next step:</em> ${esc(s.nextStep)}<br><span class="muted">${(s.requestedBy || []).map(r => `${esc(r.source)} (${esc(r.detail)})${(r.evidenceRefs || []).length ? ' ' + esc(r.evidenceRefs.map(e => e.contextRef || `step ${e.step}`).join(', ')) : ''}`).join(' · ')}</span></li>`).join('')}</ul></div>` : '';
+  $('tool-author').innerHTML = sensorBlock + authoring.map(a => `<div class="case">${authorTitle(a)}${a.decisionType ? ' · ' + esc(a.decisionType) : ''} · <span class="badge">${esc(a.outcome)}</span>${a.modelCalled ? ` · ${esc(a.model && a.model.model)} (${esc(a.model && a.model.effort)})${a.timing ? ' · ' + esc(a.timing.wallMs) + ' ms' : ''}` : ' · no call'}
+    <p>${esc(a.reason)}</p>${episodeBlock(a)}
     <p class="muted">Spec ${esc(a.specFingerprint || '—')}${a.sourceFingerprint ? ' · source ' + esc(a.sourceFingerprint) : ''} · executed ${esc(a.executed)} · promoted ${esc(a.promoted)}</p>
     ${a.spec && a.spec.toolSpec ? `<p><em>toolSpec:</em> ${js(a.spec.toolSpec)}</p>` : ''}
     ${(a.missingInputs || []).length ? `<p class="diff-del">Missing / unsupported inputs: ${a.missingInputs.map(m => esc(m.input) + (m.matched ? ' (“' + esc(m.matched) + '”)' : '') + (m.why ? ' — ' + esc(m.why) : '')).join('; ')}</p>` : ''}
     <ul>${((a.eligibility || {}).checks || []).map(k => `<li>${k.passed ? '✓' : '✗'} <b>${esc(k.check)}</b>: ${esc(k.detail)}</li>`).join('')}</ul>
     ${a.gate ? `<p>AST gate: ${a.gate.passed ? '✓ passed' : '✗ ' + esc(a.gate.reasons.join('; '))}</p>` : ''}
     ${(a.fixtures || []).length ? `<p>Fixtures: ${a.fixtures.map(f => `${esc(f.name)} (${esc(f.role)}, expect ${esc(f.expectCount)}${f.contextRef ? ', ' + esc(f.contextRef) : ', inline'})`).join(' · ')}</p>` : ''}
+    ${a.runtimeDependency ? `<p class="diff-del">Runtime dependency: ${esc(a.runtimeDependency.note)}</p>` : ''}
     ${a.handoff ? `<pre>${esc([a.handoff.command, ...(a.handoff.then || [])].join('\n'))}</pre>` : ''}
     ${a.sourceText ? `<details><summary>Gated source (not executed)</summary><pre>${esc(a.sourceText)}</pre></details>` : ''}
     ${a.promptText ? `<details><summary>Prompt</summary><pre>${esc(a.promptText)}</pre></details>` : ''}
-    ${a.rawResponseText ? `<details><summary>Raw response</summary><pre>${esc(a.rawResponseText)}</pre></details>` : ''}</div>`).join('') || '<p class="muted">No tool proposals reached the Tool Author stage.</p>';
+    ${a.rawResponseText ? `<details><summary>Raw response</summary><pre>${esc(a.rawResponseText)}</pre></details>` : ''}</div>`).join('') || '<p class="muted">No Tool Author records (no tool proposals and no episode call recorded).</p>';
   $('proposals').innerHTML = (data.detectorProposals || []).map(p => `<div class="case"><strong>${esc(p.name)}</strong> · ${esc(p.status)} · from ${esc(p.fromCandidate)} (step ${esc(p.step)})${p.toolAuthor ? ' · author ' + esc(p.toolAuthor.outcome) : ''}<p>${esc(p.summary)}</p><pre>${esc((p.nextSteps || []).join('\n'))}</pre></div>`).join('')
-    + candidates.filter(c => ['unresolved', 'pending-comparison'].includes(c.status)).map(c => `<div class="case"><strong>${esc(c.id)}</strong> · ${esc(c.status)} · step ${esc(c.step)}${c.strategy ? ' · ' + esc(c.strategy) : ''}<p>${esc(c.reason)}</p></div>`).join('') || '<p class="muted">Nothing retained.</p>';
+    + candidates.filter(c => ['unresolved', 'pending-comparison', 'superseded', 'retired-inconclusive'].includes(c.status)).map(c => `<div class="case"><strong>${esc(c.id)}</strong> · ${esc(c.status)} · step ${esc(c.step)}${c.strategy ? ' · ' + esc(c.strategy) : ''}<p>${esc(c.reason)}</p></div>`).join('') || '<p class="muted">Nothing retained.</p>';
   $('calls').innerHTML = (run.calls || []).map(c => `<tr><td>${esc(c.utc)}</td><td>${esc(c.pool)}</td><td>${esc(c.role)}</td><td>${esc(c.model)}</td><td>${esc(c.effort)}</td><td>${c.ok ? '✓' : '✗'}</td><td>${esc(c.durationMs)}</td><td>${esc(c.costUsd ?? '')}</td><td>${esc(c.error || '')}</td></tr>`).join('');
   $('errors').textContent = (run.errors || []).map(e => `${e.utc} [${e.stage}] ${e.error}`).join('\n') || 'No errors.';
   $('events').textContent = (data.events || []).map(e => `${e.utc} [${e.kind}] ${e.message}`).join('\n');

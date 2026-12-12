@@ -5,6 +5,7 @@
   "width": 9,
   "height": 11,
   "moves": 29,
+  "tileColors": [0, 1, 2, 4],
   "goals": {
     "lantern": 25,
     "box": 16,

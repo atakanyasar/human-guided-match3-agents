@@ -22,6 +22,8 @@ and (if it passes) adopted strategy-memory version:
             included). HELD-OUT states match the training decision types, are
             distinct from training, and may come from a separate replay
             (``--held-out-log``). They are never reviewed or stored as cases.
+            ``--all-moves`` instead reviews every logged step not reviewed
+            earlier in the chain, and holds out states from a separate log only.
   review    Paired blind review (``llm_v2_paired``) of each training case:
             two fresh, independent calls of the decision model (``arms`` pool)
             on the same neutral board/actions/goals view, one WITHOUT and one
@@ -35,7 +37,9 @@ and (if it passes) adopted strategy-memory version:
             human note is optional), the logged observed outcome, training
             rollouts, the learning signals, decision type, prior exposure,
             strategy history and the available tools; it assesses each arm,
-            names missed opportunities and proposes at most one edit. An arm
+            names missed opportunities and proposes at most one edit. The same
+            call also answers as the Strategy Generator (optional structured part,
+            ``llm_v2_strategy_generator``; no extra call). An arm
             transport error stops the stage (resume reuses answered arms); an
             invalid, leaking or budget-skipped arm leaves the case UNRESOLVED
             (no synthesis call, never adopted). Runs created before paired
@@ -47,28 +51,50 @@ and (if it passes) adopted strategy-memory version:
             duplicate checks); restatements are downgraded to case-only links.
             Detector proposals and evidence-derived fallbacks are RETAINED for
             human review, never adopted; generated code is never executed.
-  author    Conditional Tool Author (``llm_v2_tool_author``): only a validated,
-            reviewer-stated new-tool proposal with a well-formed ``toolSpec``
-            whose inputs the detector context supports gets ONE call to an
-            independently configured author model (Claude Opus 5.5 at medium
-            effort by default; ``--max-author-calls`` pool, default 1, counted in
-            the series cap). Duplicate, case-only, missing, invalid or
-            unsupported specs are recorded with no call. Prompt, reply, AST-gated
-            source, fixtures and fingerprints go to ``tool-authoring/``; nothing
-            is executed or promoted (handoff: ``llm_v2_training.py
-            --stage-authored``).
+  author    Tool Author (``llm_v2_tool_author``), independently configured
+            (Claude Opus 5.5 at medium effort by default; ``--max-author-calls``
+            pool, default 2, counted in the series cap). (1) Conditional: only a
+            validated, reviewer-stated new-tool proposal with a well-formed
+            ``toolSpec`` whose inputs the detector context supports gets ONE
+            call; duplicate, case-only, missing, invalid or unsupported specs are
+            recorded with no call. (2) Episode: ONE unconditional, independent
+            call per completed episode (even with zero reviewer proposals or
+            failed review cases) on bounded factual evidence from representative
+            steps of different decision types (move references, compact tool
+            evidence, observed results, real structural contexts), the tool
+            catalog, the context schema and optional reviewer hints; it answers
+            a structured no-tool / unsupported, or a grounded tool with code and
+            fixtures. One pool call is reserved for the episode call; disabled,
+            budget, duplicate-episode and no-model skips are recorded. Prompt,
+            reply, AST-gated source, fixtures and fingerprints go to
+            ``tool-authoring/`` (``episode-<hash>/`` for the episode call);
+            nothing is executed or promoted (handoff: ``llm_v2_training.py
+            --stage-authored``). Inputs nobody can provide yet become work items
+            in ``missing-sensors.json``. Runs created before the episode author never
+            make the episode call on resume.
   validate  Each candidate is applied to a copy of the parent memory and must
             pass structural checks (schema round-trip, resolved case refs,
             version+1 with the full previous version retained, append-only
             cases, evidence linked to its source step, no held-out leakage,
             bounded summary and held-out prompt size). Case-only edits form one
-            memory version; behavioral edits (summary/applicability/new
-            strategy) form the next. Only behavioral edits are compared: the
-            focused held-out states are re-decided under both versions and each
-            pair of decisions is rolled out with common refill samples.
-  activate  Case-only edits are adopted. Behavioral edits are adopted only when
-            the paired comparison improved; a regression rejects them and an
-            inconclusive or insufficient comparison keeps them PENDING.
+            memory version; NEW strategies and REFINEMENTS of existing ones,
+            which also need a recorded origin and must not duplicate earlier
+            text, form the next. Only one refinement may replace a given text:
+            a second one was written for wording that is gone, so it is
+            ``superseded``. ``--compare-registered`` re-decides the focused
+            held-out states under both versions and reports the paired result.
+  activate  Case-only edits are adopted; new and refined strategies are
+            REGISTERED: they are offered in later games as hypotheses, with no
+            claim of improved play. What such a strategy says about a board is
+            checked separately, per move (``llm_v2/verifiers.py``); without a
+            check it is labelled unverified.
+
+Runs created before refinements were registered keep their gate on resume: a
+refinement is adopted only when the comparison improved, else rejected or kept
+PENDING. Edits they left pending are carried into later runs whose parent memory
+descends from them and are registered there, unless the text they replace has
+changed (``superseded``). The older run is only read. ``llm_v2_ingest.py`` feeds
+completed human-discovery proposals through these same stages.
 
 ``--rounds N`` (with ``--play``) runs a bounded series: each round plays a new
 seeded game with the previous round's active memory and learns from it; the
@@ -91,6 +117,7 @@ from contextlib import contextmanager
 import copy
 from datetime import datetime, timezone
 import difflib
+from functools import partial
 import hashlib
 import json
 import os
@@ -107,7 +134,7 @@ sys.path.insert(0, str(ROOT / 'backend'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 from match3 import Match3, canonical_action  # noqa: E402
-from agents.match3.llm_v2 import plugins, policy, tools  # noqa: E402
+from agents.match3.llm_v2 import claims, plugins, policy, tools, verifiers  # noqa: E402
 from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
 from agents.match3.llm_v2.cases import CaseStore  # noqa: E402
 from agents.match3.llm_v2.strategies import StrategyStore  # noqa: E402
@@ -115,13 +142,16 @@ from agents.match3.llm_common.model import ClaudeModel, ModelError, DEFAULT_MODE
 import llm_v2_explore as explore  # noqa: E402
 import llm_v2_paired as paired  # noqa: E402
 import llm_v2_states as states  # noqa: E402
+import llm_v2_strategy_generator as generator  # noqa: E402
 import llm_v2_tool_author as tool_author  # noqa: E402
+import llm_v2_tool_spec as tool_spec  # noqa: E402
 import llm_v2_training as training  # noqa: E402
 
 RUNS_ROOT = ROOT / 'output' / 'llm-v2-learning'
 SERIES_DIR = 'series'
 DEFAULTS = {'exploreFraction': 0.5, 'exploreSeed': None, 'riskMoves': 3, 'heldOutLog': None,
-            'minFocusedHeldOut': 2, 'pairedRollouts': 4, 'minPairedEffect': 0.5}
+            'minFocusedHeldOut': 2, 'pairedRollouts': 4, 'minPairedEffect': 0.5, 'pendingHeldOut': 2}
+MAX_PENDING_ATTEMPTS = 3  # inconclusive comparisons on new states before a pending edit is retired
 SCHEMA_VERSION = 1
 STAGES = ('source', 'select', 'review', 'candidates', 'author', 'validate', 'activate')
 REVIEW_MODEL = paired.REVIEW_MODEL
@@ -129,6 +159,7 @@ REVIEW_EFFORT = paired.REVIEW_EFFORT
 REVIEW_MODE = 'paired'
 # Arm states that stop the review stage (resume retries them); other failures leave the case unresolved.
 ARM_STOP = ('model-error', 'calling')
+AUTHOR_DEFAULT_CALLS = 2  # one independent episode call + one reviewer-requested (conditional) call
 EDIT_KINDS = ('link', 'refine', 'propose-strategy')
 
 LEARNING_TASK = (
@@ -150,10 +181,8 @@ LEARNING_TASK = (
     'already stated by memory or computed by a tool, <= 240 chars; empty for no-change/case-only/restatement>", '
     '"evidence": "<packet values that support it>"}. Use kind keep for no-change and link for case-only (the '
     'case is still stored as evidence). Rewording, reordering or re-emphasising an existing clause is a '
-    'restatement: use link, not refine. A rule a tool already computes (for example considerFinishNow) is not '
-    'new. A propose-detector must name the missing capability and may add "toolSpec": {"inputs": "...", '
-    '"output": "...", "whyToolsLack": "..."}; name in "inputs" the detector-context fields it needs (removedCells, '
-    'tileMovements, knownBoard, specials, opportunities, knownCascadeWaves) or the engine evidence that is missing. '
+    'restatement: use link, not refine. A fact or comparison that a tool already computes is not '
+    'new. A propose-detector must name the missing capability and give the toolSpec described above. '
     'It stays a reviewable proposal. `priorExposure` lists decision '
     'types, strategies and tool proposals earlier runs already covered.'
 )
@@ -352,6 +381,8 @@ def _model_spec(model, effort, timeout):
 def make_models(settings):
     """Real CLI adapters (or the offline fakes) for each role (``arms``/``author`` only when configured)."""
     roles = ('decision', 'review', 'validation') + tuple(r for r in ('arms', 'author') if r in settings['models'])
+    if settings.get('ingest'):
+        roles = ('validation',)  # archived proposals: only the held-out comparison calls a model
     if settings.get('fake'):
         out = {role: training.FakeDecisionModel(model=f'fake-{role}') for role in roles if role != 'author'}
         if 'author' in roles:
@@ -389,6 +420,44 @@ def check_log(log_dir):
         raise RunError(f'{log_dir} contains no decision steps.')
     hashes = {p.name: _sha(p) for p in sorted(log_dir.glob('*.json'))}
     return config, summary, files, hashes
+
+
+def refuse_excluded_levels(include, *, level=None, logs=()):
+    """New cases never come from a default-excluded level unless ``--include-level`` names it."""
+    excluded = states.excluded_levels(include)
+    found = [level] if level in excluded else []
+    found += [f'{log} ({check_log(_abs(log))[0].get("level")})' for log in logs
+              if log and check_log(_abs(log))[0].get('level') in excluded]
+    if found:
+        raise RunError(f'{", ".join(found)}: this level is excluded from training and evaluation by default; '
+                       'add --include-level to use it.')
+
+
+def held_out_log_source(settings, previous, log_dir=None):
+    """Checked ``--held-out-log`` record (None when unset); it must not change between resumes."""
+    if not settings.get('heldOutLog'):
+        return None
+    held_dir = _abs(settings['heldOutLog'])
+    if log_dir is not None and held_dir.resolve() == log_dir.resolve():
+        raise RunError('--held-out-log must be a different game log than the training source.')
+    held_config, held_summary, held_files, held_hashes = check_log(held_dir)
+    if previous and (previous.get('heldOutLog') or {}).get('files') not in (None, held_hashes):
+        raise RunError('The held-out game log changed since this run started; refusing to resume on it.')
+    return {'gameLog': _rel(held_dir), 'files': held_hashes, 'steps': len(held_files),
+            'level': held_config.get('level'), 'seed': held_config.get('seed'),
+            'gameStatus': held_summary.get('status')}
+
+
+def copy_parent_memory(run, parent_info):
+    """``memory/v000``: an exact copy of the parent memory, active until a version is adopted."""
+    v0 = run.path('memory', 'v000')
+    if not v0.exists():
+        v0.mkdir(parents=True)
+        shutil.copyfile(parent_info['strategiesPath'], v0 / 'strategies.json')
+        shutil.copyfile(parent_info['casesPath'], v0 / 'cases.json')
+        _write_json(v0 / 'meta.json', {'version': 'v000', 'status': 'parent-copy', 'createdUtc': _utc(),
+                                       'parent': parent_info, 'note': 'Exact copy of the parent memory.'})
+    run.data['activeMemory'] = run.data['activeMemory'] or 'v000'
 
 
 def stage_source(run, models):
@@ -432,25 +501,11 @@ def stage_source(run, models):
               'gameStatus': summary.get('status'), 'decisionsMade': summary.get('decisionsMade'),
               'stopped': summary.get('stopped'), 'parentMemory': parent_info,
               'baselineSha256': {'strategies': baseline['strategiesSha256'], 'cases': baseline['casesSha256']}}
-    if settings.get('heldOutLog'):
-        held_dir = _abs(settings['heldOutLog'])
-        if held_dir.resolve() == log_dir.resolve():
-            raise RunError('--held-out-log must be a different game log than the training source.')
-        held_config, held_summary, held_files, held_hashes = check_log(held_dir)
-        if previous and (previous.get('heldOutLog') or {}).get('files') not in (None, held_hashes):
-            raise RunError('The held-out game log changed since this run started; refusing to resume on it.')
-        source['heldOutLog'] = {'gameLog': _rel(held_dir), 'files': held_hashes, 'steps': len(held_files),
-                                'level': held_config.get('level'), 'seed': held_config.get('seed'),
-                                'gameStatus': held_summary.get('status')}
+    held_log = held_out_log_source(settings, previous, log_dir)
+    if held_log:
+        source['heldOutLog'] = held_log
     _write_json(run.path('source.json'), source)
-    v0 = run.path('memory', 'v000')
-    if not v0.exists():
-        v0.mkdir(parents=True)
-        shutil.copyfile(parent_info['strategiesPath'], v0 / 'strategies.json')
-        shutil.copyfile(parent_info['casesPath'], v0 / 'cases.json')
-        _write_json(v0 / 'meta.json', {'version': 'v000', 'status': 'parent-copy', 'createdUtc': _utc(),
-                                       'parent': parent_info, 'note': 'Exact copy of the parent memory.'})
-    run.data['activeMemory'] = run.data['activeMemory'] or 'v000'
+    copy_parent_memory(run, parent_info)
     run.data['stages']['source']['summary'] = {'gameLog': source['gameLog'], 'steps': len(files),
                                                'parentMemory': settings['parentMemory']}
 
@@ -618,8 +673,62 @@ def _parent_case_boards(memory_dir):
     return {c['provenance'].get('stateFingerprint') for c in case_store.cases()} - {None}
 
 
+def used_boards(carried):
+    """Held-out boards that earlier comparisons of these pending edits already used."""
+    return {board for item in carried for attempt in item['attempts'] for board in attempt['boards']}
+
+
+def _held_out_for_pending(run, rows, held, carried, *, excluded, seed, training_steps, same_game):
+    """Extra held-out states for the oldest pending edits whose decision type is not covered yet."""
+    quota, minimum = _setting(run, 'pendingHeldOut'), max(1, _setting(run, 'minFocusedHeldOut'))
+    used, extra = used_boards(carried), []
+    carried = [i for i in carried if not registers(run.data['settings'], i['candidate'])]  # needs no comparison
+    for kind in dict.fromkeys(i['candidate'].get('decisionType') for i in carried):
+        have = sum(1 for e in held + extra if e['decisionType'] == kind and e['boardFingerprint'] not in used)
+        need = minimum - have
+        free = [e for e in rows if e['decisionType'] == kind and e.get('status') not in ('training', 'held-out')
+                and e['boardFingerprint'] not in excluded | used]
+        if not 0 < need <= min(quota - len(extra), len(free)):
+            continue  # covered already, over quota, or not enough new states: no partial (useless) pick
+        chosen = explore.choose_held_out(rows, quota=need, focus_types=[kind], seed=f'{seed}|pending',
+                                         training_steps=training_steps, same_game=same_game,
+                                         excluded_boards=excluded | used)
+        for entry in chosen:
+            entry['reason'] = f'Held out for a pending "{kind}" edit of an earlier run; never reviewed or stored.'
+        extra += chosen
+    return extra
+
+
+def _arm_calls_per_case():
+    return len(paired.ARMS) * paired.needed_calls(policy.load_parameters())
+
+
+def _all_moves_limit(run):
+    """Steps that explicit budgets and the series cap surely pay for: ``(limit or None, reason)``."""
+    budgets, derived = run.data['budgets'], run.data['settings'].get('derivedBudgets') or []
+    arm_calls, limits = _arm_calls_per_case(), []
+    if 'review' not in derived:
+        limits.append((max(0, budgets['review']['limit']), f'the review budget is {budgets["review"]["limit"]} calls'))
+    if 'arms' not in derived:
+        limits.append((budgets['arms']['limit'] // arm_calls,
+                       f'the arm budget is {budgets["arms"]["limit"]} calls, up to {arm_calls} per step'))
+    cap = run.data.get('callCap')
+    if cap is not None:
+        left = max(0, cap['limit'] - cap['used'])
+        limits.append((left // (arm_calls + 1), f'the series cap has {left} calls left, up to {arm_calls + 1} per step'))
+    return min(limits, default=(None, None), key=lambda item: item[0])
+
+
+def _derive_budgets(run, cases):
+    """Set the budgets the user did not choose to what the actual selection needs."""
+    for pool, limit in (('review', cases), ('arms', cases * _arm_calls_per_case())):
+        if pool in (run.data['settings'].get('derivedBudgets') or []):
+            run.data['budgets'][pool]['limit'] = limit
+
+
 def stage_select(run):
     settings = run.data['settings']
+    all_moves = bool(settings.get('allMoves'))
     log_dir = _abs(settings['gameLog'])
     source = _read_json(run.path('source.json'))
     risk = _setting(run, 'riskMoves')
@@ -628,25 +737,44 @@ def stage_select(run):
     max_cases, held_quota = settings['maxCases'], settings['heldOut']
     seed = _explore_seed(run)
     exposure = explore.prior_exposure(settings.get('parentMemory'), root=ROOT)
-    reviewed = set(exposure['reviewedBoards']) | _parent_case_boards(run.path('memory', 'v000'))
-    train, exploration = explore.choose_training(
-        rows, max_cases=max_cases, explore_fraction=_setting(run, 'exploreFraction'), seed=seed,
-        exposure=exposure['decisionTypes'], reviewed_boards=reviewed)
+    stored = _parent_case_boards(run.path('memory', 'v000'))
+    reviewed = set(exposure['reviewedBoards']) | stored
+    if all_moves:
+        limit, why = _all_moves_limit(run)
+        train, exploration = explore.choose_all_moves(
+            rows, exposure=exposure['decisionTypes'], reviewed_boards=exposure['reviewedBoards'], stored_boards=stored,
+            limit=limit, limit_reason=why)
+        _derive_budgets(run, len(train))
+        run.event('select', f'All moves: {json.dumps(exploration["selectionCounts"])}; budgets '
+                            f'{ {pool: run.data["budgets"][pool]["limit"] for pool in ("arms", "review")} }.')
+    else:
+        train, exploration = explore.choose_training(
+            rows, max_cases=max_cases, explore_fraction=_setting(run, 'exploreFraction'), seed=seed,
+            exposure=exposure['decisionTypes'], reviewed_boards=reviewed)
     focus = [e['decisionType'] for e in train]
     held_log = (source.get('heldOutLog') or {}).get('gameLog')
     if held_log:
         held_rows, held_warnings = profile_log(_abs(held_log), source['heldOutLog']['files'], risk_moves=risk)
         warnings += [f'held-out log {w}' for w in held_warnings]
-        train_boards = {e['boardFingerprint'] for e in train}
-        held = explore.choose_held_out(held_rows, quota=held_quota, focus_types=focus, seed=seed, same_game=False,
+        # All-moves: a step left for a follow-up run is future training data, so it is never held out either.
+        train_boards = {e['boardFingerprint'] for e in (rows if all_moves else train)}
+        held =explore.choose_held_out(held_rows, quota=held_quota, focus_types=focus, seed=seed, same_game=False,
                                        excluded_boards=reviewed | train_boards)
         for entry in held_rows:
             entry.setdefault('status', 'not-selected')
             entry.setdefault('reason', 'Held-out replay state not needed for the training decision types.')
     else:
         held_rows = None
-        held = explore.choose_held_out(rows, quota=held_quota, focus_types=focus, seed=seed,
-                                       training_steps=[e['step'] for e in train], excluded_boards=reviewed)
+        held = [] if all_moves else explore.choose_held_out(
+            rows, quota=held_quota, focus_types=focus, seed=seed, training_steps=[e['step'] for e in train],
+            excluded_boards=reviewed)
+        if all_moves and settings.get('compareRegistered'):
+            warnings.append('--all-moves holds out no state of its own game; --compare-registered needs --held-out-log')
+    carried = explore.pending_edits(settings.get('parentMemory'), root=ROOT)
+    if held_log or not all_moves:
+        held += _held_out_for_pending(run, rows if held_rows is None else held_rows, held, carried, seed=seed,
+                                      excluded=reviewed | {e['boardFingerprint'] for e in (rows if all_moves else train)},
+                                      training_steps=[e['step'] for e in train], same_game=held_rows is None)
     for entry in rows:
         entry.setdefault('status', 'not-selected')
         entry.setdefault('reason', 'Not chosen: quotas full, a more exposed decision type, or no learning signal '
@@ -658,14 +786,19 @@ def stage_select(run):
     selection = {'createdUtc': _utc(), 'gameLog': settings['gameLog'], 'maxCases': max_cases,
                  'heldOutQuota': held_quota, 'warnings': warnings,
                  'training': [e['step'] for e in train], 'heldOut': [e['step'] for e in held],
-                 'heldOutSource': 'separate-log' if held_log else 'same-game', 'heldOutLog': held_log,
+                 'heldOutSource': 'separate-log' if held_log else 'none' if all_moves else 'same-game',
+                 'heldOutLog': held_log,
                  'heldOutStates': [{'step': e['step'], 'log': held_log or settings['gameLog'],
                                     'decisionType': e['decisionType'], 'focusType': e.get('focusType'),
                                     'boardFingerprint': e['boardFingerprint'],
                                     'adjacentToTraining': e.get('adjacentToTraining', False)} for e in held],
                  'exploration': exploration, 'priorExposure': exposure, 'coverage': coverage,
-                 'coverageGaps': gaps, 'minFocusedHeldOut': min_focused,
-                 'method': 'Seeded bounded selection: human disagreement first; then the strongest recorded signal '
+                 'coverageGaps': gaps, 'minFocusedHeldOut': min_focused, 'carriedPending': carried,
+                 'method': 'All moves: every logged step is a training case, with or without a signal. Skipped are only '
+                           'boards reviewed earlier in the chain or stored as parent cases, and steps an explicit '
+                           'budget or series cap cannot pay for. Held-out states come only from a separate log.'
+                           if all_moves else
+                           'Seeded bounded selection: human disagreement first; then the strongest recorded signal '
                            'discounted by prior exposure of its decision type in the parent provenance chain; then '
                            'seeded exploration of the least-exposed decision types (informative low-signal steps '
                            'qualify). Boards reviewed earlier in the chain are skipped. Held-out states share the '
@@ -678,7 +811,8 @@ def stage_select(run):
     run.data['stages']['select']['summary'] = {
         'steps': len(rows), 'flagged': sum(1 for e in rows if e['signals']), 'training': selection['training'],
         'trainingTypes': exploration['pickedTypes'], 'heldOut': selection['heldOut'],
-        'heldOutSource': selection['heldOutSource'], 'coverageGaps': gaps, 'warnings': len(warnings)}
+        'heldOutSource': selection['heldOutSource'], 'coverageGaps': gaps, 'warnings': len(warnings),
+        **({'selectionCounts': exploration['selectionCounts']} if all_moves else {})}
 
 
 # --- stage: review -----------------------------------------------------------------
@@ -692,7 +826,7 @@ def _logged_blind(record, env):
             'caseRefsFetched': record.get('caseRefsFetched') or [],
             'actionDetailsFetched': record.get('actionDetailsFetched') or [],
             'timing': record.get('timing'), 'boardFingerprint': policy.board_fingerprint(env),
-            'reusedFromLog': True}
+            'reusedFromLog': True, **claims.withheld(record)}
 
 
 def review_path(run, step):
@@ -797,7 +931,7 @@ def stage_review(run, models):
                               error=f'Paired review incomplete, no synthesis call: {record["paired"]["problem"]}')
             else:
                 run.event('review', f'step {step}: reviewing with {models["review"].config().get("model")} '
-                                    f'({", ".join(s["kind"] for s in entry["signals"])}).', step=step)
+                                    f'({", ".join(s["kind"] for s in entry["signals"]) or "no signal"}).', step=step)
                 report = training.review_target(
                     target, review_model=reviewer, blind=blind, rollouts=settings['rollouts'],
                     alternatives=settings['alternatives'], model_review=True, memory=memory_dir,
@@ -830,11 +964,69 @@ def _downgrade_target(kind, proposal, novelty, strategy_store):
     """Strategy a restated proposal's case is linked to instead (or None)."""
     if kind == 'refine':
         return proposal.get('strategy')
-    for check in novelty['checks']:
-        if check['check'] == 'strategy-duplicate' and strategy_store.get(check.get('closest') or ''):
+    checks = [c for c in novelty['checks'] if c['check'] in ('strategy-duplicate', 'rule-duplicate')]
+    for check in sorted(checks, key=lambda c: not c['duplicate']):  # a confirmed duplicate first
+        if strategy_store.get(check.get('closest') or ''):
             return check['closest']
     closest = novelty.get('closestExisting')
     return closest if strategy_store.get(closest or '') else None
+
+
+def _edit_conflict(candidate, strategy_store):
+    """Why an edit reviewed against another memory no longer fits this one (None when it does)."""
+    sid = candidate.get('strategy')
+    if candidate['kind'] == 'propose-strategy':
+        return f'strategy {sid} already exists in the parent memory' if strategy_store.get(sid or '') else None
+    if candidate['kind'] == 'refine' and candidate.get('revisedSummary') \
+            and explore.summary_sha(strategy_store, sid) != candidate.get('baseSummarySha256'):
+        return (f'the text of {sid} changed (or cannot be matched) since the review, so this full replacement '
+                'would undo newer wording')
+    return None
+
+
+def _apply_origin(candidate, entry, selection, strategy_store):
+    """Archived (discovery) candidates keep their source and are checked against the text they were written for."""
+    candidate['origin'] = entry['origin']
+    if candidate['kind'] == 'refine' and candidate.get('revisedSummary'):
+        candidate['baseSummarySha256'] = (selection.get('baseSummaries') or {}).get(candidate['strategy'], 'unknown')
+    if candidate['status'] == 'proposed' and candidate['kind'] in ('refine', 'propose-strategy'):
+        conflict = _edit_conflict(candidate, strategy_store)
+        if conflict:
+            candidate.update(status='unresolved', reason=f'Needs a new review: {conflict}. Not adopted.')
+
+
+def registers(settings, candidate):
+    """New and refined strategies are registered without a comparison (runs created before that keep the old gate)."""
+    key = {'propose-strategy': 'registerStrategies', 'refine': 'registerRefinements'}.get(candidate['kind'])
+    return bool(key and settings.get(key))
+
+
+def _edit_order(candidate):
+    """Newly imported human rules, pending human rules, other pending edits, this run's own edits."""
+    carried = bool(candidate.get('carriedFrom'))
+    if (candidate.get('origin') or {}).get('kind') == 'human-discovery':
+        return int(carried)
+    return 2 if carried else 3
+
+
+def carried_candidates(selection, strategy_store, settings=None):
+    """Pending edits of the parent chain as fresh candidates; their saved reviews are reused, not repeated."""
+    out = []
+    for number, item in enumerate(selection.get('carriedPending') or [], 1):
+        candidate = {k: v for k, v in item['candidate'].items()
+                     if k not in ('edit', 'validation', 'diff', 'changeClass', 'withheld')}
+        candidate.update(id=f'p{number:02d}', lineage=item['lineage'], origin=item['origin'],
+                         attempts=item['attempts'], baseSummarySha256=item['baseSummarySha256'], status='proposed',
+                         carriedFrom={'run': item['run'], 'candidate': item['candidate']['id']},
+                         reason=f'Pending edit carried from run {item["run"]} ({item["candidate"]["id"]}).')
+        conflict = _edit_conflict(candidate, strategy_store)
+        if conflict:
+            candidate.update(status='superseded', reason=f'Pending edit not retried: {conflict}.')
+        elif len(item['attempts']) >= MAX_PENDING_ATTEMPTS and not registers(settings or {}, candidate):
+            candidate.update(status='retired-inconclusive', reason=f'{len(item["attempts"])} comparisons on '
+                             'different held-out states were inconclusive; left for human review.')
+        out.append(candidate)
+    return out
 
 
 def stage_candidates(run):
@@ -868,6 +1060,10 @@ def stage_candidates(run):
                      'decisionType': by_step.get(step, {}).get('decisionType'),
                      'proposedCaseId': report['proposedCase']['id'],
                      'review': _rel(review_path(run, step)), 'reviewSource': saved['reviewSource'],
+                     **({k: proposal[k] for k in ('verifier', 'verifierAtCase') if proposal.get(k)}),
+                     **({'strategyGenerator': final['strategyGenerator'],
+                         'provenance': generator.provenance(report['proposedCase'])}
+                        if final.get('strategyGenerator') else {}),
                      'evidence': {'signals': saved['signals'], 'humanNote': saved.get('humanNote'),
                                   'verdict': final['verdict'], 'applicability': final['applicability'],
                                   'decisionImpact': final['decisionImpact'], 'exceptions': final['exceptions'],
@@ -932,7 +1128,15 @@ def stage_candidates(run):
         else:
             candidate.update(status='proposed', reason=f'Validated model review proposed a strategy edit '
                                                        f'(novelty: {decision}).')
+            if kind == 'propose-strategy' or (kind == 'refine' and proposal.get('revisedSummary')):  # new text
+                candidate['mechanics'] = proposal.get('verifier') or verifiers.UNVERIFIED
+            if kind == 'refine' and proposal.get('revisedSummary'):  # the text this review replaces
+                candidate['baseSummarySha256'] = explore.summary_sha(strategy_store, proposal['strategy'])
         candidates.append(candidate)
+    for candidate in candidates:
+        if by_step.get(candidate['step'], {}).get('origin'):
+            _apply_origin(candidate, by_step[candidate['step']], selection, strategy_store)
+    candidates += carried_candidates(selection, strategy_store, run.data['settings'])
     _write_json(run.path('candidates.json'), {'createdUtc': _utc(), 'candidates': candidates})
     counts = {}
     for candidate in candidates:
@@ -956,12 +1160,15 @@ def _authored_fingerprints(run, selection):
         record = _read_json(path) or {}
         if record.get('specFingerprint') and record.get('outcome') in tool_author.CALLED \
                 and record['outcome'] != 'author-error':
-            known.setdefault(record['specFingerprint'], f'this run {record["candidate"]} ({record["outcome"]})')
+            known.setdefault(record['specFingerprint'],
+                             f'this run {record.get("candidate") or "episode"} ({record["outcome"]})')
     return known
 
 
 def _existing_tools(selection, candidates):
     out = [{'name': t['name'], 'provides': t['provides']} for t in explore.tool_catalog()['tools']]
+    out += [{'name': f'verifier:{v["id"]}', 'provides': f'per-action strategy check: {v["claim"]}'}
+            for v in verifiers.catalog()]
     out += [{'name': f'staged-proposal:{p.stem[:-len("_proposal")]}', 'provides': 'staged, unvalidated proposal'}
             for p in sorted(training.PROPOSALS_DIR.glob('*_proposal.py'))]
     out += [{'name': f'retained-proposal:{p["name"]}', 'provides': p.get('summary') or ''}
@@ -1056,15 +1263,133 @@ def _author_one(run, candidate, *, settings, selection, candidates, known, autho
                   sourceFingerprint=plugins.source_fingerprint(source),
                   gate={'passed': not reasons, 'reasons': reasons},
                   fixtures=[{k: f.get(k) for k in ('name', 'role', 'expectCount', 'contextRef')}
-                            for f in parsed['fixtures']])
+                            for f in parsed['fixtures']], **tool_author.runtime_dependency(parsed['fixtures']))
     if reasons:
         return finish('gate-rejected', 'Generated source REJECTED by the AST gate: ' + '; '.join(reasons))
-    rel = _rel(directory / 'record.json')
     return finish('authored', 'Gated source and fixtures saved for human review; not executed or promoted.',
-                  handoff={'command': f'python3 scripts/llm_v2_training.py --stage-authored {rel} --yes',
-                           'then': [f'python3 scripts/llm_v2_training.py --validate {name}',
-                                    f'python3 scripts/llm_v2_training.py --promote {name} --weight-key <key> '
-                                    '--reviewer <name> --yes']})
+                  handoff=tool_author.handoff(_rel(directory / 'record.json'), name))
+
+
+def episode_dir(run, source):
+    fingerprint = tool_author.episode_fingerprint(source.get('files'))
+    return tool_author.episode_directory(run.root, fingerprint), fingerprint
+
+
+def _episode_enabled(settings):
+    """Runs created before the episode author have no ``toolAuthor.episode`` key: never called."""
+    return bool((settings.get('toolAuthor') or {}).get('episode'))
+
+
+def _reviewer_hints(candidates):
+    """Optional, compact reviewer output for the episode author (may be empty)."""
+    hints = []
+    for candidate in candidates:
+        if candidate.get('reviewSource') != 'model-second-stage':
+            continue
+        hint = {'candidate': candidate['id'], 'step': candidate['step'], 'kind': candidate.get('kind'),
+                'status': candidate.get('status'), 'decisionType': candidate.get('decisionType'),
+                'summary': (candidate.get('summary') or '')[:300] or None,
+                'novelty': (candidate.get('novelty') or {}).get('decision')}
+        saved = _read_json(_abs(candidate['review'])) if candidate.get('review') else None
+        proposal = ((((saved or {}).get('report') or {}).get('final') or {}).get('proposal')) or {}
+        if proposal.get('toolSpec'):
+            hint['toolSpec'] = proposal['toolSpec']
+        if candidate.get('toolAuthor'):
+            hint['toolAuthorOutcome'] = candidate['toolAuthor'].get('outcome')
+        hints.append(hint)
+    return hints[:8]
+
+
+def measurement_requests(run, selection):
+    """Every ``missingMeasurement`` recorded for this episode: the Player's log, both blind arms and the
+    Strategy Generator. Read from saved files only; nothing is called or executed."""
+    log_dir, out = _abs(run.data['settings']['gameLog']), []
+    for entry in selection.get('steps') or []:
+        step = entry['step']
+        logged = _read_json(log_dir / entry['file']) if entry.get('file') else None
+        out.append(tool_spec.measurement_request((logged or {}).get('missingMeasurement'), 'player', step=step))
+        for arm, path in arm_paths(run, step).items():
+            choice = (_read_json(path) or {}).get('choice') or {}
+            out.append(tool_spec.measurement_request(choice.get('missingMeasurement'), f'blind-arm:{arm}', step=step))
+        final = ((_read_json(review_path(run, step)) or {}).get('report') or {}).get('final') or {}
+        out.append(tool_spec.measurement_request((final.get(generator.KEY) or {}).get('missingMeasurement'),
+                                                 'strategy-generator', step=step))
+    return [request for request in out if request]
+
+
+def _existing_names(selection, candidates, run):
+    names = {t['name'].split(':', 1)[-1] for t in _existing_tools(selection, candidates)}
+    for path in run.path('tool-authoring').glob('*/record.json'):
+        record = _read_json(path) or {}
+        if record.get('outcome') == 'authored':
+            names.add(record.get('name'))
+    return names - {None}
+
+
+def _author_episode(run, *, settings, selection, candidates, author, budget_ok, directory, fingerprint,
+                    measurements=()):
+    """ONE independent episode-level Tool Author decision; returns the saved record.
+
+    ``measurements`` (recorded missing-measurement requests) become optional hints,
+    and their steps and actions are preferred when the bounded evidence is picked.
+    """
+    source = _read_json(run.path('source.json')) or {}
+    requested = {}
+    for item in measurements:
+        requested.setdefault(item['step'], item.get('action'))
+    steps = [{**e, 'measurementRequested': True, 'requestedAction': requested[e['step']]}
+             if e['step'] in requested else e for e in selection.get('steps') or []]
+    record = {'schemaVersion': tool_author.RECORD_SCHEMA, 'kind': tool_author.EPISODE_KIND, 'run': run.root.name,
+              'candidate': None, 'step': None, 'name': 'episode', 'createdUtc': _utc(),
+              'episodeFingerprint': fingerprint, 'specFingerprint': None,
+              'episode': {'gameLog': settings['gameLog'], 'level': source.get('level'), 'seed': source.get('seed'),
+                          'gameStatus': source.get('gameStatus'), 'steps': len(steps),
+                          'decisionSources': sorted({e.get('decisionSource') or 'unknown' for e in steps})},
+              'modelCalled': False, 'executed': False, 'promoted': False, 'missingInputs': []}
+
+    def finish(outcome, reason, **fields):
+        return tool_author.finish_record(directory, record, outcome, reason, **fields)
+
+    if not settings['toolAuthor'].get('enabled', True):
+        return finish('skipped-disabled', 'The Tool Author is disabled (--no-tool-author); no episode call.')
+    earlier = next((e for e in (selection.get('priorExposure') or {}).get('authoredEpisodes') or []
+                    if e.get('episodeFingerprint') == fingerprint), None)
+    if earlier is not None:
+        return finish('skipped-duplicate-episode', f'This episode was already sent to the Tool Author in run '
+                                                   f'{earlier["run"]} ({earlier["outcome"]}).')
+    if not steps:
+        return finish('skipped-no-evidence', 'The episode has no replayed steps to show the Tool Author.')
+    if author is None:
+        return finish('skipped-no-model', 'No author model was provided to this run.')
+    ok, why = budget_ok()
+    if not ok:
+        return finish('skipped-budget', why)
+    picks = tool_author.pick_episode_steps(steps)
+
+    def reset_env(config):
+        env = Match3(config['level'])
+        env.reset(config['seed'])
+        if config.get('moveLimit') is not None:
+            env.moves = config['moveLimit']
+        return env
+
+    try:
+        evidence, contexts = tool_author.episode_evidence(_abs(settings['gameLog']), picks,
+                                                          parameters=policy.load_parameters(), env_factory=reset_env)
+    except (ValueError, OSError, KeyError) as exc:
+        return finish('skipped-no-evidence', f'The episode could not be replayed for evidence: {exc}'[:600])
+    if not evidence:
+        return finish('skipped-no-evidence', 'None of the picked steps was found in the log.')
+    hints = _reviewer_hints(candidates) + tool_spec.measurement_hints(measurements)
+    existing =_existing_tools(selection, candidates)
+    existing += [{'name': f'authored-this-run:{r.get("name")}', 'provides': (r.get('parsed') or {}).get('description')
+                  or ''} for r in (_read_json(p) or {} for p in sorted(run.path('tool-authoring').glob('*/record.json')))
+                 if r.get('outcome') == 'authored']
+    return tool_author.run_episode_author(
+        directory, record, record_path=_rel(directory / 'record.json'), author=author, steps=evidence,
+        contexts=contexts, episode={**record['episode'], 'fingerprint': fingerprint},
+        catalog=explore.tool_catalog(), existing_tools=existing,
+        existing_names=_existing_names(selection, candidates, run), hints=hints, event=run.event)
 
 
 def stage_author(run, models):
@@ -1078,13 +1403,28 @@ def stage_author(run, models):
     candidates = document['candidates']
     author = BudgetedModel(models['author'], run, 'author', 'tool-author') if models.get('author') else None
     known = _authored_fingerprints(run, selection)
+    measurements = measurement_requests(run, selection)
+    if measurements:
+        _write_json(run.path(tool_spec.MEASUREMENTS_FILE), {
+            'createdUtc': _utc(), 'requests': measurements,
+            'note': 'Recorded by the Player, the blind arms or the Strategy Generator. Passed as optional hints to the '
+                    'one episode Tool Author call; nothing is executed or promoted from this list.'})
+    episode_on = _episode_enabled(settings)
+    if episode_on:
+        episode_path, fingerprint = episode_dir(run, _read_json(run.path('source.json')) or {})
+        saved_episode = _read_json(episode_path / 'record.json')
+        episode_pending = (author is not None and settings['toolAuthor'].get('enabled', True)
+                           and (not saved_episode or saved_episode.get('outcome') in tool_author.RETRY_ON_RESUME))
+    else:
+        episode_pending = False
 
-    def budget_ok():
+    def budget_ok(reserve=0):
         budget, cap = run.data['budgets']['author'], run.data.get('callCap')
-        if budget['used'] >= budget['limit']:
-            return False, f'Author call pool exhausted ({budget["used"]}/{budget["limit"]}).'
-        if cap is not None and cap['used'] >= cap['limit']:
-            return False, f'Series model-call cap exhausted ({cap["used"]}/{cap["limit"]}).'
+        note = ' (one call reserved for the episode Tool Author)' if reserve else ''
+        if budget['used'] + reserve >= budget['limit']:
+            return False, f'Author call pool exhausted ({budget["used"]}/{budget["limit"]}){note}.'
+        if cap is not None and cap['used'] + reserve >= cap['limit']:
+            return False, f'Series model-call cap exhausted ({cap["used"]}/{cap["limit"]}){note}.'
         return True, None
 
     counts = {}
@@ -1098,7 +1438,8 @@ def stage_author(run, models):
             run.event('author-skip', f'{candidate["id"]}: reusing the saved Tool Author record ({record["outcome"]}).')
         else:
             record = _author_one(run, candidate, settings=settings, selection=selection, candidates=candidates,
-                                 known=known, author=author, budget_ok=budget_ok)
+                                 known=known, author=author,
+                                 budget_ok=lambda: budget_ok(1 if episode_pending else 0))
             run.event('author-done', f'{candidate["id"]} {record["name"]}: {record["outcome"]} - {record["reason"]}',
                       candidate=candidate['id'])
         if record['outcome'] in tool_author.CALLED and record['outcome'] != 'author-error' \
@@ -1118,8 +1459,30 @@ def stage_author(run, models):
                                     'executed or promoted. Review it before the explicit handoff.')
             _write_json(proposal_path, retained)
     _write_json(run.path('candidates.json'), document)
-    summary.update(status='ran', outcomes=counts, enabled=settings['toolAuthor'].get('enabled', True),
-                   budget=run.data['budgets']['author'])
+    if not episode_on:
+        summary['episode'] = {'outcome': 'not-configured',
+                              'reason': 'Run created before the episode Tool Author existed; no episode call.'}
+    else:
+        if saved_episode and saved_episode.get('outcome') not in tool_author.RETRY_ON_RESUME:
+            record = saved_episode
+            run.event('author-skip', f'episode: reusing the saved Tool Author record ({record["outcome"]}).')
+        else:
+            episode_author = (BudgetedModel(models['author'], run, 'author', 'tool-author-episode')
+                              if author is not None else None)
+            record = _author_episode(run, settings=settings, selection=selection, candidates=candidates,
+                                     author=episode_author, budget_ok=budget_ok, directory=episode_path,
+                                     fingerprint=fingerprint, measurements=measurements)
+            run.event('author-done', f'episode: {record["outcome"]} - {record["reason"]}')
+        summary['episode'] = {'outcome': record['outcome'], 'reason': record['reason'],
+                              'record': _rel(episode_path / 'record.json'), 'name': record.get('name'),
+                              'episodeFingerprint': record.get('episodeFingerprint'),
+                              'sourceFingerprint': record.get('sourceFingerprint')}
+    sensors = tool_spec.write_missing_sensors(run.root, extra=tool_spec.measurement_sensors(measurements))
+    summary.update(status='ran', outcomes=counts, measurementRequests=len(measurements), enabled=settings['toolAuthor'].get('enabled', True),
+                   budget=run.data['budgets']['author'], missingSensors=[s['sensor'] for s in sensors])
+    if sensors:
+        run.event('missing-sensors', f'{len(sensors)} missing-sensor records in {tool_spec.MISSING_SENSORS_FILE}: '
+                                     + ', '.join(s['sensor'] for s in sensors))
 
 
 # --- stage: validate ---------------------------------------------------------------
@@ -1171,9 +1534,18 @@ def _held_out_states(run, selection):
     if selection.get('heldOutStates') is not None:
         steps = selection.get('heldOutSteps') or selection['steps']
         by_step = {e['step']: e for e in steps}
-        return [{'step': h['step'], 'target': states.from_game_log(_abs(h['log']), h['step']),
-                 'entry': by_step[h['step']], 'decisionType': h.get('decisionType'), 'log': h['log']}
-                for h in selection['heldOutStates']]
+        out = []
+        for h in selection['heldOutStates']:
+            if h.get('episode'):  # an explicit recorded human decision; ``step`` is only its number in this run
+                target = states.from_episode(h['episode'], h['episodeStep'], root=_abs(h['episodesDir']))
+                if policy.board_fingerprint(target.env) != h['boardFingerprint']:
+                    raise RunError(f'Held-out state {h["episode"]}:{h["episodeStep"]} changed since selection.')
+            else:
+                target = states.from_game_log(_abs(h['log']), h.get('logStep', h['step']))
+            out.append({'step': h['step'], 'target': target, 'entry': by_step[h['step']],
+                        'decisionType': h.get('decisionType'),
+                        'log': h.get('log') or f'{h["episode"]}:{h["episodeStep"]}'})
+        return out
     log_dir = _abs(run.data['settings']['gameLog'])
     by_step = {e['step']: e for e in selection['steps']}
     return [{'step': step, 'target': states.from_game_log(log_dir, step), 'entry': by_step[step],
@@ -1189,6 +1561,23 @@ def _prompt_probe(held, memory_dir):
                      'strategiesOffered': [s['id'] for s in built['strategies']],
                      'caseRefsOffered': built['caseRefIds']})
     return rows
+
+
+def registration_checks(candidate, strategies, entry):
+    """Provenance and duplicate checks of a new or refined strategy against the memory it enters (no performance gate)."""
+    if candidate['kind'] == 'refine':  # a refinement records its own origin in its change-log entry
+        origin = (entry['changeLog'][-1].get('provenance') or {}).get('origin')
+        proposal = {'kind': 'refine', 'strategy': entry['id'], 'revisedSummary': candidate.get('revisedSummary')}
+    else:
+        origin = (entry.get('provenance') or {}).get('origin')
+        proposal = {'kind': 'propose-strategy', 'strategy': entry['id'], 'summary': entry['summary'],
+                    'rule': entry.get('rule')}
+    novelty = explore.assess_novelty(proposal, strategies, {'tools': []})
+    duplicates = [c['detail'] for c in novelty['checks'] if c['duplicate']]
+    return [{'check': 'provenance-recorded', 'passed': origin in ('human', 'self-play') and bool(entry['caseRefs']),
+             'detail': f'Origin {origin}; case {", ".join(r["id"] for r in entry["caseRefs"]) or "none"}.'},
+            {'check': 'not-a-duplicate', 'passed': not duplicates,
+             'detail': ' '.join(duplicates) or 'Nothing in this memory already states it.'}]
 
 
 def structural_checks(candidate, parent, trial, held_fps, held_probe_old, trial_dir, held, settings, edit):
@@ -1226,11 +1615,16 @@ def structural_checks(candidate, parent, trial, held_fps, held_probe_old, trial_
           else 'Another strategy changed.')
     case = new_cases.get(edit['caseId'])
     provenance = (case or {}).get('provenance', {})
-    linked = (case is not None and provenance.get('step') == candidate['step']
-              and provenance.get('log') is not None
-              and Path(provenance['log']).resolve() == _abs(settings['gameLog']).resolve()
+    origin = candidate.get('origin') or {'kind': 'game-log', 'gameLog': settings['gameLog'], 'step': candidate['step']}
+    if origin['kind'] == 'human-discovery':
+        same_source, where = provenance.get('episode') == origin['episode'], f'episode {origin["episode"]}'
+    else:
+        same_source = (provenance.get('log') is not None
+                       and Path(provenance['log']).resolve() == _abs(origin['gameLog']).resolve())
+        where = 'the source log'
+    linked = (case is not None and provenance.get('step') == origin['step'] and same_source
               and _key(case['action']) == _key(candidate['evidence']['recordedAction']))
-    check('evidence-linked', linked, f'Case {edit["caseId"]} is step {candidate["step"]} of the source log.'
+    check('evidence-linked', linked, f'Case {edit["caseId"]} is step {origin["step"]} of {where}.'
           if linked else 'The linked case does not trace to this candidate\'s source step.')
     leaked = [c['id'] for c in new_cases.cases() if c['provenance'].get('stateFingerprint') in held_fps]
     check('no-held-out-leakage', not leaked, 'No held-out state is stored as a case.' if not leaked
@@ -1245,6 +1639,8 @@ def structural_checks(candidate, parent, trial, held_fps, held_probe_old, trial_
         check('held-out-prompt-bounded', not over,
               f'Prompt chars within x{growth} of the parent on {len(probe)} held-out states'
               + (f'; exceeded at steps {over}' if over else '.'))
+        if candidate.get('changeClass') == 'registration':  # the offered number is capped (strategy_limit); never a registration gate
+            checks[-1].update(passed=True, informational=True)
         offered_before = sum(sid in old_by[r['step']]['strategiesOffered'] for r in probe)
         offered_after = sum(sid in r['strategiesOffered'] for r in probe)
         checks.append({'check': 'held-out-coverage', 'passed': True, 'informational': True,
@@ -1252,6 +1648,8 @@ def structural_checks(candidate, parent, trial, held_fps, held_probe_old, trial_
                                  'held-out states (coverage, not a performance measure).'})
     except ValueError as exc:
         check('held-out-prompt-bounded', False, f'Prompt failed to build: {exc}')
+    if candidate.get('changeClass') == 'registration' and after:
+        checks += registration_checks(candidate, old_strategies, after)
     return checks
 
 
@@ -1387,6 +1785,49 @@ def _comparison_verdict(behavioral):
     return 'improved' if behavioral.get('improvements') and not behavioral.get('fakeModel') else 'inconclusive'
 
 
+def withhold_unsupported(run, behavioral, held, remaining):
+    """Keep archived/carried edits pending (no version, no calls) until they can be compared fairly.
+
+    Each such edit needs ``minFocusedHeldOut`` held-out states of ITS decision
+    type that no earlier comparison of it used, and calls left for them. Two
+    full replacements of one strategy text are never compared together when one
+    of them is archived/carried: the later one would silently undo the other.
+    Returns ``{candidate id: reason}``.
+    """
+    per_state = 2 * (1 + int(policy.load_parameters()['thresholds']['retrieval_rounds']))
+    minimum = max(1, _setting(run, 'minFocusedHeldOut'))
+    boards = [(policy.board_fingerprint(h['target'].env), h.get('decisionType')) for h in held]
+
+    def gated(candidate):
+        return bool(candidate.get('origin') or candidate.get('carriedFrom'))
+
+    types = {c.get('decisionType') for c in behavioral if not gated(c)}
+    rewriting, withheld = {}, {}
+    for candidate in sorted(behavioral, key=_edit_order):  # stable: oldest pending edit first within a group
+        kind, why = candidate.get('decisionType'), None
+        rewrites = candidate['strategy'] if candidate['kind'] == 'refine' and candidate.get('revisedSummary') else None
+        if gated(candidate):
+            used = used_boards([{'attempts': candidate.get('attempts') or []}])
+            fresh = sum(1 for board, held_kind in boards if held_kind == kind and board not in used)
+            needed = per_state * sum(1 for _, held_kind in boards if held_kind in types | {kind})
+            if fresh < minimum:
+                why = f'{fresh} new held-out state(s) of decision type "{kind}" available, {minimum} needed'
+            elif run.data['settings']['behavioralValidation'] and needed > remaining:
+                why = f'the validation budget has {remaining} calls left, up to {needed} needed'
+        earlier = rewriting.get(rewrites)
+        if why is None and earlier is not None and (gated(candidate) or gated(earlier)):
+            why = f'{earlier["id"]} already replaces the text of {rewrites} in this run'
+        if why is None:
+            types.add(kind)
+            if rewrites:
+                rewriting.setdefault(rewrites, candidate)
+            continue
+        withheld[candidate['id']] = why
+        candidate.update(status='pending-comparison', withheld=True,
+                         reason=f'Kept pending, not compared: {why}. A later run in this memory chain retries it.')
+    return withheld
+
+
 def stage_validate(run, models):
     settings = run.data['settings']
     selection = _read_json(run.path('selection.json'))
@@ -1421,15 +1862,30 @@ def stage_validate(run, models):
     for candidate in eligible:  # classify each edit against the parent memory
         try:
             trial, _ = apply(candidate, parent)
-            candidate['changeClass'] = explore.change_class(strategy_diff(parent[0], trial[0]))
+            change = explore.change_class(strategy_diff(parent[0], trial[0]))
+            candidate['changeClass'] = 'registration' if change == 'behavioral' and registers(settings, candidate) \
+                else change
         except (ValueError, KeyError, TypeError) as exc:
             candidate.update(status='rejected', reason=f'Edit could not be applied: {exc}', changeClass=None,
                              validation={'checks': [{'check': 'apply', 'passed': False, 'detail': str(exc)}]})
 
-    def validate_layer(change_class, start):
-        staged, passed = start, []
-        for candidate in eligible:
-            if candidate.get('changeClass') != change_class:
+    validator = BudgetedModel(models['validation'], run, 'validation', 'held-out-validation')
+    withheld = withhold_unsupported(run, [c for c in eligible if c.get('changeClass') == 'behavioral'], held,
+                                    validator.remaining())
+
+    def validate_layer(change_class, start, probe):
+        registration = change_class == 'registration'
+        staged, passed, replaced = start, [], {}
+        for candidate in sorted(eligible, key=_edit_order) if registration else eligible:
+            if candidate.get('changeClass') != change_class or candidate['id'] in withheld:
+                continue
+            replaces = candidate['kind'] == 'refine' and bool(candidate.get('revisedSummary'))
+            conflict = _edit_conflict(candidate, staged[0]) if registration and replaces else None
+            if conflict:  # two full replacements of one text: the first stands, the other is never applied on top
+                winner = replaced.get(candidate['strategy'])
+                candidate.update(status='superseded', reason='Not registered: ' + (
+                    f'{winner} already replaced the text of {candidate["strategy"]} in this run, and this refinement '
+                    'was written for the earlier text. It needs a new review.' if winner else f'{conflict}.'))
                 continue
             try:
                 trial, edit = apply(candidate, staged)
@@ -1438,7 +1894,7 @@ def stage_validate(run, models):
                                  validation={'checks': [{'check': 'apply', 'passed': False, 'detail': str(exc)}]})
                 continue
             trial_dir = _save_memory(scratch / candidate['id'], *trial)
-            checks = structural_checks(candidate, staged, trial, held_fps, probe_old, trial_dir, held, settings, edit)
+            checks = structural_checks(candidate, staged, trial, held_fps, probe, trial_dir, held, settings, edit)
             failed = [c['check'] for c in checks if not c['passed']]
             candidate['edit'] = edit
             candidate['validation'] = {'checks': checks, 'failed': failed}
@@ -1449,53 +1905,69 @@ def stage_validate(run, models):
                 candidate['diff'] = strategy_diff(staged[0], trial[0])
                 staged = trial
                 passed.append(candidate['id'])
+                if registration:  # registered is not verified: say which check, if any, tests this text per board
+                    candidate['mechanics'] = trial[0].get(candidate['strategy']).get('verifier') or verifiers.UNVERIFIED
+                if replaces:
+                    replaced.setdefault(candidate['strategy'], candidate['id'])
         return staged, passed
 
-    case_staged, case_passed = validate_layer('case-only', parent)
-    behavioral_staged, behavioral_passed = validate_layer('behavioral', case_staged)
+    case_staged, case_passed = validate_layer('case-only', parent, probe_old)
+    new_staged, new_passed = validate_layer('registration', case_staged, probe_old)
+    # A rewrite is measured against the memory it would replace, which already offers the registered strategies.
+    probe_new = _prompt_probe(held, _save_memory(scratch / 'registered', *new_staged)) if new_passed else probe_old
+    behavioral_staged, behavioral_passed = validate_layer('behavioral', new_staged, probe_new)
     shutil.rmtree(scratch, ignore_errors=True)
     for stale in sorted(run.path('memory').glob('v[0-9][0-9][0-9]')):  # from an interrupted earlier attempt
         if stale.name != 'v000' and (_read_json(stale / 'meta.json') or {}).get('status') in (None, 'staged'):
             shutil.rmtree(stale)
-    number, layers = 1, {}
-    for name, stores, passed, base, base_name in (
-            ('caseOnly', case_staged, case_passed, parent, 'v000'),
-            ('behavioralEdits', behavioral_staged, behavioral_passed, case_staged, None)):
+    number, base_name, layers = 1, 'v000', {}
+    for name, change_class, stores, passed, base in (
+            ('caseOnly', 'case-only', case_staged, case_passed, parent),
+            ('registered', 'registration', new_staged, new_passed, case_staged),
+            ('behavioralEdits', 'behavioral', behavioral_staged, behavioral_passed, new_staged)):
         if not passed:
             layers[name] = {'version': None, 'candidates': []}
             continue
         version = f'v{number:03d}'
         number += 1
-        base_name = base_name or (layers['caseOnly']['version'] or 'v000')
         directory = _save_memory(run.path('memory', version), *stores)
         _write_json(directory / 'meta.json', {
             'version': version, 'status': 'staged', 'parent': base_name, 'createdUtc': _utc(),
-            'changeClass': 'case-only' if name == 'caseOnly' else 'behavioral', 'candidates': passed,
-            'diff': strategy_diff(base[0], stores[0])})
+            'changeClass': change_class, 'candidates': passed, 'diff': strategy_diff(base[0], stores[0])})
         layers[name] = {'version': version, 'parent': base_name, 'candidates': passed}
-    passed = case_passed + behavioral_passed
+        base_name = version  # each layer builds on the previous one
+    passed = case_passed + new_passed + behavioral_passed
     result = {'createdUtc': _utc(), 'heldOut': [i['step'] for i in held],
               'heldOutStates': [{'step': i['step'], 'decisionType': i.get('decisionType'), 'log': i['log']}
                                 for i in held],
-              'heldOutPromptParent': probe_old, 'passedCandidates': passed, **layers}
+              'heldOutPromptParent': probe_old, 'passedCandidates': passed, 'withheld': withheld, **layers}
     if layers['behavioralEdits']['version']:
         focus = [c['decisionType'] for c in eligible if c['id'] in behavioral_passed and c.get('decisionType')]
-        model = BudgetedModel(models['validation'], run, 'validation', 'held-out-validation')
         result['behavioral'] = behavioral_check(
             run, held, run.path('memory', layers['behavioralEdits']['parent']),
-            run.path('memory', layers['behavioralEdits']['version']), model, focus_types=focus)
+            run.path('memory', layers['behavioralEdits']['version']), validator, focus_types=focus)
+    elif new_passed:
+        result['behavioral'] = {'status': 'not-needed', 'reason': 'New and refined strategies are registered without '
+                                                                  'a comparison.'}
     elif passed:
         result['behavioral'] = {'status': 'not-needed', 'reason': 'Only case-only edits passed; they change no '
                                                                   'strategy text or conditions.'}
     else:
         result['behavioral'] = {'status': 'unavailable', 'reason': 'No candidate passed the structural checks.'}
+    if new_passed and settings.get('compareRegistered'):
+        focus = [c['decisionType'] for c in eligible if c['id'] in new_passed and c.get('decisionType')]
+        result['registrationComparison'] = {**behavioral_check(
+            run, held, run.path('memory', layers['registered']['parent']),
+            run.path('memory', layers['registered']['version']), validator, focus_types=focus),
+            'reportOnly': 'This comparison never decides whether a new or refined strategy is registered.'}
     baseline = memory_module.describe(None)
     recorded = _read_json(run.path('source.json'))['baselineSha256']
     result['baselineUnchanged'] = (baseline['strategiesSha256'] == recorded['strategies']
                                    and baseline['casesSha256'] == recorded['cases'])
     _write_json(run.path('validation.json'), result)
     _write_json(run.path('candidates.json'), document)
-    run.data['stages']['validate']['summary'] = {'passed': passed, 'behavioral': result['behavioral']['status'],
+    run.data['stages']['validate']['summary'] = {'passed': passed, 'registered': new_passed,
+                                                 'behavioral': result['behavioral']['status'],
                                                  'baselineUnchanged': result['baselineUnchanged']}
 
 
@@ -1513,17 +1985,41 @@ def stage_activate(run):
     else:  # validation written before layering: every passed edit is one behavioral version
         case_layer = {'version': None, 'candidates': []}
         edit_layer = {'version': 'v001' if passed else None, 'parent': 'v000', 'candidates': passed}
-    case_version, edit_version = case_layer['version'], edit_layer['version']
+    new_layer = validation.get('registered') or {'version': None, 'candidates': []}  # absent in older validations
+    case_version, new_version, edit_version = case_layer['version'], new_layer['version'], edit_layer['version']
+    names = {c['id']: c.get('strategy') for c in document['candidates']}
+    new_names = list(dict.fromkeys(names.get(i) for i in new_layer['candidates']))
+    refined = {c.get('strategy') for c in document['candidates']
+               if c['id'] in new_layer['candidates'] and c.get('kind') == 'refine'}
     verdict = _comparison_verdict(behavioral) if edit_version else None
-    active = case_version or 'v000'
+    active = new_version or case_version or 'v000'
     case_note = (f' Case-only edits ({", ".join(case_layer["candidates"])}) are active as {case_version}.'
                  if case_version else '')
+    if new_version:
+        case_note += (f' New or refined strategies ({", ".join(new_names)}) are registered in {new_version} as hypotheses; '
+                      'registration makes no claim of improved play.')
     decision = {'decidedUtc': _utc(), 'parent': 'v000', 'caseOnlyVersion': case_version,
+                'registeredVersion': new_version, 'registeredStrategies': new_names,
+                'refinedStrategies': [name for name in new_names if name in refined],
                 'behavioralVersion': edit_version, 'comparison': verdict,
                 'comparisonStatus': behavioral.get('status') if edit_version else None}
-    if not passed:
+    if validation.get('registrationComparison'):  # reporting only
+        compared = validation['registrationComparison']
+        decision['registrationComparison'] = {
+            'status': compared['status'], 'verdict': compared.get('verdict'),
+            'why': compared.get('why') or compared.get('reason'), 'fakeModel': compared.get('fakeModel', False)}
+    withheld = validation.get('withheld') or {}
+    waiting = 'Waiting for evidence: ' + '; '.join(f'{i}: {why}' for i, why in withheld.items()) + '.'
+    if not passed and withheld:
+        decision.update(outcome='pending', reason=f'The parent memory stays active. {waiting}')
+        edit_status = None
+    elif not passed:
         decision.update(outcome='no-change', reason='No candidate edit passed validation; the parent memory stays '
                                                     'active.')
+        edit_status = None
+    elif not edit_version and new_version:
+        decision.update(outcome='registered', reason='New or refined strategies passed the structural, provenance and '
+                                                     'duplicate checks; no comparison is required.' + case_note)
         edit_status = None
     elif not edit_version:
         decision.update(outcome='adopted', reason='Only case-only edits passed structural checks; they change no '
@@ -1537,13 +2033,18 @@ def stage_activate(run):
     elif verdict == 'improved':
         active = edit_version
         decision.update(outcome='adopted', reason='Behavioral edits passed structural checks and the focused paired '
-                                                  'held-out comparison improved: ' + behavioral.get('why', '') + '.')
+                                                  'held-out comparison improved: ' + behavioral.get('why', '') + '.'
+                                                  + (case_note if new_version else ''))
         edit_status = 'adopted'
     else:
         why = behavioral.get('why') or behavioral.get('reason') or 'the comparison was inconclusive'
         decision.update(outcome='pending', reason=f'Behavioral edits kept PENDING in {edit_version} (not active): '
                                                   f'{why}.' + case_note)
         edit_status = 'pending-comparison'
+    if withheld:
+        decision['withheld'] = withheld
+        if passed:
+            decision['reason'] += ' ' + waiting
     decision['active'] = active
     if verdict == 'improved' and behavioral.get('status') == 'ran' and not behavioral.get('fakeModel'):
         decision['measuredImprovement'] = ('Focused held-out paired comparison: '
@@ -1551,6 +2052,8 @@ def stage_activate(run):
     else:
         decision['measuredImprovement'] = None
         decision['improvementNote'] = 'No measured improvement is claimed: ' + (
+            'a registered strategy is a hypothesis, not a measured result.' if new_version and not edit_version else
+            'pending edits still need held-out evidence.' if withheld and not edit_version else
             'no behavioral edit needed a comparison.' if not edit_version else
             'the held-out comparison used the offline fake model.' if behavioral.get('fakeModel') else
             f'the held-out comparison did not run ({behavioral.get("status")}: {behavioral.get("reason")}).'
@@ -1558,11 +2061,15 @@ def stage_activate(run):
     for candidate in document['candidates']:
         if candidate['id'] in case_layer['candidates']:
             candidate['status'] = 'adopted'
+        elif candidate['id'] in new_layer['candidates']:
+            candidate.update(status='registered', reason=f'Registered in {new_version} after structural, provenance '
+                                                         'and duplicate checks; not measured, so a hypothesis.')
         elif candidate['id'] in edit_layer['candidates']:
             candidate['status'] = {'adopted': 'adopted', 'rejected': 'rejected'}.get(edit_status, edit_status)
             if edit_status != 'adopted':
                 candidate['reason'] = decision['reason']
     for version, status in ((case_version, 'active' if active == case_version else 'adopted'),
+                            (new_version, 'active' if active == new_version else 'registered'),
                             (edit_version, {'adopted': 'active', 'rejected': 'rejected',
                                             'pending-comparison': 'pending'}.get(edit_status))):
         if not version:
@@ -1580,7 +2087,8 @@ def stage_activate(run):
 
 # --- orchestration -----------------------------------------------------------------
 
-def run_pipeline(run, models=None):
+def run_pipeline(run, models=None, *, stop_before=None):
+    """Run every unfinished stage; ``stop_before`` pauses the run there (``--resume`` continues)."""
     models = models or make_models(run.data['settings'])
     with run_lock(run):
         run.data.setdefault('modelsUsed', []).append({'utc': _utc(), **{role: m.config() for role, m in models.items()}})
@@ -1589,7 +2097,17 @@ def run_pipeline(run, models=None):
                  ('review', lambda: stage_review(run, models)), ('candidates', lambda: stage_candidates(run)),
                  ('author', lambda: stage_author(run, models)),
                  ('validate', lambda: stage_validate(run, models)), ('activate', lambda: stage_activate(run)))
+        if run.data['settings'].get('ingest'):  # archived discovery proposals replace the first stages
+            import llm_v2_ingest
+            archived = llm_v2_ingest.STAGE_ACTIONS
+            steps = tuple((name, partial(archived[name], run) if name in archived else action)
+                          for name, action in steps)
         for name, action in steps:
+            if name == stop_before and not run.done(name):
+                run.data['status'] = 'paused'
+                run.save()
+                run.event('paused', f'Stopped before {name}. Continue with --resume {_rel(run.root)}')
+                return run
             if run.done(name):
                 run.event('stage-skip', f'{name} already done; reusing its records.', stage=name)
                 continue
@@ -1635,16 +2153,25 @@ def settings_from_args(args):
     if parent and parent != memory_module.BASELINE:
         memory_module.resolve(_abs(parent))  # validate now (a run dir needs an active version)
         parent = _rel(_abs(parent))
+    # Extra validation calls only where a parent chain can hold pending edits to retry.
+    retry_states = args.pending_held_out if args.rounds or parent not in (None, memory_module.BASELINE) else 0
+    max_cases, derived = args.max_cases, []
+    if args.all_moves:  # upper bound until the select stage knows the actual steps
+        max_cases = len(_step_files(_abs(args.game_log))) if args.game_log else args.play_decisions
+        derived = [pool for pool, value in (('review', args.max_review_calls), ('arms', args.max_arm_calls))
+                   if value is None]
     return {
         'gameLog': _rel(_abs(args.game_log)) if args.game_log else None, 'play': play,
-        'parentMemory': parent, 'maxCases': args.max_cases, 'heldOut': args.held_out,
+        'parentMemory': parent, 'maxCases': max_cases, 'heldOut': args.held_out,
+        'allMoves': args.all_moves, 'derivedBudgets': derived,
         'humanNotes': _parse_notes(args), 'rollouts': args.rollouts, 'alternatives': args.alternatives,
         'behavioralValidation': not args.no_behavioral_validation, 'maxPromptGrowth': args.max_prompt_growth,
+        'registerStrategies': True, 'registerRefinements': True, 'compareRegistered': args.compare_registered,
         'fake': args.fake, 'exploreFraction': args.explore_fraction, 'exploreSeed': args.explore_seed,
         'riskMoves': args.risk_moves, 'heldOutLog': _rel(_abs(args.held_out_log)) if args.held_out_log else None,
         'minFocusedHeldOut': args.min_focused_held_out, 'pairedRollouts': args.paired_rollouts,
-        'minPairedEffect': args.min_paired_effect,
-        'toolAuthor': {'enabled': not args.no_tool_author},
+        'minPairedEffect': args.min_paired_effect, 'pendingHeldOut': args.pending_held_out,
+        'toolAuthor': {'enabled': not args.no_tool_author, 'episode': True},
         'reviewMode': REVIEW_MODE,
         'models': {'decision': _model_spec(args.decision_model, args.decision_effort, args.timeout),
                    'arms': _model_spec(args.decision_model, args.decision_effort, args.timeout),
@@ -1654,11 +2181,11 @@ def settings_from_args(args):
         'budgets': {'play': args.max_play_calls if args.max_play_calls is not None
                     else (args.play_decisions * (1 + rounds) if args.play else 0),
                     'arms': args.max_arm_calls if args.max_arm_calls is not None
-                    else len(paired.ARMS) * args.max_cases * (1 + rounds),
-                    'review': args.max_review_calls if args.max_review_calls is not None else args.max_cases,
+                    else len(paired.ARMS) * max_cases * (1 + rounds),
+                    'review': args.max_review_calls if args.max_review_calls is not None else max_cases,
                     'validation': args.max_validation_calls if args.max_validation_calls is not None
-                    else 2 * args.held_out * (1 + rounds),
-                    'author': 0 if args.no_tool_author else (1 if args.max_author_calls is None
+                    else 2 * (args.held_out + retry_states) * (1 + rounds),
+                    'author': 0 if args.no_tool_author else (AUTHOR_DEFAULT_CALLS if args.max_author_calls is None
                                                              else args.max_author_calls)},
     }
 
@@ -1734,6 +2261,9 @@ def _round_record(entry, run):
                  pendingVersion=activation.get('behavioralVersion') if activation.get('outcome') == 'pending' else None,
                  trainingTypes=(selection.get('exploration') or {}).get('pickedTypes'),
                  coverageGaps=selection.get('coverageGaps'),
+                 pendingEdits=[c.get('lineage') or f'{run.root.name}:{c["id"]}' for c in
+                               (_read_json(run.path('candidates.json')) or {}).get('candidates', [])
+                               if c.get('status') == 'pending-comparison'],
                  modelCalls={k: v['used'] for k, v in run.data['budgets'].items()},
                  gameStatus=(_read_json(run.path('source.json')) or {}).get('gameStatus'), finishedUtc=_utc())
 
@@ -1811,11 +2341,18 @@ def build_parser():
     parser.add_argument('--parent-memory', help='"baseline", a memory version dir, or a previous learning run '
                                                 '(default: the memory recorded in the game log, else baseline).')
     parser.add_argument('--max-cases', type=int, default=3, help='Training cases to review (default 3).')
+    parser.add_argument('--all-moves', action='store_true',
+                        help='Review every logged step, also those without a signal (--max-cases is ignored). Skips '
+                             'boards reviewed earlier in the parent chain. Arm and review budgets follow the actual '
+                             'selection unless set; explicit budgets and the series cap limit the steps, and a '
+                             'follow-up run with this run as --parent-memory reviews the rest. Held-out states come '
+                             'only from --held-out-log.')
     parser.add_argument('--held-out', type=int, default=3, help='Held-out validation states (default 3).')
     parser.add_argument('--human-note', action='append', metavar='STEP=TEXT', help='Human disagreement note.')
     parser.add_argument('--human-action', action='append', metavar='STEP=JSON', help='Human-preferred legal action.')
     parser.add_argument('--human-notes', metavar='FILE', help='JSON {step: {"text", "preferredAction"}}.')
     parser.add_argument('--level', default='royal-kingdom-48', help='--play level.')
+    states.add_include_level(parser)
     parser.add_argument('--seed', default='llm-v2-learn-001', help='--play seed.')
     parser.add_argument('--move-limit', type=int, default=None, help='--play move budget override.')
     parser.add_argument('--play-decisions', type=int, default=20, help='--play decision limit (default 20).')
@@ -1833,6 +2370,9 @@ def build_parser():
                         help='Held-out validation call budget (default 2 x held-out x calls per decision).')
     parser.add_argument('--no-behavioral-validation', action='store_true',
                         help='Skip the held-out model comparison (structural checks still run).')
+    parser.add_argument('--compare-registered', action='store_true',
+                        help='Also compare newly registered and refined strategies on held-out states, within the '
+                             'validation budget. Reporting only: it never decides registration.')
     parser.add_argument('--max-prompt-growth', type=float, default=1.25,
                         help='Max held-out initial-prompt growth factor vs. the parent (default 1.25).')
     parser.add_argument('--rollouts', type=int, default=2, help='Training rollouts per reviewed candidate.')
@@ -1847,11 +2387,14 @@ def build_parser():
     explore_group.add_argument('--held-out-log', help='Separate completed play log to draw held-out states from.')
     explore_group.add_argument('--min-focused-held-out', type=int, default=DEFAULTS['minFocusedHeldOut'],
                                help='Focused held-out states needed for a behavioral comparison (default 2).')
+    explore_group.add_argument('--pending-held-out', type=int, default=DEFAULTS['pendingHeldOut'],
+                               help='Extra held-out states per run for retrying pending edits of the parent chain '
+                                    '(default 2; 0 disables the reservation).')
     explore_group.add_argument('--paired-rollouts', type=int, default=DEFAULTS['pairedRollouts'],
                                help='Common refill samples per paired held-out comparison (default 4).')
     explore_group.add_argument('--min-paired-effect', type=float, default=DEFAULTS['minPairedEffect'],
                                help='Mean paired goal delta needed to call a comparison improved (default 0.5).')
-    author_group = parser.add_argument_group('conditional Tool Author (novel, supported toolSpecs only)')
+    author_group = parser.add_argument_group('Tool Author (one episode call per run + novel, supported toolSpecs)')
     author_group.add_argument('--author-model', default=tool_author.AUTHOR_MODEL,
                               help=f'Tool Author model ({tool_author.AUTHOR_MODEL}).')
     author_group.add_argument('--author-effort', default=tool_author.AUTHOR_EFFORT,
@@ -1859,9 +2402,11 @@ def build_parser():
     author_group.add_argument('--author-timeout', type=int, default=tool_author.AUTHOR_TIMEOUT,
                               help='Tool Author CLI timeout (seconds).')
     author_group.add_argument('--max-author-calls', type=int,
-                              help='Tool Author call pool per run (default 1; counted in --max-series-calls).')
+                              help=f'Tool Author call pool per run (default {AUTHOR_DEFAULT_CALLS}: one episode call '
+                                   'plus one reviewer-requested call; the episode call is reserved first; counted '
+                                   'in --max-series-calls).')
     author_group.add_argument('--no-tool-author', action='store_true',
-                              help='Record eligibility only; never call the Tool Author.')
+                              help='Record eligibility and skip provenance only; never call the Tool Author.')
     series_group = parser.add_argument_group('multi-round series (opt-in, with --play)')
     series_group.add_argument('--rounds', type=int, help='Play and learn N rounds; each uses the previous active '
                                                          'memory on a new seeded game.')
@@ -1881,6 +2426,8 @@ def main(argv=None, models=None):
     if args.list:
         print(json.dumps(list_runs(), indent=2))
         return None
+    if args.all_moves and (args.resume or args.resume_series):
+        parser.error('--all-moves is fixed when a run is created; a resumed run keeps its own selection mode.')
     if args.resume_series:
         try:
             path = series_path(args.resume_series)
@@ -1897,6 +2444,8 @@ def main(argv=None, models=None):
                 run.event('budget', f'{pool} call budget ignored on resume: this run has no {pool} pool.')
             elif value is not None:
                 run.data['budgets'][pool]['limit'] = value
+                if pool in (run.data['settings'].get('derivedBudgets') or []):
+                    run.data['settings']['derivedBudgets'].remove(pool)  # now explicit: selection must keep it
                 run.event('budget', f'{pool} call budget set to {value} on resume.')
         run.event('resume', f'Resuming run {run.root.name} (was {run.data["status"]}).')
     else:
@@ -1908,9 +2457,9 @@ def main(argv=None, models=None):
         if args.run_name and not re.fullmatch(r'[a-z0-9-]{1,40}', args.run_name):
             parser.error('--run-name may contain lowercase letters, digits and dashes only.')
         if not 0 <= args.explore_fraction <= 1 or args.risk_moves < 0 or args.min_focused_held_out < 1 \
-                or args.paired_rollouts < 1 or args.min_paired_effect < 0:
+                or args.paired_rollouts < 1 or args.min_paired_effect < 0 or args.pending_held_out < 0:
             parser.error('--explore-fraction must be in [0, 1]; --risk-moves >= 0; --min-focused-held-out and '
-                         '--paired-rollouts >= 1; --min-paired-effect >= 0.')
+                         '--paired-rollouts >= 1; --min-paired-effect and --pending-held-out >= 0.')
         if args.rounds is None and (args.round_seeds or args.max_series_calls is not None):
             parser.error('--round-seeds and --max-series-calls need --rounds.')
         if args.rounds is not None:
@@ -1925,14 +2474,12 @@ def main(argv=None, models=None):
             if args.max_series_calls is not None and args.max_series_calls < 1:
                 parser.error('--max-series-calls must be positive.')
         try:
-            if args.held_out_log:
-                check_log(_abs(args.held_out_log))
+            refuse_excluded_levels(args.include_level, level=args.level if args.play else None,
+                                   logs=(args.game_log, args.held_out_log))  # also checks that the logs are complete
             if args.rounds is not None:
                 series = create_series(args, args.run_name)
             else:
                 settings = settings_from_args(args)
-                if args.game_log:
-                    check_log(_abs(args.game_log))
         except (ValueError, RunError, json.JSONDecodeError) as exc:
             parser.error(str(exc))
         if args.rounds is not None:
@@ -1970,4 +2517,5 @@ def _series_main(path, models):
 
 
 if __name__ == '__main__':
+    sys.modules.setdefault('llm_v2_learn', sys.modules['__main__'])  # llm_v2_ingest must share this module
     main()

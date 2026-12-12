@@ -66,7 +66,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 from match3 import Match3, canonical_action  # noqa: E402
 from agents.match3.helpers import Match3Features  # noqa: E402
-from agents.match3.llm_v2 import policy, tools, plugins, prompt as prompt_module  # noqa: E402
+from agents.match3.llm_v2 import claims, policy, tools, plugins, prompt as prompt_module, verifiers  # noqa: E402
 from agents.match3.llm_v2 import cases as cases_module  # noqa: E402
 from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
 from agents.match3.llm_v2.strategies import StrategyStore, CASE_TAGS  # noqa: E402
@@ -74,6 +74,8 @@ from agents.match3.llm_common import detector_codegen as codegen  # noqa: E402  
 from agents.match3.llm_common.model import ClaudeModel, ModelError, DEFAULT_MODEL  # noqa: E402
 import llm_v2_paired as paired  # noqa: E402
 import llm_v2_states as states  # noqa: E402
+import llm_v2_strategy_generator as generator  # noqa: E402
+import llm_v2_tool_spec as tool_spec  # noqa: E402
 
 PROPOSALS_DIR = ROOT / 'backend' / 'agents' / 'match3' / 'llm_v2' / 'proposals'
 APPROVED_DIR = ROOT / 'backend' / 'agents' / 'match3' / 'llm_v2' / 'approved'
@@ -226,7 +228,7 @@ def draft(name, *, description=None, applicability=None):
 
 def _sample_contexts(limit=400):
     samples = []
-    for level in ('pilot', 'candy-46-royal', 'royal-kingdom-69', 'royal-kingdom-48'):
+    for level in ('pilot', 'royal-kingdom-69', 'royal-kingdom-48', 'royal-kingdom-64'):
         for seed in range(3):
             env = Match3(level)
             env.reset(f'training-sample:{level}:{seed}')
@@ -524,10 +526,13 @@ def stage_authored(record_path, *, yes=False, name=None):
                            for f in fixtures):
         raise SystemExit('Authored fixtures are missing or malformed.')
     provenance = {'source': 'llm-v2-learning tool author', 'run': record.get('run'),
+                  'kind': record.get('kind', 'candidate'), 'episodeFingerprint': record.get('episodeFingerprint'),
+                  'evidenceRefs': (record.get('answer') or {}).get('evidenceRefs'),
                   'candidate': record.get('candidate'), 'step': record.get('step'), 'record': str(record_path),
                   'specFingerprint': record.get('specFingerprint'), 'sourceFingerprint': fingerprint,
                   'model': (record.get('model') or {}).get('model'), 'effort': (record.get('model') or {}).get('effort'),
-                  'toolSpec': (record.get('spec') or {}).get('toolSpec')}
+                  'toolSpec': (record.get('spec') or {}).get('toolSpec'),
+                  'runtimeDependency': record.get('runtimeDependency')}
     body = _proposal_body(name, record['parsed'], source, fixtures=fixtures, provenance=provenance)
     if plugins.ast_gate(body):
         raise SystemExit('The assembled proposal file fails the AST gate; nothing staged.')
@@ -538,6 +543,8 @@ def stage_authored(record_path, *, yes=False, name=None):
     target.write_text(body, encoding='utf8')
     print(f'Staged authored proposal: {target}\nSource fingerprint: {fingerprint}\nNOT executed. Next: '
           f'--validate {name}, then --promote {name} --weight-key <key> --reviewer <name> --yes.')
+    if record.get('runtimeDependency'):
+        print(f'RUNTIME DEPENDENCY: {record["runtimeDependency"]["note"]}')
     return target
 
 
@@ -715,6 +722,17 @@ REVIEW_TASK = (
     '"tag": "supporting|counterexample|uncertain", "summary": "<one sentence>"}}'
 )
 
+# Synthesis-only addition (shared guidance + where training reviews record the grounding).
+REVIEW_GROUNDING = (
+    paired.EXPLORATION_GUIDANCE + '\n'
+    'For refine, propose-strategy or propose-detector, add to the proposal "grounding": {"overlookedAction": '
+    '<actionId or action exactly as given in the packet>, "evidence": "<packet values showing it was better>", '
+    '"trigger": "<when the lesson applies>", "nearNegative": "<similar board where it must not apply>"}.\n'
+    'A propose-detector also needs "name": "<snake_case identifier>" and ' + tool_spec.TOOL_SPEC_FORMAT + '.\n'
+    + generator.GENERATOR_TASK
+)
+GROUNDING_TEXT = ('evidence', 'trigger', 'nearNegative')
+
 
 def _validate_review(choice, strategy_ids):
     if not isinstance(choice, dict):
@@ -754,11 +772,35 @@ def _validate_review(choice, strategy_ids):
                        if k in proposal}
     # Optional structured novelty decision / tool specification (learning runs).
     # Kept only when well-formed; the learning orchestrator re-checks them.
+    # ``toolSpec.inputs`` may be a list of names or text; both become one form with the names kept.
     for key in ('novelty', 'toolSpec'):
         value = proposal.get(key)
+        inputs = {}
+        if key == 'toolSpec' and isinstance(value, dict):
+            value = tool_spec.normalize_tool_spec(value)
+            inputs = {k: value[k] for k in ('inputs', 'inputFields', 'inputsProblem') if k in value}
+            if 'inputFields' not in inputs and isinstance(inputs.get('inputs'), str):
+                inputs['inputs'] = inputs['inputs'][:600]
+            value = {k: v for k, v in value.items() if k not in inputs}
         if isinstance(value, dict) and all(isinstance(v, (str, list)) for v in value.values()):
-            out['proposal'][key] = {str(k)[:40]: (v[:600] if isinstance(v, str) else [str(i)[:200] for i in v][:8])
-                                    for k, v in list(value.items())[:8]}
+            out['proposal'][key] = {**inputs, **{
+                str(k)[:40]: (v[:600] if isinstance(v, str) else [str(i)[:200] for i in v][:8])
+                for k, v in list(value.items())[:8]}}
+    # Optional grounding (overlooked alternative, trigger, near-negative); older replies omit it.
+    grounding = proposal.get('grounding')
+    if isinstance(grounding, dict):
+        action = grounding.get('overlookedAction')
+        kept = {k: grounding[k].strip()[:400] for k in GROUNDING_TEXT
+                if isinstance(grounding.get(k), str) and grounding[k].strip()}
+        if (type(action) is int or isinstance(action, (dict, str))) and action not in ('', {}):
+            kept['overlookedAction'] = action if not isinstance(action, str) else action[:200]
+        if kept:
+            out['proposal']['grounding'] = kept
+    # Optional Strategy Generator part; replies without it (or with a malformed one) keep their old meaning.
+    generated = generator.parse(choice.get(generator.KEY))
+    if generated:
+        out[generator.KEY] = generated
+        generator.apply_to_proposal(out['proposal'], generated)
     return out
 
 
@@ -768,7 +810,7 @@ def second_stage(model, packet, strategy_ids, extra_task=None, validator=None):
     ``validator(choice)`` (paired reviews) validates the extra part of the
     answer; its result is kept under ``review['paired']``.
     """
-    task = REVIEW_TASK + ('\n' + extra_task if extra_task else '')
+    task = REVIEW_TASK + '\n' + REVIEW_GROUNDING + ('\n' + extra_task if extra_task else '')
     text = task + '\n\n' + json.dumps({'REVIEW': packet}, separators=(',', ':'), default=str)
     completion = None
     try:
@@ -996,19 +1038,22 @@ def review_target(target, *, model=None, review_model=None, blind=None, rollouts
 
     # STAGE 2 — model review of the revealed packet (validated; else derived).
     strategy_ids = {s['id'] for s in strategy_store.strategies()}
+    compared = [index for index, row in enumerate(evidence['rows']) if any(row is c for c in candidates)]
     packet = {
         'blindDecision': {'action': blind['action'], 'route': derived['agentRoute'],
                           'rationale': blind['rationale'], 'strategies': blind['strategies'],
-                          'caseRefsFetched': blind['caseRefsFetched']},
+                          'caseRefsFetched': blind['caseRefsFetched'], **claims.withheld(blind)},
         'revealed': {'recordedAction': recorded, 'recordedRationale': target.recorded_rationale,
                      'source': meta['source']},
         'board': {k: evidence['board'][k] for k in ('activeGoals', 'movesLeft', 'goals')},
         'candidates': list(outcomes.values()),
         'relatedCases': consulted,
-        'strategies': [{'id': s['id'], 'version': s['version'], 'summary': s['summary']}
+        'strategies': [{'id': s['id'], 'version': s['version'], 'summary': s['summary'],
+                        **({'rule': s['rule']} if s.get('rule') else {})}
                        for s in strategy_store.strategies()],
         'derived': {k: derived[k] for k in ('verdict', 'applicabilityText', 'decisionImpactText',
                                             'exceptions', 'proposal', 'ruleRoute')},
+        'verifierChecks': verifiers.review_view(evidence, strategy_store.strategies(), compared),
     }
     packet.update(extra_packet or {})
     validator = None
@@ -1023,10 +1068,14 @@ def review_target(target, *, model=None, review_model=None, blind=None, rollouts
         'verdict': derived['verdict'], 'applicability': derived['applicabilityText'],
         'decisionImpact': derived['decisionImpactText'], 'exceptions': derived['exceptions'],
         'proposal': derived['proposal']}
+    generator.link(final, evidence, env)
 
     case_action = recorded if recorded is not None else blind['action']
     case_outcome = outcomes[key(case_action)]
     reference_row = recorded_row or agent_row
+    if final['proposal'].get('verifier'):  # does the named check hold for the very move the strategy came from?
+        index = next(i for i, row in enumerate(evidence['rows']) if row is reference_row)
+        final['proposal']['verifierAtCase'] = verifiers.check(evidence, final['proposal']['verifier'], index)
     proposed_case = {
         'provenance': {'source': meta['source'], 'episode': meta.get('episode'), 'step': meta.get('step'),
                        'log': meta.get('log'), 'actor': meta.get('actor'), 'level': meta.get('level'),
@@ -1039,9 +1088,13 @@ def review_target(target, *, model=None, review_model=None, blind=None, rollouts
         'action': case_action,
         'rationale': {'original': (target.recorded_rationale or {}).get('text'),
                       'originalAuthor': (target.recorded_rationale or {}).get('author'),
-                      'inferred': blind['rationale'] if recorded is None or recorded_row is agent_row else None,
+                      # Engine evidence that replaced a refused explanation is not a reason. The refused
+                      # text itself stays in the review report: cases can be shown to the agent later.
+                      'inferred': blind['rationale'] if not claims.withheld(blind)
+                      and (recorded is None or recorded_row is agent_row) else None,
                       'blindAgent': {'action': blind['action'], 'rationale': blind['rationale'],
-                                     'strategies': blind['strategies']}},
+                                     'strategies': blind['strategies'],
+                                     **({'explanationSource': claims.ENGINE} if claims.withheld(blind) else {})}},
         'alternatives': [dict(o) for k, o in outcomes.items() if k != key(case_action)],
         'expectation': {
             'observable': (blind.get('expectation') or {}).get('observable') if recorded is None else None,
@@ -1073,7 +1126,8 @@ def review_target(target, *, model=None, review_model=None, blind=None, rollouts
                         'strategies': blind['strategies'], 'expectation': blind['expectation'],
                         'decisionSource': blind['decisionSource'], 'excludedCaseIds': blind['excludedCaseIds'],
                         'caseRefsAvailable': blind['caseRefsAvailable'], 'caseRefsFetched': blind['caseRefsFetched'],
-                        'actionDetailsFetched': blind['actionDetailsFetched'], 'timing': blind['timing']},
+                        'actionDetailsFetched': blind['actionDetailsFetched'], 'timing': blind['timing'],
+                        **claims.withheld(blind)},
         'reveal': {'recordedAction': recorded, 'recordedRationale': target.recorded_rationale,
                    'agentMatchesRecorded': recorded_row is agent_row if recorded_row else None},
         'candidates': list(outcomes.values()),
@@ -1107,7 +1161,11 @@ def stage_edit(action, proposed_case, final, derived, case_store, strategy_store
 
     ``link`` adds a tagged case ref; ``refine`` merges applicability (and uses a
     validated ``revisedSummary`` if the review supplied one); ``propose-strategy``
-    appends a new version-1 strategy; ``keep`` only stores the case. Each strategy
+    appends a new version-1 strategy; ``keep`` only stores the case. Both store the
+    Strategy Generator's structured ``rule`` and ``verifier`` when the proposal
+    carries them, and the provenance (human or self-play) of the reviewed case. A
+    new strategy with a verifier gets no applicability filter from its one case:
+    the verifier tests its trigger on every board. Each strategy
     change is a new version retaining the full previous version. Raises
     ``ValueError`` on conflicts or unresolved case refs.
     """
@@ -1115,6 +1173,13 @@ def stage_edit(action, proposed_case, final, derived, case_store, strategy_store
     result = {'action': action, 'caseStored': stored, 'caseId': case_id}
     date = date or _now('%Y-%m-%d')
     proposal = final['proposal']
+    origin = generator.provenance(proposed_case)
+    # A refined strategy keeps its text unless the review replaced it; the rule must match that text.
+    own_text = action != 'refine' or proposal.get('revisedSummary')
+    rule = proposal.get('rule') if own_text else None
+    verifier = verifiers.known(proposal.get('verifier')) if own_text else None
+    if verifier and proposal.get('verifierAtCase'):
+        origin['mechanicsAtCase'] = {'verifier': verifier, 'status': proposal['verifierAtCase']['status']}
     rationale = rationale or f'{action}: reviewed case {case_id} ({final["verdict"]}). {final["decisionImpact"]}'
     if action == 'link':
         strategy_store.revise(strategy, rationale=rationale[:600], date=date,
@@ -1124,17 +1189,22 @@ def stage_edit(action, proposed_case, final, derived, case_store, strategy_store
         merged = {'goalTypes': sorted(set(current.get('goalTypes', [])) | set(derived['applicability']['goalTypes'])),
                   'signals': sorted(set(current.get('signals', [])) | set(derived['applicability']['signals']))}
         strategy_store.revise(strategy, rationale=rationale[:600], date=date, applicability=merged,
-                              summary=proposal.get('revisedSummary'),
+                              summary=proposal.get('revisedSummary'), rule=rule, verifier=verifier, provenance=origin,
+                              expected_benefit=rule['benefit'] if rule else None,
                               add_case_refs=[{'id': case_id, 'tag': tag}])
     elif action == 'propose-strategy':
         summary = proposal.get('revisedSummary') or proposal.get('summary') or final['applicability']
-        entry = {'id': strategy, 'version': 1, 'name': name or strategy.replace('_', ' '),
-                 'summary': summary, 'applicability': derived['applicability'],
-                 'expectedBenefit': final['decisionImpact'][:300], 'detectorRef': None,
+        benefit = rule['benefit'] if rule else final['decisionImpact'][:300]
+        applicability = {'goalTypes': [], 'signals': []} if verifier else derived['applicability']
+        entry = {'id': strategy, 'version': 1,
+                 'name': name or proposal.get('strategyName') or strategy.replace('_', ' '),
+                 'summary': summary, **({'rule': rule} if rule else {}),
+                 **({'verifier': verifier} if verifier else {}), 'applicability': applicability,
+                 'expectedBenefit': benefit, 'detectorRef': None, 'provenance': origin,
                  'caseRefs': [{'id': case_id, 'tag': 'supporting', 'addedInVersion': 1}],
                  'changeLog': [{'version': 1, 'date': date, 'rationale': rationale[:600],
-                                'applicability': derived['applicability'],
-                                'expectedBenefit': final['decisionImpact'][:300], 'detectorRef': None}]}
+                                'applicability': applicability,
+                                'expectedBenefit': benefit, 'detectorRef': None}]}
         if not strategy_store.append(entry):
             raise ValueError(f'Strategy {strategy} already exists.')
     elif action != 'keep':

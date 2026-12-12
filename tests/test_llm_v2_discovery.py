@@ -9,8 +9,10 @@ no other-arm output), persistence of both answers before the synthesis reveal,
 leak/failure/budget behaviour, resume without repeating finished calls, and that
 nothing is adopted or staged.
 """
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import hashlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -32,6 +34,9 @@ from agents.match3.llm_common.model import ModelError
 import llm_v2_discover as discover
 import llm_v2_learn as learn
 import llm_v2_states as states
+import llm_v2_tool_author as tool_author
+import llm_v2_training as training
+from test_llm_v2_tool_author import ScriptedAuthor, episode_tool
 
 EPISODE = 'd' * 32
 LEVEL, SEED = 'royal-kingdom-48', 'discovery-test-001'
@@ -52,10 +57,10 @@ def _proposal_files():
     return sorted(p.name for p in PROPOSALS.iterdir() if p.name != '__pycache__')
 
 
-def record_episode(directory):
+def record_episode(directory, episode_id=EPISODE, seed=SEED):
     """A real schema-v2 episode: 2 reasoned human moves, an agent move and a quick move."""
     env = Match3(LEVEL)
-    env.reset(SEED)
+    env.reset(seed)
     metadata = deepcopy(env.metadata)
     saved_states = [{'id': 's0', 'observation': compact_observation(env.observe())}]
     decisions = []
@@ -77,9 +82,9 @@ def record_episode(directory):
         assert env.step(action)['ok']
         saved_states.append({'id': f's{index + 1}', 'observation': compact_observation(env.observe())})
         decisions.append(decision)
-    episode = {'schemaVersion': 2, 'episodeId': EPISODE, 'environment': metadata, 'seed': SEED,
+    episode = {'schemaVersion': 2, 'episodeId': episode_id, 'environment': metadata, 'seed': seed,
                'initialStateId': 's0', 'states': saved_states, 'decisions': decisions}
-    (Path(directory) / f'{EPISODE}.json').write_text(json.dumps(episode))
+    (Path(directory) / f'{episode_id}.json').write_text(json.dumps(episode))
     return episode
 
 
@@ -182,6 +187,22 @@ class SelectionTests(DiscoveryBase):
         with self.assertRaises(learn.RunError):
             discover.main(self.argv('--case', f'{EPISODE}:2'),
                           models={'decision': ArmModel(), 'synthesis': SynthesisModel(self.runs.name)})
+
+    def test_default_excluded_level_is_counted_but_only_selected_when_included(self):
+        self.assertEqual(states.DEFAULT_EXCLUDED_LEVELS, ('candy-46-royal',))
+        episode = json.loads((Path(self.data.name) / f'{EPISODE}.json').read_text())
+        episode['episodeId'] = 'e' * 32
+        episode['environment']['levelId'] = 'candy-46-royal'
+        with TemporaryDirectory() as directory:
+            (Path(directory) / f'{"e" * 32}.json').write_text(json.dumps(episode))
+            self.assertEqual(discover.scan_pool(directory), [])
+            pool, counts = discover.scan_episodes(directory)
+            self.assertEqual((pool, counts['decisions']['eligible'], counts['decisions']['excludedLevel']), ([], 0, 2))
+            self.assertEqual(len(discover.scan_pool(directory, states.excluded_levels(['candy-46-royal']))), 2)
+            settings = {'episodesDir': directory, 'cases': [f'{"e" * 32}:0'], 'seed': 's', 'maxCases': 1,
+                        'excludedLevels': states.excluded_levels()}
+            with self.assertRaisesRegex(learn.RunError, '--include-level'):
+                discover.select_cases(settings)
 
     def test_bad_case_spec_is_a_usage_error(self):
         with self.assertRaises(SystemExit):
@@ -291,6 +312,225 @@ class EndToEnd(DiscoveryBase):
         self.assertEqual(len(good.prompts), 1)
         self.assertEqual(len(arm.prompts), 2, 'arms are reused on retry')
         self.assertEqual(self.read('cases', 'h01', 'synthesis.json')['status'], 'synthesized')
+
+
+class IndependentAuthor(DiscoveryBase):
+    """One Tool Author call per discovery run, through the learning run's episode executor."""
+
+    def go(self, author, *extra, synth=None, cases=(f'{EPISODE}:0',), arm=None):
+        argv = self.argv(*[a for c in cases for a in ('--case', c)], *extra)
+        return discover.main(argv, models={'decision': arm or ArmModel(),
+                                           'synthesis': synth or SynthesisModel(self.runs.name), 'author': author})
+
+    @staticmethod
+    def record(run):
+        [path] = run.path('tool-authoring').glob('episode-*/record.json')
+        return path, json.loads(path.read_text())
+
+    def test_refs_stay_distinct_across_episodes_and_arms_stay_blind(self):
+        other = 'e' * 32
+        with TemporaryDirectory() as data:
+            record_episode(data)
+            record_episode(data, other, 'discovery-test-002')
+            author, arm = ScriptedAuthor(), ArmModel()
+            run = discover.main(['--episodes-dir', data, '--case', f'{EPISODE}:0', '--case', f'{other}:0'],
+                                models={'decision': arm, 'synthesis': SynthesisModel(self.runs.name),
+                                        'author': author})
+        self.assertEqual((run.data['status'], len(author.episode_prompts)), ('done', 1))
+        packet = tool_author.read_packet(author.episode_prompts[0])
+        refs = [f'{EPISODE[:12]}-s0', f'{other[:12]}-s0']
+        self.assertEqual(packet['REQUEST']['stepRefs'], refs)
+        self.assertEqual(packet['REQUEST']['episode']['source'], 'human-discovery')
+        self.assertEqual([s['step'] for s in packet['EPISODE_EVIDENCE']], [0, 0])
+        ids = [c['id'] for c in packet['CONTEXTS']]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue({f'{r}-logged' for r in refs} <= set(ids))
+        self.assertEqual(packet['EPISODE_EVIDENCE'][0]['humanNote']['text'], REASON_0)
+        for prompt in arm.prompts:
+            self.assertNotIn('TOOL_AUTHOR_PACKET', prompt)
+            for text in self.human_texts():
+                self.assertNotIn(text, prompt)
+        self.assertEqual(self.record(run)[1]['outcome'], 'no-tool')
+        self.assertEqual(run.data['budgets']['author'], {'limit': 1, 'used': 1})
+        self.assertEqual(run.data['summary']['toolAuthor'], 'no-tool')
+
+    def test_authored_tool_is_saved_and_staged_only_by_the_explicit_handoff(self):
+        run = self.go(ScriptedAuthor(episode_reply=episode_tool))
+        path, record = self.record(run)
+        self.assertEqual((record['outcome'], record['executed'], record['promoted']), ('authored', False, False))
+        self.assertEqual(record['answer']['evidenceRefs'][0]['ref'], f'{EPISODE[:12]}-s0')
+        self.assertIn('--stage-authored', (run.root / 'report.md').read_text())
+        with TemporaryDirectory() as staged, patch.object(training, 'PROPOSALS_DIR', Path(staged)):
+            self.assertIsNone(training.stage_authored(path))
+            self.assertEqual(list(Path(staged).iterdir()), [])
+            self.assertIn(EPISODE, training.stage_authored(path, yes=True).read_text())
+
+    def test_invalid_synthesis_does_not_block_and_resume_never_repeats(self):
+        author = ScriptedAuthor(episode_reply=lambda p: {
+            'decision': 'unsupported', 'reason': 'Needs the chained activations.',
+            'missingInputs': ['engine-chain-activation-trace'],
+            'evidenceRefs': [{'step': 0, 'ref': p['REQUEST']['stepRefs'][0], 'why': 'combo'}]})
+        bad = SynthesisModel(self.runs.name, reply={'arms': {}})
+        run = self.go(author, synth=bad)
+        self.assertEqual(tool_author.read_packet(author.episode_prompts[0])['REVIEWER_HINTS'], [])
+        self.assertEqual(self.record(run)[1]['outcome'], 'declined-unsupported')
+        sensors = self.read('missing-sensors.json')['sensors']
+        self.assertIn('engine-chain-activation-trace', [s['sensor'] for s in sensors])
+        self.assertIn('engine-chain-activation-trace', (run.root / 'report.md').read_text())
+        discover.main(['--resume', str(run.root), '--max-author-calls', '5'],
+                      models={'decision': ArmModel(), 'synthesis': bad, 'author': author})
+        self.assertEqual(len(author.episode_prompts), 1)
+
+    def test_failed_call_is_retried_and_the_same_decisions_are_not_sent_twice(self):
+        run = self.go(ScriptedAuthor(fail_with=ModelError('offline')))
+        self.assertEqual((run.data['status'], self.record(run)[1]['outcome']), ('done', 'author-error'))
+        author = ScriptedAuthor()
+        resumed = discover.main(['--resume', str(run.root), '--max-author-calls', '2'],
+                                models={'decision': ArmModel(), 'synthesis': SynthesisModel(self.runs.name),
+                                        'author': author})
+        self.assertEqual((len(author.episode_prompts), self.record(resumed)[1]['outcome']), (1, 'no-tool'))
+        again = ScriptedAuthor()
+        second = self.go(again, '--run-name', 'second')
+        self.assertEqual((again.episode_prompts, self.record(second)[1]['outcome']),
+                         ([], 'skipped-duplicate-episode'))
+
+    def test_disabled_budget_pending_cases_and_legacy_runs_make_no_call(self):
+        author = ScriptedAuthor()
+        self.assertEqual(self.record(self.go(author, '--no-tool-author'))[1]['outcome'], 'skipped-disabled')
+        self.assertEqual(self.record(self.go(author, '--max-author-calls', '0'))[1]['outcome'], 'skipped-budget')
+        with self.assertRaises(learn.RunError):
+            self.go(author, '--run-name', 'pending', arm=ArmModel(fail_on={1}))
+        [pending] = Path(self.runs.name).glob('*-pending')
+        self.assertFalse((pending / 'tool-authoring').exists())
+        self.assertIn('Not reached yet', (pending / 'report.md').read_text())
+
+        legacy = self.go(author, '--no-tool-author', '--run-name', 'legacy')
+        data = json.loads(legacy.path('run.json').read_text())
+        for container, key in ((data['stages'], 'author'), (data['budgets'], 'author'),
+                               (data['settings'], 'toolAuthor'), (data['settings']['models'], 'author')):
+            container.pop(key)
+        legacy.path('run.json').write_text(json.dumps(data))
+        resumed = discover.main(['--resume', str(legacy.root), '--max-author-calls', '3'],
+                                models={'decision': ArmModel(), 'synthesis': SynthesisModel(self.runs.name),
+                                        'author': author})
+        self.assertEqual((resumed.data['status'], resumed.data['summary']['toolAuthor']), ('done', 'not-configured'))
+        self.assertNotIn('author', resumed.data['stages'])
+        self.assertEqual(author.episode_prompts, [])
+
+    def test_fake_pipeline_includes_the_author(self):
+        run = discover.main(self.argv('--fake', '--case', f'{EPISODE}:0'))
+        self.assertEqual(self.record(run)[1]['outcome'], 'no-tool')
+
+
+class AllCases(DiscoveryBase):
+    """``--all-cases``: every unique replayable decision, exact accounting, count-derived budgets."""
+
+    SEEDS = 7
+    UNSUPPORTED = 'restoration failed: Unsupported saved environment version.'
+    DUPLICATE = 'same board, action and reason as an earlier selected case'
+
+    @classmethod
+    def setUpClass(cls):
+        cls.data = TemporaryDirectory()
+        root = Path(cls.data.name)
+        for index in range(cls.SEEDS):
+            # Like real uuid4 ids, these differ in the first 12 digits, which case refs are built from.
+            record_episode(root, f'{index:x}' * 32, f'all-cases-{index}')
+        # The first game again: step 0 is an exact duplicate, step 1 has another reason on the same board.
+        copy = record_episode(root, 'a' * 32, 'all-cases-0')
+        copy['decisions'][1]['rationale'] = 'Keep the left side simple.'
+        (root / f'{"a" * 32}.json').write_text(json.dumps(copy))
+        broken = record_episode(root, 'b' * 32, 'all-cases-broken')
+        broken['environment']['version'] = '0.0.0'
+        (root / f'{"b" * 32}.json').write_text(json.dumps(broken))
+        (root / f'{"c" * 32}.json').write_text('{')
+        (root / f'{"d" * 32}.json').write_text(json.dumps({'schemaVersion': 1, 'decisions': [{}]}))
+
+    def check_counts(self, counts):
+        self.assertEqual({k: counts[k] for k in ('eligible', 'selected', 'rejected', 'duplicates', 'notAttempted',
+                                                 'uniqueBoards')},
+                         {'eligible': 18, 'selected': 15, 'rejected': 2, 'duplicates': 1, 'notAttempted': 0,
+                          'uniqueBoards': 14})
+        self.assertEqual(counts['rejectedReasons'], {self.UNSUPPORTED: 2})
+        self.assertEqual(counts['duplicateReasons'], {self.DUPLICATE: 1})
+        self.assertEqual(counts['outsidePool'], {
+            'episodes': {'scanned': 11, 'usable': 9, 'unreadable': 1, 'unsupportedSchema': 1},
+            'decisions': {'total': 36, 'notHuman': 9, 'humanWithoutReason': 9, 'eligible': 18}})
+
+    def preview(self, *extra):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertIsNone(discover.main(self.argv('--all-cases', '--list-pool', *extra), models={}))
+        self.assertEqual(list(Path(self.runs.name).iterdir()), [], 'a preview creates no run')
+        return json.loads(out.getvalue())
+
+    def test_preview_accounts_for_every_decision_without_a_run(self):
+        shown = self.preview()
+        self.check_counts(shown['counts'])
+        self.assertEqual(shown['maxCalls'], {'decision': 60, 'synthesis': 15, 'author': 1})
+        self.assertEqual(sorted(s['category'] for s in shown['skipped']), ['duplicate', 'rejected', 'rejected'])
+        self.assertTrue(next(s for s in shown['skipped'] if s['category'] == 'duplicate')['duplicateOf'])
+        limited = self.preview('--max-decision-calls', '10', '--no-tool-author')
+        self.assertEqual(limited['maxCalls'], {'decision': 10, 'synthesis': 15, 'author': 0})
+
+    def test_default_selection_stays_bounded(self):
+        args = discover.build_parser().parse_args(self.argv())
+        settings = discover.settings_from_args(args, policy.load_parameters())
+        self.assertEqual((settings['allCases'], settings['maxCases'], settings['derivedBudgets']), (False, 4, []))
+        self.assertEqual(settings['budgets'], {'decision': 16, 'synthesis': 4, 'author': 1})
+        selection = discover.select_cases(settings)
+        counts = selection['counts']
+        self.assertEqual((selection['mode'], counts['selected']), ('diverse', 4))
+        self.assertEqual(counts['selected'] + counts['rejected'] + counts['duplicates'] + counts['notAttempted'], 18)
+
+    def test_conflicting_options_are_usage_errors(self):
+        for extra in (['--max-cases', '4'], ['--case', '0' * 32 + ':0'], ['--resume', 'x']):
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                discover.main(self.argv('--all-cases', *extra), models={})
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            discover.main(self.argv('--max-cases', '13'), models={})
+
+    def test_outage_stops_early_and_resume_finishes_every_case_once(self):
+        outage, synth, author = ArmModel(fail_on=range(3, 100)), SynthesisModel(self.runs.name), ScriptedAuthor()
+        with self.assertRaises(learn.RunError) as stopped:
+            discover.main(self.argv('--all-cases'), models={'decision': outage, 'synthesis': synth, 'author': author})
+        self.assertIn('11 cases not reached', str(stopped.exception))
+        self.assertEqual((len(outage.prompts), len(synth.prompts)), (8, 1), 'one finished case, three failed cases')
+        selected = learn._sha(self.run_dir() / 'selection.json')
+        self.check_counts(self.read('selection.json')['counts'])
+        budgets = self.read('run.json')['budgets']
+        self.assertEqual({p: b['limit'] for p, b in budgets.items()}, {'decision': 60, 'synthesis': 15, 'author': 1})
+
+        arm = ArmModel()
+        run = discover.main(['--resume', str(self.run_dir())],
+                            models={'decision': arm, 'synthesis': synth, 'author': author})
+        self.assertEqual(run.data['status'], 'done')
+        self.assertEqual((len(arm.prompts), len(synth.prompts), len(author.episode_prompts)), (28, 15, 1))
+        self.assertEqual(learn._sha(self.run_dir() / 'selection.json'), selected, 'resume keeps the selection')
+        self.assertEqual(run.data['budgets']['decision'], {'limit': 60, 'used': 36})
+        self.check_counts(run.data['summary']['selection'])
+
+        packet = tool_author.read_packet(author.episode_prompts[0])
+        self.assertEqual(len(packet['EPISODE_EVIDENCE']), tool_author.MAX_EPISODE_STEPS)
+        self.assertEqual(len(packet['REVIEWER_HINTS']), discover.MAX_HINTS)
+        self.assertEqual({h['ref'] for h in packet['REVIEWER_HINTS'][:tool_author.MAX_EPISODE_STEPS]},
+                         set(packet['REQUEST']['stepRefs']), 'hints about the shown decisions come first')
+        report = (self.run_dir() / 'report.md').read_text()
+        self.assertIn('18 eligible human decisions with a reason = 15 selected + 2 rejected + 1 duplicate', report)
+        self.assertIn(self.UNSUPPORTED, report)
+        self.assertIn('[h15](cases/h15/comparison.md)', report)
+        self.assertNotIn('| matches human |', report, 'a large run links the full sections')
+        self.assertIn('| matches human |', (self.run_dir() / 'cases' / 'h15' / 'comparison.md').read_text())
+        self.assertIn('Evidence: 6 of 15 human decisions', report)
+
+    def test_explicit_limit_is_not_replaced_by_the_derived_budget(self):
+        arm, synth = ArmModel(), SynthesisModel(self.runs.name)
+        with self.assertRaises(learn.RunError):
+            discover.main(self.argv('--all-cases', '--max-decision-calls', '4'),
+                          models={'decision': arm, 'synthesis': synth})
+        budgets = self.read('run.json')['budgets']
+        self.assertEqual((budgets['decision']['limit'], budgets['synthesis']['limit']), (4, 15))
+        self.assertLessEqual(len(arm.prompts), 4)
 
 
 def _strategy(identity, summary, refs=()):

@@ -20,6 +20,8 @@ flowchart LR
   subgraph Engine["Shared engine (no LLM)"]
     M3[match3.py] --> H[helpers.py<br/>Match3Features]
     H --> PS[pattern_sensors.py<br/>goal_targets.py]
+    H --> ES[goal_effects.py<br/>color_setup.py<br/>known_gravity.py] --> VF[visible_fall.py<br/>engine replay, unknown refills]
+    ES -- known_gravity only --> PS
   end
   subgraph Common["llm_common (version-neutral)"]
     MOD[model.py<br/>ClaudeModel / CodexModel]
@@ -32,6 +34,7 @@ flowchart LR
     POL[policy.py] --> TOOLS[tools.py]
     POL --> PR[prompt.py]
     POL --> MEM[memory.py] --> ST[(strategies.json)] & CS[(cases.json)]
+    POL --> VER[verifiers.py<br/>claims.py]
     TOOLS --> D2[detectors.py] --> PL[plugins.py] --> AP[(approved/ +<br/>approved_manifest.json)]
     PROP[(proposals/)]
   end
@@ -54,8 +57,9 @@ flowchart LR
 
 | Item | Current value (source) |
 | --- | --- |
-| Policy id | `llm-strategy-v2.2` (`llm_v2/policy.py`) |
-| Tool surface | `tools-v2.3` (`llm_v2/tools.py`) |
+| Policy id | `llm-strategy-v2.7` (`llm_v2/policy.py`) |
+| Tool surface | `tools-v2.6` (`llm_v2/tools.py`) |
+| Strategy mechanics checks | `visible_gravity_disco` (`llm_v2/verifiers.py`); every other strategy is `unverified` |
 | Active detectors | Six frozen detectors plus the approved `fall_enabled_rocket` plugin (`approved_manifest.json`) |
 | Gameplay model | `claude-haiku-4-5-20251001`, effort `low` (`llm_common/model.py`) |
 | Learning review model | `claude-opus-5-5`, effort `medium` (`scripts/llm_v2_learn.py`) |
@@ -95,19 +99,30 @@ sequenceDiagram
     P->>S: fetch(offered case ids only, <= 4)
     P->>L: same prompt + RETRIEVED block, remainingRounds 0
   end
-  L-->>P: {"actionId","strategies","rationale","expectation"}
+  L-->>P: {"actionId","strategies","rationale","goalClaims","expectation"}
   P->>P: validate_choice (legal id, rationale, known strategy ids)
+  P->>T: goal_effect(chosen action)
+  P->>P: claims.verify (a wrong claim uses a remaining round, else engine evidence replaces the explanation)
   P->>P: decision_memo.put(stateFingerprint, decision)
   P-->>C: decision record (prompts, raw texts, retrieval trace, timings, fingerprints)
 ```
 
-**Initial payload** (`prompt.payload`): `RULES`, `GOALS`, `BOARD`, `BEST_IMMEDIATE_ROCKET_REACH`,
-`BEST_FINISH_NOW`, `STRATEGIES` (case refs as `{id, tag, summary[:120]}`), `SHORTLIST`, `ACTIONS`
-(every legal action as id, action, tag, and compact `rocket` = `now`/`prep`/`vs`/`considerFinishNow`),
-and `RETRIEVAL`. Evidence scores order the shortlist but are not sent to the model.
+**Initial payload** (`prompt.payload`): `RULES`, `GOALS`, `BOARD`, `BEST_FINISH_NOW`, `STRATEGIES`
+(summary, optional structured `rule`, case refs as `{id, tag, summary[:120]}`; hand-written seed
+examples are not offered), `SHORTLIST`, `ACTIONS` (every legal action as id, action, tag, and compact
+`rocket` = `now`/`prep`), and `RETRIEVAL`. Evidence scores order the shortlist but are not sent to the
+model. The task text is generic: test each strategy's trigger and boundary, compare with the best
+alternative, cite only what decided the choice.
+
+**Recorded with the decision:** `goalSummary` (numbers from the engine only) and an optional
+`missingMeasurement` linked to the board, action and strategy. The request has no effect in the game.
 
 **Failure semantics.** Transport or CLI failures raise `ModelError`. Unparseable output, an illegal id,
-or a request after the budget is spent raise `ValueError`. Neither error advances the game. No
+or wrong goal claims use a remaining call of the same budget for a correction. On the last round,
+unusable output, an illegal id or another request raises `ValueError`. Wrong goal claims do not: the
+legal action is kept and `claims.trusted_choice` replaces its explanation by engine evidence
+(`explanationSource`, `discardedExplanation`; `claimVerification` stays `rejected`). Both errors carry the raw answers and the
+refusal reasons for the log. Neither advances the game, and no fallback move is chosen. No
 rollouts or transition sampling happen on this path. A test patches the rollout sensor so that any
 call fails.
 
@@ -154,8 +169,8 @@ obstacles this turn. The comparison works as follows:
   `reviewFinishNow`.
 * `reviewFinishNow` is true when `best > own` and either `movesLeft <= 1` or
   `own + reach <= 2·best`. In other words, two-move value per move is no better than the best finish now.
-* When the flag is set, the compact `ACTIONS` entry carries `considerFinishNow: <id>`, and the
-  `TASK` text explains that creating a rocket and firing it take separate moves.
+* Since tools-v2.5 the flag is only in the on-demand `rocketPlan`. The compact `ACTIONS` entry shows
+  measured reach, and `BEST_FINISH_NOW` still names the best finish on the board.
 
 The comparison is **advisory**. It is model-visible evidence, not a veto, and the decision stays
 with the model. Limitations:
@@ -204,6 +219,8 @@ erDiagram
     string id
     int version
     string summary
+    object rule "optional: trigger, preference, alternative, benefit, boundary"
+    object provenance "optional: human or self-play"
     object applicability "goalTypes + signals"
     string detectorRef "informational only"
     list changeLog
@@ -242,7 +259,7 @@ flowchart TD
   SEL["2 select<br/>replay log, verify each observation, re-run tools per step<br/>signals: expectation mismatch, missing rocket, prepared reach shortfall,<br/>route confusion, human disagreement (--human-*)<br/>-> training cases (≤ --max-cases) / held-out states"] --> REV
   REV["3 review (per training step)<br/>paired blind arms: no-memory + memory, same model + neutral prompt (arms budget)<br/>both persisted -> reviews/arms/step-NNN/ before any reveal<br/>reveal + training rollouts + evidence analysis<br/>ONE Opus 5.5 medium synthesis call (review budget)<br/>-> reviews/step-NNN.json"] --> CAN
   CAN["4 candidates<br/>model review -> link / refine / propose-strategy = proposed<br/>keep = no-edit; evidence fallback = unresolved<br/>propose-detector -> proposals/NAME.json (no code)"] --> AUT
-  AUT["4b author (conditional)<br/>novel + valid + supported toolSpec only<br/>ONE Tool Author call (author budget)<br/>-> tool-authoring/ (gated source, fixtures; never executed)"] --> VAL
+  AUT["4b author (author budget, default 2)<br/>conditional: novel + valid + supported toolSpec -> ONE call<br/>episode: ONE independent call per completed episode, always<br/>(bounded step evidence + catalog + context schema + optional hints)<br/>-> no-tool / unsupported / grounded tool<br/>-> tool-authoring/ (gated source, fixtures; never executed)"] --> VAL
   VAL["5 validate<br/>apply each edit to a staged copy; structural checks<br/>passing edits -> memory/v001<br/>held-out re-decide v000 vs v001 with Haiku (validation budget)"] --> ACT
   ACT{"6 activate"}
   ACT -->|no edit passed| K0[activeMemory = v000<br/>outcome no-change]
@@ -250,6 +267,12 @@ flowchart TD
   ACT -->|otherwise| K2[activeMemory = v001<br/>outcome adopted]
   K2 --> USE([play_llm_v2.py --memory RUN<br/>or --play --parent-memory RUN])
 ```
+
+**Strategy Generator.** This role is a structured part (`strategyGenerator`) of the one synthesis call
+in step 3, not a new call or stage (`scripts/llm_v2_strategy_generator.py`). The discovery synthesis
+uses the same part. Its rule travels with a `propose-strategy` or a `refine` with new text through
+steps 4–6. Its `missingMeasurement`, like those of the player and the blind arms, goes to the episode
+Tool Author call in step 4b as a hint.
 
 **Structural checks** (`structural_checks`):
 
@@ -322,8 +345,23 @@ recorded human decisions. It reuses this section's run record, lock, budgets and
 `output/llm-v2-learning/discovery/<run>/`. Per case it makes two blind decisions with the same
 model, one without and one with memory. Both use a shared neutral prompt (passed to
 `policy.run_decision` through its `render`/`details` hooks) and hint-free views. One synthesis
-call then sees the revealed human move and reason. It adopts and authors nothing. See
-`docs/LLM_AGENT_V2.md`.
+call then sees the revealed human move and reason. One independent Tool Author
+call per run follows, through the learning run's episode executor. It executes and stages no code.
+After a normal finished run, the command registers the new strategies through ingest (below), with
+no model call; `--research-only` skips that. See `docs/LLM_AGENT_V2.md`.
+
+**Ingest** (`scripts/llm_v2_ingest.py`) connects the two: it replaces this section's source, select,
+review and author stages with readers of a finished discovery run, then uses the same candidates, validate and
+activate stages. Only the held-out comparison calls a model. Pending edits are retried by later runs in the
+same parent-memory chain.
+
+**Registration and verification are separate** (since policy v2.5). A new or refined strategy is registered in the
+run's active memory after structural, provenance and duplicate checks; no comparison is needed and no
+improvement is claimed. A refinement is applied only if the text it replaces is still current. This
+replaces the adoption rule under "Validation limits" above. What a strategy says about a board is
+checked per action by the engine-backed check it names in `verifier`
+(`llm_v2/verifiers.py` → `Match3Features` sensors); the game prompt, the memory arm, the decision
+record and the reviewer all use the same result. Without a check the strategy is `unverified`.
 
 ## 7. Browser surfaces
 
@@ -349,6 +387,13 @@ sequenceDiagram
 * `/learning.html` (linked from `results.html`) is **read-only history**. It cannot start, resume,
   or approve a run. **Automatic browser-triggered training is not implemented**, and neither is
   promoting a learned memory into the browser agent.
+* **Browser-only games versus training-triggered play.** A human or agent game in the browser makes
+  no implicit model call: no paired arms, no Strategy Reviewer and no Tool Author (neither the
+  conditional nor the episode call). Paid calls in the browser come only from an explicit "Ask the
+  LLM" click, one decision per click. All review and authoring calls belong to training-triggered
+  play: `llm_v2_learn.py` (`--play`, `--game-log`, `--rounds`) and `llm_v2_training.py`, run by a
+  developer under explicit budgets. A browser-recorded game is training input only when a
+  developer passes its log to one of those scripts.
 * Status: `learning_history` read/run listing and path validation are **offline-verified**. The
   button, the endpoint round trip and `learning.html` rendering are **unverified in a browser**.
 
@@ -398,6 +443,17 @@ stateDiagram-v2
   chain-activation trace) are recorded without a call. `llm_v2_training.py --stage-authored RECORD
   --yes` is the explicit handoff into `Staged`. It re-gates the source, checks the fingerprint and
   writes the authored FIXTURES and PROVENANCE. See `docs/LLM_AGENT_V2.md`.
+* Independently of any reviewer request, the same stage makes **one episode Tool Author call per
+  completed episode**. This happens even with zero reviewer proposals or failed review cases. The
+  call reserves one `author` call; the default pool is 2. Its input is bounded evidence from at most
+  6 representative steps of different decision types: move references, compact tool evidence,
+  observed results and real structural contexts. The input also holds the tool catalog, the
+  context schema and optional reviewer hints. The answer is a structured `no-tool`, `unsupported`,
+  or a grounded tool whose evidence references and positive fixture point into the episode. A tool
+  answer passes through the same gate and handoff. The record is
+  `tool-authoring/episode-<hash>/record.json`. Disabled, no-model, budget, no-evidence and
+  duplicate-episode skips are recorded without a call. Runs that predate the episode call record
+  `not-configured` and never make the call.
 * Current state: `fall_enabled_rocket` revision 2 is promoted. Its manifest provenance reads
   "reviewed hand-written proposal", fixtures 5/5, 104 contexts, 2 opportunities, and the recorded
   `reviewedBy` is `Codex`, not a named human. It was not model-generated. No `--generate` output is
@@ -439,7 +495,8 @@ flowchart LR
 | Finish-now comparison (v2.2) | Unverified | no test, no live run |
 | Learning pipeline, resume, budgets, history reader | Offline-verified | `tests/test_llm_v2_learning.py`; fake-model archived run |
 | Live Opus learning review / activation | Not run | — |
-| Human-reason discovery (blinding, memory isolation, resume, budgets) | Offline tests written | `tests/test_llm_v2_discovery.py`; no live run |
+| Human-reason discovery (blinding, memory isolation, resume, budgets) | Offline tests written | `tests/test_llm_v2_discovery.py`; one live run (`20261212T110248264999Z-human-diverse-live`), made before the author stage |
+| Discovery ingest and pending retries (`llm_v2_ingest.py`) | Offline tests written | `tests/test_llm_v2_ingest.py`; no live run |
 | Paired blind review in learning / training (`llm_v2_paired.py`) | Offline tests written | `tests/test_llm_v2_paired.py`; no live run |
 | Detector validate/promote | Offline-verified; `fall_enabled_rocket` promoted | manifest + `proposals/fall_enabled_rocket_validation.json` |
 | Model-generated detector | Not run live | no `generate-*.json` archived |

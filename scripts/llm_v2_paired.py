@@ -41,8 +41,9 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
         sys.path.insert(0, str(_path))
 
 from match3 import canonical_action  # noqa: E402
-from agents.match3.llm_v2 import policy, tools  # noqa: E402
+from agents.match3.llm_v2 import policy, tools, verifiers  # noqa: E402
 from agents.match3.llm_v2.cases import CaseStore  # noqa: E402
+from agents.match3.llm_v2.claims import GOAL_TASK, MEASUREMENT_TASK, withheld  # noqa: E402
 from agents.match3.llm_common.model import ModelError  # noqa: E402
 
 ARMS = ('no-memory', 'memory')
@@ -60,22 +61,26 @@ HINT_KEYS = frozenset({'prepareVsImmediate', 'reviewFinishNow', 'considerFinishN
                        'score', 'contributions', 'evidenceRank'})
 
 NEUTRAL_TASK = (
-    "You are selecting one Match-3 move. Read-only Python tools have already measured the facts below; do not "
-    "use any tools, files, external sources, simulation or other agents. Coordinates are zero-based [row, column].\n"
-    "BOARD.grid has one string per row, one token per cell: an integer is a tile colour index, '*<type>' a "
-    "special, '<obstacle>:<layers>' an obstacle, '+g<n>'/'+c<n>' grass/chain layers, '?' covered, 'x' absent, "
-    "'.' empty. ACTIONS lists EVERY legal action with first-wave measurements: obstacle contacts, obstacle "
-    "finishes, cleared tiles, created specials and, where a rocket is involved, the distinct obstacles it reaches "
-    "when fired later (`rocketNow`) or after a one-move preparation (`rocketPrep`, which depends on unknown "
-    "refill). These are measurements, not recommendations. STRATEGY_MEMORY holds lessons from earlier play when "
-    "provided; it may be empty. Choose the move you judge best for the level goals; any actionId is allowed.\n"
-    "If you need more evidence, you may instead reply ONLY with "
+    "Choose the Match-3 move that best helps finish all GOALS within the moves left. Read-only tools have already "
+    "measured the board; do not use any tools, files, simulation or other agents. Coordinates are zero-based "
+    "[row, column].\n"
+    "BOARD.grid has one string per row, one token per cell: an integer is a tile colour, '*<type>' a special, "
+    "'<obstacle>:<layers>' an obstacle, '+g<n>'/'+c<n>' grass/chain layers, '?' covered, 'x' absent, '.' empty. "
+    "ACTIONS lists every legal action with measurements, not recommendations: contacts damage an obstacle, finishes "
+    "remove one; `rocketNow`/`rocketPrep` count the distinct targets a rocket would reach when fired on a later turn "
+    "(created by this move / after one more move). STRATEGY_MEMORY may hold named conditional rules from earlier "
+    "play, or be empty. " + verifiers.VERIFICATION_TASK + "\n"
+    "Compare the strongest alternatives: goal progress now, what each prepares or gives up, what depends on unknown "
+    "refill, moves left. If a rule is given and its trigger and boundary fit the measurements, weigh it against the "
+    "best alternative; cite only the ids that decided the choice.\n"
+    "Only if a missing fact could change the choice, reply instead with "
     '{"request": {"actions": [<actionId>, ...], "cases": ["<case id>", ...]}} '
-    "to receive full measurements for those actions and full bodies of cases listed in STRATEGY_MEMORY (see "
-    "RETRIEVAL for the remaining budget). When the budget is 0 you must decide.\n"
+    "to get full measurements (RETRIEVAL shows the budget; at 0 you must decide).\n"
+    + GOAL_TASK + "\n" + MEASUREMENT_TASK + "\n"
     "To decide, return a single JSON object and nothing else:\n"
-    '{"actionId": <integer from ACTIONS>, "strategies": ["<STRATEGY_MEMORY id you relied on>", ...], '
-    '"rationale": "<one or two sentences citing coordinates>", '
+    '{"actionId": <integer from ACTIONS>, "strategies": ["<STRATEGY_MEMORY id>", ...], '
+    '"rationale": "<one or two sentences: why this move over the best alternative, with coordinates>", '
+    '"goalClaims": [<see GOAL CLAIMS>], '
     '"expectation": {"observable": "<what to watch for>", "conditions": "<when it holds>"}}'
 )
 
@@ -96,6 +101,24 @@ PAIRED_REVIEW_TASK = (
     '"missedOpportunities": [{"actionId": <int>, "missedBy": ["no-memory"|"memory"|"recorded", ...], '
     '"why": "..."}] (may be empty). The proposal, novelty and rule/tool request rules above still apply; '
     '`verdict` compares the recorded move with the memory arm move.'
+)
+
+# Synthesis-only reviewer guidance, shared by training/learning reviews and human
+# discovery. NEVER part of the blind arm prompts (those stay NEUTRAL_TASK only).
+EXPLORATION_GUIDANCE = (
+    'EXPLORATION (search directions, not conclusions and not a complete list; rockets are only one of them). '
+    'Compare the reviewed move with the strongest legal alternatives using concrete packet evidence (coordinates '
+    'and measured values). Ask whether a move keeps or destroys an existing opportunity (a nearby special, combo '
+    'pair or match setup); prepares a disco ball through visible gravity rather than relying on unknown refill; '
+    'forms or preserves a combo by clearing or repositioning blockers between specials; times or places a special '
+    'well (activate now, wait, or let it fall to reach more obstacles); opens access to obstacles or trades '
+    'finishing one obstacle against removing layers from several; opens the board productively; and fits goal '
+    'urgency (moves left vs goals remaining). Use only facts in the packet; label an unmeasured effect as a '
+    'hypothesis.\n'
+    'A rule or tool proposal needs an ACTUAL overlooked legal alternative from the packet with the evidence that '
+    'it was better, a TRIGGER (the board condition where it applies) and a NEAR-NEGATIVE (a similar board where '
+    'it must not apply). Without these, or when the lesson repeats an existing strategy or tool, propose no '
+    'change (keep) or link the case; no change is a valid outcome.'
 )
 
 
@@ -207,7 +230,7 @@ def factual_actions(evidence):
         plan = row['rocketPlan']
         item = {'actionId': index, 'action': row['action'], 'tag': row['tag'],
                 'contacts': imm['obstacleContacts'], 'finishes': imm['obstacleFinishes'],
-                'cleared': imm['immediateClearCount']}
+                'cleared': imm['immediateClearCount'], **tools.goal_view(evidence, index)}
         creates = row['detectors']['power_up_creation']['signals'].get('createdSpecials')
         if creates:
             item['creates'] = creates
@@ -235,7 +258,6 @@ def neutral_base(env, evidence):
         'BOARD': {**{k: board[k] for k in ('width', 'height', 'movesLeft', 'activeGoals', 'paletteIndices',
                                          'coveredCells', 'obstacleCells', 'legalActionCount')},
                   'grid': board_grid(env.observe())},
-        'BEST_IMMEDIATE_ROCKET_REACH': evidence.get('bestImmediateRocketReach', 0),
         'BEST_FINISH_NOW': evidence.get('bestFinishNow'),
         'ACTIONS': factual_actions(evidence),
     }
@@ -321,13 +343,19 @@ def recorded_texts(target, *, logged=None, human_note=None, decision=None):
     ``logged``: a game-log step record (agent rationale and expectation);
     ``human_note``: an optional learning-run note; ``decision``: the recorded
     episode decision (human-authored texts).
+
+    When the recorded explanation was replaced by engine evidence, the text to
+    hide is what the model wrote. The replacement only repeats measurements that
+    both arms see anyway, so finding it in a prompt is not a leak.
     """
     texts = []
-    rationale = (target.recorded_rationale or {}).get('text')
+    given = target.recorded_rationale or {}
+    rationale = (given.get('discardedExplanation') or {'rationale': given.get('text')}).get('rationale')
     if rationale:
         texts.append(('recordedRationale', rationale))
         texts += [('recordedRationaleLine', line) for line in str(rationale).split('\n')]
     if logged:
+        logged = logged.get('discardedExplanation') or logged
         texts.append(('loggedRationale', logged.get('rationale')))
         expectation = logged.get('expectation') or {}
         texts += [('loggedExpectation', expectation.get('observable')),
@@ -405,9 +433,9 @@ def run_arm(path, arm, ctx, model, strategy_store, case_store, *, case_label=Non
                                    inputs['strategyIds'], parameters, model, render=render,
                                    details=neutral_details)
     except ModelError as exc:
-        record.update(status='model-error', error=str(exc)[:600])
-    except ValueError as exc:
-        record.update(status='invalid-output', error=str(exc)[:600])
+        record.update(status='model-error', error=str(exc)[:600], **getattr(exc, 'decisionRecord', {}))
+    except ValueError as exc:  # keep every raw answer and why it was refused
+        record.update(status='invalid-output', error=str(exc)[:600], **getattr(exc, 'decisionRecord', {}))
     else:
         choice = loop['choice']
         row = evidence['rows'][choice['actionId']]
@@ -415,9 +443,19 @@ def run_arm(path, arm, ctx, model, strategy_store, case_store, *, case_label=Non
         record.update(status='blinding-failed' if late else 'answered', blindingProblems=late,
                       choice={'actionId': choice['actionId'], 'action': row['action'], 'tag': row['tag'],
                               'rationale': choice['rationale'], 'expectation': choice['expectation'],
-                              'strategies': choice['strategies'],
-                              'proposedStrategies': choice['proposedStrategies']},
+                              'explanationSource': choice['explanationSource'],
+                              'discardedExplanation': choice['discardedExplanation'],
+                              'goalClaims': choice['goalClaims'], 'strategies': choice['strategies'],
+                              'proposedStrategies': choice['proposedStrategies'],
+                              'missingMeasurement': policy.link_measurement(
+                                  choice['missingMeasurement'], evidence, policy.board_fingerprint(target.env))},
+                      strategyVerification=verifiers.for_choice(
+                          evidence, [strategy_store.get(i) for i in dict.fromkeys(choice['strategies'])],
+                          choice['actionId']),
+                      goalSummary=loop['claimVerification']['goalSummary'],
+                      claimVerification=loop['claimVerification'],
                       finalPrompt=loop['prompt'], rawTexts=[c['rawText'] for c in loop['calls']],
+                      invalidAnswers=loop['invalidAnswers'],
                       retrieval=loop['retrieval'], caseRefsFetched=loop['caseRefsFetched'],
                       actionDetailsFetched=loop['actionDetailsFetched'], model=loop['model'],
                       modelCalls=len(loop['calls']), costUsd=loop['costUsd'],
@@ -474,6 +512,11 @@ def arm_summary(record, recorded=None, path=None):
     choice = record.get('choice') or {}
     out = {'status': record.get('status'), 'actionId': choice.get('actionId'), 'action': choice.get('action'),
            'tag': choice.get('tag'), 'rationale': choice.get('rationale'), 'expectation': choice.get('expectation'),
+           'explanationSource': choice.get('explanationSource'),
+           'discardedExplanation': choice.get('discardedExplanation'),
+           'goalClaims': choice.get('goalClaims'), 'claimVerification': record.get('claimVerification'),
+           'goalSummary': record.get('goalSummary'), 'strategyVerification': record.get('strategyVerification'),
+           'missingMeasurement': choice.get('missingMeasurement'),
            'strategiesCited': choice.get('strategies') or [], 'strategiesOffered': record.get('strategiesOffered'),
            'caseRefsOffered': record.get('caseRefsOffered'), 'caseRefsFetched': record.get('caseRefsFetched'),
            'actionDetailsFetched': record.get('actionDetailsFetched'), 'modelCalls': record.get('modelCalls'),
@@ -493,7 +536,7 @@ def blind_from_arm(record, env):
     """The memory arm as the review's blind decision record."""
     choice = record['choice']
     return {'action': choice['action'], 'rationale': choice['rationale'], 'strategies': choice['strategies'],
-            'expectation': choice['expectation'], 'decisionSource': 'paired-memory-arm',
+            'expectation': choice['expectation'], 'decisionSource': 'paired-memory-arm', **withheld(choice),
             'excludedCaseIds': (record.get('isolation') or {}).get('excludedCaseIds') or [],
             'caseRefsAvailable': record.get('caseRefsOffered') or [],
             'caseRefsFetched': record.get('caseRefsFetched') or [],
@@ -507,13 +550,17 @@ def review_section(arms, ctx, recorded, strategy_store):
     for arm in ARMS:
         summary = arm_summary(arms[arm], recorded)
         answers[arm] = {k: summary[k] for k in ('actionId', 'action', 'tag', 'rationale', 'expectation',
-                                                'strategiesCited', 'caseRefsFetched', 'actionDetailsFetched')}
+                                                'claimVerification', 'strategyVerification',
+                                                'missingMeasurement', 'strategiesCited',
+                                                'caseRefsFetched', 'actionDetailsFetched')}
+        answers[arm].update(withheld(summary))
         if 'matchesRecorded' in summary:
             answers[arm]['matchesRecorded'] = summary['matchesRecorded']
     offered = set(arms['memory'].get('strategiesOffered') or [])
     ids = {_key(row['action']): index for index, row in enumerate(ctx['evidence']['rows'])}
     return {'arms': answers,
-            'memoryOffered': [{'id': s['id'], 'version': s['version'], 'summary': s['summary']}
+            'memoryOffered': [{'id': s['id'], 'version': s['version'], 'summary': s['summary'],
+                               **({'rule': s['rule']} if s.get('rule') else {})}
                               for s in strategy_store.strategies() if f'{s["id"]}@v{s["version"]}' in offered],
             'comparison': {'armsAgree': answers['no-memory']['actionId'] == answers['memory']['actionId'],
                            'recordedActionId': ids.get(_key(recorded)) if recorded is not None else None,

@@ -20,7 +20,8 @@ from match3 import Match3
 from agents.match3.registry import agent_options, create_agent, recommend_agent
 from agents.match3.config import load_parameters, parameter_hash
 
-LEVELS = ('royal-kingdom-48', 'candy-46-royal', 'pilot', 'curtain-garden', 'royal-kingdom-69', 'royal-kingdom-64')
+LEVELS = ('royal-kingdom-48', 'candy-46-royal', 'pilot', 'curtain-garden', 'royal-kingdom-69', 'royal-kingdom-64',
+          'double-passage')
 
 
 def run_episode(agent_id, level, seed, move_limit=100, parameters=None):
@@ -121,7 +122,8 @@ def main():
     parser.add_argument('--agents',nargs='+',choices=[a['id'] for a in agent_options()],default=['random','greedy','prior','planning'])
     parser.add_argument('--variants-only',action='store_true',help='Evaluate only explicitly supplied parameter variants.')
     parser.add_argument('--variant',action='append',default=[],metavar='LABEL=AGENT=PARAMETERS_JSON',help='Additional independently named parameter variant; source agent remains unchanged.')
-    parser.add_argument('--levels',nargs='+',choices=LEVELS,default=['candy-46-royal'])
+    parser.add_argument('--levels',nargs='+',choices=LEVELS,default=['royal-kingdom-64'],
+                        help='Levels to evaluate. Candy 46 is too easy to separate agents and runs only when named.')
     parser.add_argument('--split',choices=['smoke','train','validation','test'],default='smoke')
     parser.add_argument('--seed-prefix',help='Use a new explicitly named seed batch instead of saved split seeds.')
     parser.add_argument('--workers',type=int,default=1,help='Concurrent isolated episodes.')

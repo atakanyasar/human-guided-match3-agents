@@ -23,6 +23,20 @@ from match3 import Match3, canonical_action
 ROOT = Path(__file__).resolve().parents[1]
 EPISODES = ROOT / 'data' / 'episodes'
 HUMAN_ACTORS = ('human', 'human-quick')
+# Too easy to teach or measure much: not selected as discovery, training or evaluation
+# cases unless asked for (--include-level). Recorded episodes, logs and replay are unaffected.
+DEFAULT_EXCLUDED_LEVELS = ('candy-46-royal',)
+
+
+def excluded_levels(include=None):
+    """Levels left out of automatic case selection, minus the explicitly included ones."""
+    return [level for level in DEFAULT_EXCLUDED_LEVELS if level not in (include or ())]
+
+
+def add_include_level(parser):
+    parser.add_argument('--include-level', action='append', choices=DEFAULT_EXCLUDED_LEVELS, metavar='LEVEL',
+                        help='Use cases of a level that is excluded by default '
+                             f'({", ".join(DEFAULT_EXCLUDED_LEVELS)}; repeatable).')
 
 
 @dataclass
@@ -60,13 +74,19 @@ def _normalised(value):
     return json.loads(json.dumps(value))
 
 
+def _authorship(record):
+    """``author`` of an agent explanation: engine evidence that replaced refused model text is not the model's reason."""
+    if not record.get('discardedExplanation'):
+        return {'author': 'agent-model'}
+    return {'author': record['explanationSource'],
+            **{k: record[k] for k in ('explanationSource', 'discardedExplanation')}}
+
+
 def _agent_rationale(decision):
     context = decision.get('context') or {}
-    text = context.get('rationale')
-    if not text:
-        llm = (decision.get('agentConfig') or {}).get('llmDecision') or {}
-        text = llm.get('rationale')
-    return {'text': text, 'author': 'agent-model',
+    source = context if context.get('rationale') else (decision.get('agentConfig') or {}).get('llmDecision') or {}
+    text = source.get('rationale')
+    return {'text': text, **_authorship(source),
             'initiatedBy': context.get('initiatedBy'), 'model': context.get('model')} if text else None
 
 
@@ -121,7 +141,7 @@ def from_game_log(directory, step):
     recorded = match_legal(env, record['action'])
     if recorded is None:
         raise ValueError('Logged action is not legal in the replayed state.')
-    rationale = ({'text': record.get('rationale'), 'author': 'agent-model',
+    rationale = ({'text': record.get('rationale'), **_authorship(record),
                   'decisionSource': record.get('decisionSource'), 'model': record.get('model')}
                  if record.get('rationale') else None)
     meta = {'source': 'self-play-log', 'actor': 'agent', 'episode': None, 'step': step,

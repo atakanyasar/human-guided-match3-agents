@@ -240,6 +240,7 @@ def commit_llm_v2_decision(session,decision,expected_step):
     context={'initiatedBy':'llm-v2-decide','decisionSource':'llm','policyId':decision['policyId'],
              'strategies':decision['strategies'],'strategyVersions':decision['strategyVersions'],
              'rationale':decision['rationale'],'expectation':decision['expectation'],
+             'explanationSource':decision['explanationSource'],'discardedExplanation':decision['discardedExplanation'],
              'model':decision['model'],'modelConfig':decision['modelConfig'],
              'caseRefsFetched':decision['caseRefsFetched'],'actionDetailsFetched':decision['actionDetailsFetched'],
              'boardFingerprint':decision['boardFingerprint'],'timing':decision['timing']}
@@ -379,7 +380,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             self.send_json({'ok':True,'decision':summary,'step':session.index})
         elif path=='/api/llm-v2-decide':
-            # Explicit, user-triggered LLM v2 decision (prepare-vs-immediate).
+            # Explicit, user-triggered LLM v2 decision.
             # The ONLY v2 server path that invokes the Claude CLI; snapshots never do.
             sid=body.get('sessionId');session=SESSIONS.get(sid) if isinstance(sid,str) else None
             if session is None:
@@ -402,7 +403,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'ok':False,'message':'Invalid model decision: '+str(exc)},400)
                 return
             summary={k:decision[k] for k in ('action','decisionSource','strategies','proposedStrategies',
-                'rationale','expectation','tag','model','durationMs','modelCalls','costUsd','candidateCount',
+                'rationale','expectation','explanationSource','discardedExplanation','goalClaims','claimVerification','goalSummary','strategyVerification','missingMeasurement','tag','model','durationMs','modelCalls','costUsd','candidateCount',
                 'reachableActionCount','caseRefsFetched','actionDetailsFetched','stateFingerprint','timing')}
             if body.get('commit') is True:
                 result=commit_llm_v2_decision(session,decision,body['expectedStep'])

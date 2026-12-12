@@ -1,7 +1,7 @@
 """LLM strategy agent (v2) policy.
 
-Two clearly separated paths around the prepare-vs-immediate strategy family,
-case/strategy stores and full reachability of every legal action:
+Two clearly separated paths around named conditional strategies, case/strategy
+stores and full reachability of every legal action:
 
 ``recommend_llm_v2`` (evaluation / snapshot path)
     Deterministic and cheap. Runs the read-only tools, ranks EVERY legal action
@@ -17,8 +17,13 @@ case/strategy stores and full reachability of every legal action:
     one-line shortlist, an index of every legal action), then runs a bounded
     retrieval loop: the model may request full evidence for specific action ids
     and full bodies of offered cases for at most ``retrieval_rounds`` rounds of
-    ``retrieval_items`` items, then must choose ANY legal action id. Returns a
-    full record with per-call timings, retrieval trace and provenance. No
+    ``retrieval_items`` items, then must choose ANY legal action id. Its goal
+    claims are verified against the engine-measured effect of the chosen action
+    BEFORE the decision is returned (``claims.py``); a wrong claim may use a
+    remaining round for correction. With none left the legal action is kept and only
+    the unproven explanation is replaced by engine evidence. A malformed answer or an
+    illegal action id also uses a remaining round, but is refused when none is left.
+    Returns a full record with per-call timings, retrieval trace and provenance. No
     rollouts or transition sampling happen on this path.
 """
 import hashlib
@@ -29,16 +34,19 @@ from pathlib import Path
 
 from ..helpers import HELPER_API_VERSION
 from ..config import load_parameters as _load_parameters, parameter_hash
-from ..llm_common.model import ClaudeModel  # version-neutral runtime adapter
+from ..llm_common.model import ClaudeModel, ModelError  # version-neutral runtime adapter
 from ..llm_common import decision_memo as decision_cache  # version-neutral decision memo
-from . import tools, detectors
+from . import claims, tools, detectors, verifiers
 from . import prompt as prompt_module
 from . import memory as memory_module
 
-POLICY_ID = 'llm-strategy-v2.2'
-DESCRIPTION = ('LLM selects among read-only tool evidence framed as prepare-vs-'
-               'immediate rocket play (both routes in distinct obstacle '
-               'identities); compact context with bounded on-demand case and '
+POLICY_ID = 'llm-strategy-v2.7'
+# Hand-written examples that seeded the stores. They stay in the files (learned
+# memories and old runs reference them) but are not offered to the model.
+SEED_CASE_SOURCES = ('strategy-doc',)
+DESCRIPTION = ('LLM weighs named conditional strategies against read-only, '
+               'engine-measured tool evidence to finish the level goals; '
+               'compact context with bounded on-demand case and '
                'action retrieval; versioned strategies reference cases. Every '
                'legal action is reachable. Evaluation is deterministic and '
                'memo-backed with no model call per snapshot and no simulation.')
@@ -120,7 +128,9 @@ def _surface_llm(result, decision):
     result['llmDecisionPending'] = False
     result['llmDecision'] = {k: decision.get(k) for k in (
         'strategies', 'proposedStrategies', 'rationale', 'model', 'modelConfig', 'expectation',
-        'durationMs', 'modelCalls', 'caseRefsFetched', 'actionDetailsFetched', 'stateFingerprint',
+        'explanationSource', 'discardedExplanation',
+        'goalClaims', 'claimVerification', 'goalSummary', 'strategyVerification', 'missingMeasurement',
+        'invalidAnswers', 'durationMs', 'modelCalls', 'caseRefsFetched', 'actionDetailsFetched', 'stateFingerprint',
         'boardFingerprint')}
     return result
 
@@ -180,11 +190,25 @@ def strategy_context(evidence, strategy_store, case_store, parameters, *, exclud
     """Compact applicable strategies with bounded case-ref one-liners.
 
     Returns ``(summaries, offered_case_ids)``. Only offered ids can be fetched on
-    demand; excluded ids (blind training) and unresolvable refs are omitted.
+    demand; excluded ids (blind training), hand-written seed examples and
+    unresolvable refs are omitted. Each strategy carries ``verification``: the
+    per-action check of its mechanics on THIS board, or ``"unverified"``.
+
+    New strategies are registered without a limit, so more can apply than fit.
+    Those whose mechanics hold on this board then go first; the remaining places
+    are drawn per board, so that every hypothesis is offered on some boards.
     """
     t = parameters['thresholds']
     applicable = strategy_store.applicable(evidence)
-    summaries = strategy_store.compact_summaries(applicable, limit=int(t['strategy_limit']))
+    checks = {s['id']: verifiers.strategy_view(evidence, s) for s in applicable}
+    places = int(t['strategy_limit'])
+    if len(applicable) > places:
+        def draw(strategy):
+            body = f'{evidence["tieBreakSeed"]}|{strategy["id"]}'
+            return verifiers.priority(checks[strategy['id']]), hashlib.sha256(body.encode()).hexdigest()
+        chosen = {s['id'] for s in sorted(applicable, key=draw)[:places]}
+        applicable = [s for s in applicable if s['id'] in chosen]
+    summaries = [{**s, 'verification': checks[s['id']]} for s in strategy_store.compact_summaries(applicable)]
     limit = int(t['case_ref_limit'])
     offered = []
     for summary in summaries:
@@ -192,6 +216,9 @@ def strategy_context(evidence, strategy_store, case_store, parameters, *, exclud
         for ref in summary['caseRefs']:
             cid = ref['id']
             if cid in exclude_ids:
+                continue
+            case = case_store.get(cid)
+            if case is not None and (case.get('provenance') or {}).get('source') in SEED_CASE_SOURCES:
                 continue
             if cid not in offered and len(offered) >= limit:
                 continue
@@ -222,9 +249,39 @@ def _case_for_model(case):
     }
 
 
+def link_measurement(request, evidence, board):
+    """Attach the board and the exact action to a ``missingMeasurement`` request (None stays None).
+
+    The request is only recorded; training hands it to the Tool Author later.
+    """
+    if not request:
+        return None
+    index, rows = request.get('actionId'), evidence['rows']
+    legal = type(index) is int and 0 <= index < len(rows)
+    return {**request, 'actionId': index if legal else None, 'action': rows[index]['action'] if legal else None,
+            'boardFingerprint': board}
+
+
 def _default_render(evidence, strategies, *, rounds_left, items_per_round, retrieved):
     return prompt_module.build(evidence, strategies, RULES_DIGEST, rounds_left=rounds_left,
                                items_per_round=items_per_round, retrieved=retrieved)
+
+
+def _invalid_answer(error, choice, legal_ids):
+    """What the model is shown about its last unusable answer: the error and the exact legal ids."""
+    given = (choice.get('actionId', choice.get('actionIndex')) if isinstance(choice, dict) else None)
+    return {'error': str(error)[:300],
+            **({'givenActionId': given if type(given) is int else str(given)[:40]} if given is not None else {}),
+            'legalActionIds': sorted(legal_ids),
+            'instruction': 'Your last answer could not be used and no move was made. Return one JSON decision whose '
+                           'actionId is an integer from legalActionIds, with a rationale.'}
+
+
+def _with_record(exc, calls, invalid, trace):
+    """Attach everything the model answered to a failed decision, so that the caller can log it."""
+    exc.decisionRecord = {'invalidAnswers': invalid, 'rawTexts': [c['rawText'] for c in calls],
+                          'modelCalls': len(calls), 'retrieval': trace}
+    return exc
 
 
 def run_decision(evidence, strategies, offered_case_ids, case_store, strategy_ids, parameters, model,
@@ -235,8 +292,19 @@ def run_decision(evidence, strategies, offered_case_ids, case_store, strategy_id
     action details. The discovery experiment passes a neutral prompt and
     hint-free details; the loop, budget and validation stay identical.
 
+    The goal claims of a choice are checked against the engine-measured effect of
+    the action it selects. Unproven claims spend one of the SAME rounds on a
+    correction (the model gets the issues and that action's full evidence). With no
+    round left the selected legal action stands, and ``claims.trusted_choice``
+    replaces its explanation by engine evidence; the verification stays ``rejected``.
+    Unparseable output, an illegal ``actionId`` or another invalid choice also
+    spends one of those rounds: the model is shown the error and the legal ids.
+    No action is ever chosen for the model.
+
     Raises ``ModelError`` (transport) or ``ValueError`` (malformed/illegal/over-
-    budget output). Returns the validated choice, retrieval trace and timings.
+    budget output); both carry ``decisionRecord`` with the raw answers and the
+    validation reasons so far. Returns the validated choice, the claim
+    verification, retrieval trace and timings.
     """
     render = render or _default_render
     details_fn = details or tools.action_details
@@ -245,7 +313,7 @@ def run_decision(evidence, strategies, offered_case_ids, case_store, strategy_id
     items = int(t['retrieval_items'])
     legal_ids = set(range(len(evidence['rows'])))
     offered = list(offered_case_ids)
-    served_actions, served_cases, trace, calls = [], [], [], []
+    served_actions, served_cases, trace, calls, corrections, invalid = [], [], [], [], [], []
     retrieved = None
     started = time.monotonic()
     for round_index in range(rounds + 1):
@@ -253,37 +321,75 @@ def run_decision(evidence, strategies, offered_case_ids, case_store, strategy_id
         build_start = time.monotonic()
         text = render(evidence, strategies, rounds_left=left, items_per_round=items, retrieved=retrieved)
         build_ms = round((time.monotonic() - build_start) * 1000)
-        completion = model.decide(text)
+        try:
+            completion = model.decide(text)
+        except ModelError as exc:
+            _with_record(exc, calls, invalid, trace)
+            raise
         calls.append({'round': round_index, 'modelMs': completion['durationMs'], 'promptBuildMs': build_ms,
                       'promptChars': len(text), 'model': completion['model'],
                       'cliDurationMs': completion.get('cliDurationMs'), 'costUsd': completion.get('costUsd'),
                       'rawText': completion['text']})
+        # The notice about an unusable answer is only for the next call.
+        previous = {k: v for k, v in (retrieved or {'actions': [], 'cases': []}).items() if k != 'invalidAnswer'}
+        choice = error = None
         try:
             choice = prompt_module._extract_json(completion['text'])
-        except (ValueError, json.JSONDecodeError) as exc:
-            raise ValueError(f'Unparseable model output: {exc}')
-        request = prompt_module.parse_request(choice)
+            request = prompt_module.parse_request(choice)
+            if request is None:
+                parsed = prompt_module.validate_choice(choice, legal_ids, strategy_ids)
+            elif left == 0:
+                raise ValueError('Model requested retrieval after its budget was spent.')
+        except ValueError as exc:
+            error = exc if choice is not None else ValueError(f'Unparseable model output: {exc}')
+        if error is not None:
+            invalid.append({'round': round_index, 'error': str(error), 'rawText': completion['text'],
+                            'correctionOffered': left > 0})
+            if left == 0:
+                raise _with_record(error, calls, invalid, trace)
+            retrieved = {**previous, 'invalidAnswer': _invalid_answer(error, choice, legal_ids)}
+            trace.append({'round': round_index + 1, 'kind': 'invalid-answer-correction', 'error': str(error)[:300],
+                          'servedActions': [], 'servedCases': []})
+            continue
         if request is None:
-            parsed = prompt_module.validate_choice(choice, legal_ids, strategy_ids)
+            index = parsed['actionId']
+            verification = claims.verify(parsed, tools.goal_effect(evidence, index), evidence['board']['activeGoals'])
+            if verification['status'] == 'rejected' and left > 0:
+                corrections.append({'round': round_index, 'actionId': index, 'rationale': parsed['rationale'],
+                                    'expectation': parsed['expectation'], 'claims': verification['claims'],
+                                    'issues': verification['issues'], 'evidence': verification['evidence']})
+                known = {d['actionId'] for d in previous['actions']}
+                extra = [] if index in known else details_fn(evidence, [index], limit=1)[0]
+                served_actions += [d['actionId'] for d in extra]
+                retrieved = {**previous, 'actions': previous['actions'] + extra,
+                             'claimCheck': {'rejectedActionId': index, 'claims': verification['claims'],
+                                            'issues': verification['issues'],
+                                            'measured': verification['goalSummary']['text'],
+                                            'instruction': 'Your last answer was not accepted. Correct its goal '
+                                                           'claims and text, or choose another action.'}}
+                trace.append({'round': round_index + 1, 'kind': 'claim-correction', 'rejectedActionId': index,
+                              'servedActions': [d['actionId'] for d in extra], 'servedCases': []})
+                continue
+            verification['corrections'] = corrections
             total_ms = round((time.monotonic() - started) * 1000)
             model_ms = sum(c['modelMs'] for c in calls)
             costs = [c['costUsd'] for c in calls if c['costUsd'] is not None]
-            return {'choice': parsed, 'prompt': text, 'rawText': completion['text'],
+            # The action is legal either way; an unproven explanation is not passed on as the reason.
+            return {'choice': claims.trusted_choice(parsed, verification),
+                    'claimVerification': verification, 'invalidAnswers': invalid,
+                    'prompt': text, 'rawText': completion['text'],
                     'model': completion['model'], 'calls': calls, 'retrieval': trace,
                     'caseRefsFetched': served_cases, 'actionDetailsFetched': served_actions,
                     'modelMs': model_ms, 'loopMs': total_ms, 'overheadMs': max(0, total_ms - model_ms),
                     'costUsd': sum(costs) if costs else None,
                     'cliDurationMs': completion.get('cliDurationMs')}
-        if left == 0:
-            raise ValueError('Model requested retrieval after its budget was spent.')
         details, rejected = details_fn(evidence, request['actions'], limit=items)
         case_ids = [c for c in dict.fromkeys(request['cases']) if c in offered][:items]
         unavailable = [c for c in request['cases'] if c not in case_ids]
         bodies = [_case_for_model(c) for c in case_store.fetch(case_ids)]
         served_actions += [d['actionId'] for d in details]
         served_cases += [b['id'] for b in bodies]
-        previous = retrieved or {'actions': [], 'cases': []}
-        retrieved = {'actions': previous['actions'] + details, 'cases': previous['cases'] + bodies,
+        retrieved = {**previous, 'actions': previous['actions'] + details, 'cases': previous['cases'] + bodies,
                      'unavailable': {'actions': rejected, 'cases': unavailable}}
         trace.append({'round': round_index + 1, 'requested': request,
                       'servedActions': [d['actionId'] for d in details],
@@ -331,7 +437,9 @@ def decide(environment, parameters=None, *, model=None, model_config=None, recor
 
     Raises ``ModelError`` (recoverable) on transport/model failure and
     ``ValueError`` on malformed/illegal/over-budget output; the game is never
-    advanced here. The chosen action may be ANY legal action.
+    advanced here. The chosen action may be ANY legal action. ``explanationSource``
+    is ``engine-evidence`` when unproven goal claims made the model's own
+    explanation unusable (kept in ``discardedExplanation``), else ``model``.
     """
     started = time.monotonic()
     parameters = load_parameters() if parameters is None else parameters
@@ -359,6 +467,12 @@ def decide(environment, parameters=None, *, model=None, model_config=None, recor
         'action': action, 'actionId': choice['actionId'], 'decisionSource': 'llm',
         'strategies': choice['strategies'], 'proposedStrategies': choice['proposedStrategies'],
         'rationale': choice['rationale'], 'expectation': choice['expectation'],
+        'explanationSource': choice['explanationSource'], 'discardedExplanation': choice['discardedExplanation'],
+        'goalClaims': choice['goalClaims'], 'claimVerification': loop['claimVerification'],
+        'goalSummary': loop['claimVerification']['goalSummary'],  # engine numbers; the rationale is the preference
+        'strategyVerification': verifiers.for_choice(
+            evidence, [strategy_store.get(i) for i in dict.fromkeys(choice['strategies'])], choice['actionId']),
+        'missingMeasurement': link_measurement(choice['missingMeasurement'], evidence, built['boardFingerprint']),
         'rocketPlan': chosen_row['rocketPlan'], 'tag': chosen_row['tag'],
         'shortlisted': choice['actionId'] in set(evidence['candidateOrder']),
         'model': loop['model'], 'modelConfig': model_config,
@@ -386,6 +500,7 @@ def decide(environment, parameters=None, *, model=None, model_config=None, recor
         'blind': blind, 'excludedCaseIds': built['excludedCaseIds'],
         'board': evidence['board'], 'initialPrompt': built['prompt'], 'prompt': loop['prompt'],
         'rawText': loop['rawText'], 'rawTexts': [c['rawText'] for c in loop['calls']],
+        'invalidAnswers': loop['invalidAnswers'],
         'observedResult': None,
     }
     if record:

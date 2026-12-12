@@ -22,8 +22,9 @@ import hashlib
 
 from ..helpers import Match3Features, HELPER_API_VERSION
 from .detectors import DETECTORS
+from .verifiers import VERIFIERS
 
-TOOLS_VERSION = 'tools-v2.3'
+TOOLS_VERSION = 'tools-v2.6'
 
 
 def _horizon(features, t):
@@ -253,17 +254,36 @@ def collect(environment, parameters, *, detector_set=None):
             'bestImmediateRocketReach': len(best_ids), 'bestFinishNow': finish_now,
             'detectorIds': [d.id for d in detector_set],
             'setupStatistics': focused['statistics'], 'helperApiVersion': HELPER_API_VERSION,
-            'tieBreakSeed': sensor.tie_break_seed(), '_legalActions': legal}
+            'tieBreakSeed': sensor.tie_break_seed(), '_legalActions': legal, '_sensor': sensor}
+
+
+def goal_effect(evidence, index):
+    """Engine-measured goal credit of one legal action id (typed, with certainty).
+
+    Computed on demand and cached by the sensor, so a snapshot that never asks
+    for it costs nothing extra. See ``goal_effects.py`` for the contract.
+    """
+    return evidence['_sensor'].goal_effect(evidence['rows'][index]['action'])
+
+
+def goal_view(evidence, index):
+    """Compact goal evidence of one action: what is known, under names that state the certainty."""
+    effect = goal_effect(evidence, index)
+    first, cascade = effect['firstWave'], effect['knownCascade']
+    if first['certainty'] == 'unknown':
+        return {'goalNow': 'unknown'}
+    now = {kind: value for kind, value in first['goalDelta'].items() if value}
+    later = {kind: value for kind, value in cascade['goalDelta'].items() if value}
+    out = {'goalNow' if first['certainty'] == 'exact' else 'goalNowAtLeast': now}
+    if later != now:
+        out['goalCascadeAtLeast'] = later
+    return out
 
 
 def _compact_plan(plan):
+    """Measured reach only; the rule-like comparisons stay in the on-demand ``rocketPlan``."""
     out = {'now': plan['immediateRocketReach'] if plan['createsRocketNow'] else None,
            'prep': plan['preparedRocketReach'] if plan['preparesRocket'] else None}
-    comparison = plan.get('finishNowComparison')
-    if comparison and comparison['reviewFinishNow']:
-        out['considerFinishNow'] = comparison['bestFinishNowActionId']
-    if plan['preparesRocket']:
-        out['vs'] = plan['prepareVsImmediate']
     return {k: v for k, v in out.items() if v is not None}
 
 
@@ -297,7 +317,7 @@ def shortlist_view(evidence):
                      'contacts': imm['obstacleContacts'], 'finishes': imm['obstacleFinishes'],
                      'cleared': imm['immediateClearCount'],
                      'creates': row['detectors']['power_up_creation']['signals']['createdSpecials'],
-                     'rocket': _compact_plan(row['rocketPlan'])})
+                     'rocket': _compact_plan(row['rocketPlan']), **goal_view(evidence, index)})
     return view
 
 
@@ -310,6 +330,7 @@ def action_detail(evidence, index):
         'actionId': index,
         'action': row['action'],
         'tag': row['tag'],
+        'goalEffect': goal_effect(evidence, index),
         'immediate': d['immediate_effect']['signals'],
         'immediateCells': d['immediate_effect']['coordinates'],
         'createsSpecials': d['power_up_creation']['signals']['createdSpecials'],
@@ -344,6 +365,6 @@ def candidate_view(evidence):
 
 
 def fingerprint():
-    """Stable identity of the tool surface (version, helper API, detectors)."""
-    body = '|'.join([TOOLS_VERSION, str(HELPER_API_VERSION)] + [d.id for d in DETECTORS])
+    """Stable identity of the tool surface (version, helper API, detectors, strategy verifiers)."""
+    body = '|'.join([TOOLS_VERSION, str(HELPER_API_VERSION)] + [d.id for d in DETECTORS] + sorted(VERIFIERS))
     return hashlib.sha256(body.encode()).hexdigest()[:16]

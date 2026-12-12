@@ -166,27 +166,50 @@ tested offline with fake models only. See [v2](docs/LLM_AGENT_V2.md) and
 bounded, resumable V2 learning iteration: seeded exploratory case selection
 across decision types, Opus review with an explicit novelty decision,
 validated versioned strategy edits, and adoption into the run's own memory
-(`play_llm_v2.py --memory <run>`). Case-only edits are adopted. Strategy text
-changes are adopted only after a focused, paired held-out comparison improves;
-otherwise they stay pending. `--play --rounds N` chains N seeded games, each
+(`play_llm_v2.py --memory <run>`). Case-only edits are adopted. New named
+strategies and refinements of existing ones are registered after structural, provenance and duplicate checks; they
+are hypotheses, with no claim of improved play. On every board an engine check
+labels what a strategy says as supported, conditional, contradicted or unknown
+for each move, or `unverified` when no check exists. A refinement is refused when the
+text it replaces has changed since the review. A held-out comparison is optional
+(`--compare-registered`) and only reported. `--play --rounds N` chains N seeded games, each
 using the previous round's active memory. The shipped memory stays the default
 baseline. Every reviewed move (self-play or human, a human reason is optional)
 first gets two blind decisions from the same model on a shared neutral view, one
 without and one with strategy memory; both are saved before the Opus review
 compares them with the played move (`scripts/llm_v2_paired.py`, also used by
 `llm_v2_training.py --review`). A novel, supported tool proposal may get one bounded Tool Author
-call. Its gated draft is saved for human review and is never executed. Runs are
+call. Independently, every learning run also makes one Tool Author call for its episode. That call
+gets bounded step evidence, the tool catalog, the context schema and optional reviewer hints. It
+answers no-tool, unsupported or a grounded tool. Gated drafts are saved for human review and are
+never executed. These calls happen only in the training scripts. Browser games make no implicit
+model calls; the only browser calls are explicit "Ask the LLM" clicks. Runs are
 browsable at `/learning.html`; see
 [learning orchestration](docs/LLM_AGENT_V2.md#learning-orchestration-scriptsllm_v2_learnpy).
 
 `python3 scripts/llm_v2_discover.py --case <episode>:<step>` (or `--max-cases N`
-for a seeded selection across reason types) runs a bounded, resumable
+for a seeded selection across reason types, or `--all-cases` for every unique
+replayable decision; add `--list-pool` to preview its size) runs a bounded, resumable
 **human-reason discovery** experiment on recorded human decisions. For each
 case, two blind decisions with the same model and a shared neutral prompt are
 made, one without and one with strategy memory. Both are saved before a third
 call reveals the human move and reason. That call recommends keeping the
-example, proposing a rule or requesting a tool. Nothing is adopted. See
+example, proposing a rule or requesting a tool. Each run then makes one independent
+Tool Author call over the selected decisions (`--no-tool-author` turns it off).
+When the run finishes, its new and refined strategies are registered in a new memory version
+without any further model call (`registration.json` names it). Use
+`--research-only` to skip that, for example for historical comparisons. No code is
+executed or staged. Inputs the tools cannot provide yet are
+listed in `missing-sensors.json`. See
 [human-reason discovery](docs/LLM_AGENT_V2.md#human-reason-discovery-scriptsllm_v2_discoverpy).
+
+`python3 scripts/llm_v2_ingest.py --discovery <run>` does the same registration for
+an older or research-only discovery run, without a model call. Add
+`--compare-registered --held-out-episode <episode>[:<step>]` to also report a
+comparison (paid calls; `--plan` stops before them). `--retry-pending <older run>`
+registers refinements that an older run left pending. Continue playing with that memory using
+`llm_v2_learn.py --play --rounds N --parent-memory <ingest run>`. See
+[from human discovery to learned memory](docs/LLM_AGENT_V2.md#from-human-discovery-to-learned-memory-scriptsllm_v2_ingestpy).
 
 ## Pending research experiments
 
@@ -198,6 +221,9 @@ pending; manual LLM prompting is retained.
 **Kingdom 64** is available as a separate research adaptation: three shrinking
 columns, 34 lanterns, four falling turtles and 30 playable moves. See
 [layout, verified rules and adaptation limits](docs/KINGDOM_64.md).
+
+**Double Passage** (`double-passage`) is an original 32-move level with vases, ivy and
+crates. See [layout and agent comparison commands](docs/DOUBLE_PASSAGE.md).
 
 Live gameplay defaults to `latest` (currently Human V3.4). The alias is
 resolved centrally by `LATEST_AGENT` in the registry. Saved games retain their

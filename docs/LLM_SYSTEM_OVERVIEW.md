@@ -53,8 +53,9 @@ Two Claude models fill the agent roles. Everything else is ordinary Python code 
 | --- | --- | --- | --- | --- |
 | **Player** | Agent | Haiku (fast, cheap) | Chooses and explains each move in a game | Live, 1 game |
 | **Strategy Reviewer** | Agent | Opus (stronger) | Reviews finished games and proposes edits to the strategy memory | Offline only, never run live |
+| **Strategy Generator** | Role inside the Reviewer's reply | Opus, same call | Turns a human reason or a self-play decision into a named rule: when it applies, what to prefer over what, why, and where it stops. Keeps facts apart from guesses | Offline tests written, not yet run |
 | **Validation Player** | Agent | Haiku, the same model as the Player | Re-decides held-back positions with the old and the new memory version | Offline only |
-| **Tool Author** | Agent (proposed) | Opus in its one use | Writes new measuring code from recorded games | Proposed separate role. Its only use so far is the one-off tool discovery experiment |
+| **Tool Author** | Agent | Opus (default) | Writes new measuring code from recorded games: once per learning episode on its own judgment, and once for a novel reviewer-requested tool | Wired into learning runs, offline-tested with pretend models only. Its only live use so far is the one-off tool discovery experiment |
 | **Game tools** | Python code | None | Measure moves, check answers, play moves, pick moves for review, run structural checks | Offline tests |
 | **Strategy memory** | Stored data | None | Versioned written strategies and saved example moves | Read by agents, changed only by code |
 | **Game record, learning history** | Stored data | None | Per-move records and per-run learning logs | Written by code |
@@ -151,7 +152,8 @@ recorded Player decisions, spotted this pattern and wrote a proposal: a small ch
 from moves 8 and 9, and a field rename. Both test cases passed. Replayed over the 20 pilot moves,
 the check flagged 8 (moves 1, 2, 6, 9, 10, 11, 13 and 16). The experiment ran once. The original
 code was executed for offline replay and is outside the gameplay and training pipelines. Outside
-this experiment, Tool Author is a proposed role, not a running part of the system.
+this experiment, the Tool Author has been wired into learning runs (once per game, and once per
+novel tool request) but has only been tested with pretend models; it has made no live call there.
 
 What happened to each part of the proposal:
 
@@ -162,8 +164,9 @@ What happened to each part of the proposal:
 | Original check code | Kept out of gameplay; used only for offline replay |
 
 **Manually integrated check.** A developer rebuilt the idea by hand in the game tools. A
-rocket-making move now carries a "consider finishing now" note naming the better move when a bigger
-finish exists and the rocket's two-move value is no better, or when only one move remains. It is
+rocket-making move carries a "consider finishing now" note naming the better move when a bigger
+finish exists and the rocket's two-move value is no better, or when only one move remains. Since
+tools v2.5 the Player sees this note only when it asks for that move's details. It is
 advice only, and the Player still decides. The check has no automated test and has never run live.
 
 ## Post-game review, validation and activation
@@ -188,7 +191,17 @@ leaves a note for a person. When that note is a new, well-specified tool whose i
 board context provides, a separate Tool Author (Opus) is asked once to draft it. The draft includes
 example positions where it should and should not fire. The draft is checked and saved for a person
 to review. Learning never runs it or switches it on. A note that needs information the context
-lacks, such as an engine trace of chained activations, is recorded as missing with no call. Structural checks confirm that:
+lacks, such as an engine trace of chained activations, is recorded as missing with no call.
+Separately, every learning run asks the Tool Author once about the whole game, even when the
+Reviewer asked for nothing or its reviews failed. The Tool Author sees up to 6 representative moves
+of different kinds, with what the tools showed, what happened and the board context of the move and
+one alternative. It also sees the list of existing tools and any Reviewer notes. It answers "no new
+tool needed", "needs information the context lacks", or a draft tool tied to specific moves of that
+game. That draft is checked and saved for a person in the same way.
+The Player, the two blind Players and the Strategy Generator can also note a measurement they were
+missing. The note changes nothing in the game. Learning passes it to this one Tool Author call.
+These calls happen only in training scripts. A game played in the browser never triggers them.
+Structural checks confirm that:
 
 - nothing old was deleted or overwritten;
 - every new example traces back to a real move in that game;
@@ -232,9 +245,13 @@ The dashed link runs only when validation passes.*
 
 - **Accepted edits make a new version.** They are written as a new `memory/vNNN/` inside the learning
   run, only after structural checks pass. Edits that only link a case become active directly.
-  Edits that change strategy text or conditions become active only when a focused, paired held-out
-  comparison improves. If that comparison is inconclusive, skipped or short of matching states, the
-  version is kept as `pending`; if it regresses, the version is `rejected`. A reworded edit that adds
+  A new named strategy is registered and becomes active too, once its source is recorded and it
+  repeats no existing strategy. It is a hypothesis: nobody claims that it improves play. In every
+  game the engine checks, move by move, whether what the strategy describes really happens there. If no
+  such check exists, the Player sees the strategy marked "unverified".
+  An edit that refines an existing strategy is registered in the same way, as a hypothesis. It is
+  refused if the text it replaces has changed since the review. A held-out comparison is optional and
+  only reported; runs created before this rule keep their old gate. A reworded edit that adds
   no new rule is downgraded to a case-only link. Earlier versions and the shipped memory are never
   overwritten. See `docs/LLM_AGENT_V2.md` for exploration and multi-round series.
 - **Past logs stay intact.** Learning reads a game record and hashes it in `source.json`. It does not
@@ -250,14 +267,15 @@ A learned version has never been used in a live game.
 
 | Capability | Status | Evidence |
 | --- | --- | --- |
-| Player (Haiku) plays a full level, every move chosen by the model | Live, 1 game | Won Kingdom 48 in 20 of 60 moves on v2.1 (current is v2.2) |
+| Player (Haiku) plays a full level, every move chosen by the model | Live, 1 game | Won Kingdom 48 in 20 of 60 moves on v2.1 (current is v2.5) |
+| New strategies registered as hypotheses, engine check per move | Offline tests written | Not run live; one engine check exists (falling tiles that enable a disco ball) |
 | Game tools: move measurements, legality checks, records | Offline tests | Pretend model |
 | "Finish now" advice in current version | Untested | No test and no live game |
 | Post-game review and activation | Offline only | One run on the pilot game with pretend Strategy Reviewer and Validation Player; adopted, no improvement measured |
 | Live Strategy Reviewer (Opus) review | Not run | None |
 | Tool Author check (one-off experiment) | One experiment | 2 of 2 test cases pass; 8 of 20 moves flagged on replay; not used in play |
 | Hand-written rocket-after-falling-tiles detector | Switched on | 5 of 5 test cases; reviewer recorded as an AI coding assistant, not a named person |
-| Model-generated measuring code (proposed Tool Author path) | Not run live | No generated output archived |
+| Model-generated measuring code (Tool Author in learning runs, per episode and per request) | Not run live | No generated output archived |
 | "Ask the LLM" button, learning history page | Built | Not checked in a browser |
 
 ## Operating boundaries
@@ -272,6 +290,7 @@ A learned version has never been used in a live game.
 - New measuring code needs test cases and a named reviewer before it is switched on. The one
   promotion so far named an AI coding assistant as the reviewer. Learning never writes or runs code.
 - "Ask the LLM" is the only browser action that calls a model. It asks the Player for one move.
+  Browser games never start a review or a Tool Author call; those run only in training scripts.
   While it waits (up to 120 s), other actions are blocked.
 
 ## Progress visibility
@@ -314,7 +333,11 @@ adopted. One seed gives direction only. Claims need more seeds and levels.
 
 ## Verified state today
 
-The current version is policy v2.2 with tools v2.3. One live game was won by the Player with the
+The current version is policy v2.7 with tools v2.6. Its prompts are shorter and no longer centred on
+rockets. It checks the Player's goal claims against the game engine before a move is made and shows the
+engine's own numbers next to the Player's reason. If the claims stay wrong, the legal move is still
+played, but the engine's numbers replace the reason. The tests for these changes are written but have not
+been run, and nothing here has been run live. One live game was won by the Player with the
 earlier v2.1. The "finish now" advice and the hand-written rocket detector are switched on. The
 advice has no test or live run. The review pipeline passes offline tests, the Strategy Reviewer has
 never reviewed a game live, and the browser features have not been checked in a browser.

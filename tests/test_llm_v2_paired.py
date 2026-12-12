@@ -131,6 +131,7 @@ class PlainSelfPlayLearning(LearningRunBase):
             for name, record in arms.items():
                 prompt = record['initialPrompt']
                 self.assertTrue(prompt.startswith(paired.NEUTRAL_TASK), 'shared neutral task text')
+                self.assertNotIn('EXPLORATION', record['finalPrompt'], 'reviewer guidance is synthesis-only')
                 for text in (logged['rationale'], logged['expectation']['observable'],
                              logged['expectation']['conditions']):
                     self.assertNotIn(text, record['finalPrompt'], f'{name} arm saw the logged move text')
@@ -158,6 +159,7 @@ class PlainSelfPlayLearning(LearningRunBase):
             self.assertEqual(packet['revealed']['recordedRationale']['author'], 'agent-model')
             self.assertIn('PAIRED BLIND ARMS', reviewer.prompts[index])
             self.assertIn('NOVELTY', reviewer.prompts[index], 'learning novelty rules still apply')
+            self.assertIn(paired.EXPLORATION_GUIDANCE, reviewer.prompts[index], 'synthesis gets the guidance')
 
         candidates = self.read(run, 'candidates.json')['candidates']
         self.assertTrue(all(c['reviewSource'] == 'model-second-stage' for c in candidates))
@@ -364,6 +366,52 @@ class TrainingReviewIsPaired(LearningRunBase):
         [directory] = list(Path(self.out.name).iterdir())
         self.assertFalse((directory / 'report.json').exists())
         self.assertEqual(json.loads((directory / 'arm-memory.json').read_text())['status'], 'invalid-output')
+
+
+class ReviewerExplorationGuidance(unittest.TestCase):
+    """Synthesis-only guidance: broader search directions, grounded proposals, unchanged JSON contract."""
+
+    BASE = {'verdict': 'uncertain', 'applicability': 'Disco boards.', 'decisionImpact': 'None.', 'exceptions': []}
+
+    def test_guidance_is_shared_by_synthesis_prompts_and_absent_from_blind_arms(self):
+        guidance = paired.EXPLORATION_GUIDANCE
+        for direction in ('disco', 'gravity', 'refill', 'combo', 'blockers', 'layers', 'goal urgency',
+                          'NEAR-NEGATIVE', 'TRIGGER', 'no change'):
+            self.assertIn(direction, guidance)
+        self.assertIn('not conclusions', guidance)
+        self.assertIn(guidance, training.REVIEW_GROUNDING)
+        import llm_v2_discover as discover
+        self.assertIn(guidance, discover.SYNTHESIS_TASK)
+        self.assertNotIn('EXPLORATION', paired.NEUTRAL_TASK)
+        self.assertNotIn('EXPLORATION', paired.PAIRED_REVIEW_TASK)
+
+    def test_second_stage_prompt_carries_guidance_before_extra_tasks(self):
+        seen = []
+
+        class Echo:
+            def config(self):
+                return {'model': 'echo'}
+
+            def decide(self, text):
+                seen.append(text)
+                raise ModelError('offline')
+
+        training.second_stage(Echo(), {'derived': {}}, ['s1'], extra_task='EXTRA-TASK')
+        self.assertLess(seen[0].index(paired.EXPLORATION_GUIDANCE), seen[0].index('EXTRA-TASK'))
+        self.assertTrue(seen[0].startswith(training.REVIEW_TASK))
+
+    def test_grounding_is_optional_and_kept_when_well_formed(self):
+        old = dict(self.BASE, proposal={'kind': 'refine', 'strategy': 's1', 'tag': 'supporting', 'summary': 'x'})
+        self.assertNotIn('grounding', training._validate_review(old, ['s1'])['proposal'])  # older replies stay valid
+        grounded = dict(self.BASE, proposal=dict(old['proposal'], grounding={
+            'overlookedAction': 7, 'evidence': 'contacts 3 vs 1 at [4,2]', 'trigger': 'disco pair separated by one '
+            'blocker', 'nearNegative': 'blocker is an undamageable cell', 'extra': 'dropped'}))
+        kept = training._validate_review(grounded, ['s1'])['proposal']['grounding']
+        self.assertEqual(kept, {'overlookedAction': 7, 'evidence': 'contacts 3 vs 1 at [4,2]',
+                                'trigger': 'disco pair separated by one blocker',
+                                'nearNegative': 'blocker is an undamageable cell'})
+        junk = dict(self.BASE, proposal=dict(old['proposal'], grounding={'overlookedAction': True, 'trigger': 5}))
+        self.assertNotIn('grounding', training._validate_review(junk, ['s1'])['proposal'])
 
 
 class ImportGraph(unittest.TestCase):

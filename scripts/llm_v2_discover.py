@@ -11,8 +11,14 @@ decision model already sees, with and without strategy memory:
           (``--seed``) round-robin across reason types. Every case is restored
           with the verified episode restoration (``llm_v2_states.from_episode``
           -> ``episode_state.restore``); the episode file hash and the board
-          fingerprint are recorded and re-checked on resume.
-  cases   Per case, two independent fresh decision calls with the SAME model,
+          fingerprint are recorded and re-checked on resume. ``--all-cases``
+          (opt-in) selects EVERY unique, replayable human decision with a reason
+          and derives the call budgets from the count; selection.json and the
+          report account for every rejected and duplicate decision.
+          ``--all-cases --list-pool`` previews this without a run or any call.
+          Levels in ``states.DEFAULT_EXCLUDED_LEVELS`` (Candy 46) are counted
+          but not selected unless ``--include-level`` names them.
+  cases  Per case, two independent fresh decision calls with the SAME model,
           board, legal actions, goals and factual tools, both blind to the
           human action, reason and outcome:
             ``no-memory``  no strategy summaries, case refs or strategy-derived
@@ -20,9 +26,9 @@ decision model already sees, with and without strategy memory:
             ``memory``     the active strategy memory (cases from the same
                            episode excluded; strategies linked to a case of this
                            very decision excluded).
-          Neither arm sees the other's output. The V2 prompt bakes in strategic
-          guidance and tools add rule verdicts (``prepareVsImmediate``,
-          ``considerFinishNow``, the score-ordered shortlist), so BOTH arms use
+          Neither arm sees the other's output. The V2 prompt explains strategies
+          and tools add rule verdicts (``prepareVsImmediate``,
+          ``reviewFinishNow``, the score-ordered shortlist), so BOTH arms use
           one shared neutral task text and hint-free factual views; only the
           ``STRATEGY_MEMORY`` field differs. Both answers are persisted before a
           third synthesis call reveals the human action, original reason,
@@ -31,23 +37,41 @@ decision model already sees, with and without strategy memory:
           adds and recommends keep-example / propose-rule / request-tool with
           coordinates, an alternative, a boundary (near-negative), and
           observed facts kept apart from inferences.
+  author  ONE independent Tool Author call per run (``author`` pool, default 1;
+          ``--no-tool-author`` disables it), after every case is finished and
+          also when syntheses were invalid or requested no tool. It is the
+          learning run's episode author (``llm_v2_tool_author``: same prompt,
+          reply validation, AST gate, artifacts and handoff) over restored human
+          boards. Each decision has a stable ref (``<episode prefix>-s<step>``),
+          so equal step numbers of different episodes stay apart. The same set
+          of decisions is not sent twice. Code is never executed or staged here.
   report  ``report.md`` (human-readable per-case comparison), ``comparison.json``
           and ``candidates.json`` (learning-compatible candidate records with a
           deterministic novelty check). Tool requests are also written to
-          ``proposals/<name>.json`` in the learning run's format.
+          ``proposals/<name>.json`` in the learning run's format, and every input
+          the detector context lacks to ``missing-sensors.json``.
 
-Nothing is adopted, activated, staged or authored: no memory is written, no
-detector is drafted and no Tool Author is called. Budgets are per pool
-(``decision``, ``synthesis``) and persisted; ``--resume`` reuses every finished
-call and retries only transport failures, interrupted or budget-skipped calls
-(``--retry-invalid`` also retries invalid model answers).
+The stages change no memory. After they finish, the command REGISTERS the new
+strategies: ``llm_v2_ingest.register_discovery`` feeds the saved syntheses through
+the normal learning stages (structural, provenance and duplicate checks; no model
+call) into a new versioned memory under ``output/llm-v2-learning/``, based on the
+memory this run read. ``registration.json`` names it. Registered strategies are
+hypotheses, not measured results; refinements of existing strategies too.
+``--research-only`` skips this, e.g. for historical comparisons; offline fake runs
+and runs created before registration existed are never registered automatically.
+No detector is drafted. Authored code reaches ``llm_v2/proposals`` only through the explicit
+``llm_v2_training.py --stage-authored`` handoff. Budgets are per pool
+(``decision``, ``synthesis``, ``author``) and persisted; ``--resume`` reuses
+every finished call and retries only transport failures, interrupted or
+budget-skipped calls (``--retry-invalid`` also retries invalid model answers).
+Runs created before the ``author`` stage never make the author call.
 
 Artifacts: ``output/llm-v2-learning/discovery/<run>/``.
 
 The neutral payload, arm isolation, blinding checks and per-arm persistence are
 the shared ``llm_v2_paired`` implementation that the normal learning and
 training reviews also use; this experiment adds selection, the human-reason
-synthesis and the report, and stays read-only.
+synthesis and the report, and never changes an existing memory or a detector.
 """
 import argparse
 from datetime import datetime, timezone
@@ -63,15 +87,18 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
         sys.path.insert(0, str(_path))
 
 from match3 import canonical_action  # noqa: E402
-from agents.match3.llm_v2 import policy  # noqa: E402
+from agents.match3.llm_v2 import policy, verifiers  # noqa: E402
 from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
 from agents.match3.llm_v2 import prompt as prompt_module  # noqa: E402
+from agents.match3.llm_v2.strategies import RULE_FIELDS  # noqa: E402
 from agents.match3.llm_common.model import ClaudeModel, ModelError, DEFAULT_MODEL, DEFAULT_EFFORT  # noqa: E402
 import llm_v2_explore as explore  # noqa: E402
 import llm_v2_learn as learn  # noqa: E402
 import llm_v2_paired as paired  # noqa: E402
 import llm_v2_states as states  # noqa: E402
+import llm_v2_strategy_generator as generator  # noqa: E402
 import llm_v2_tool_author as tool_author  # noqa: E402
+import llm_v2_tool_spec as tool_spec  # noqa: E402
 import llm_v2_training as training  # noqa: E402
 # Shared neutral views and arm helpers (re-exported under their historical names).
 from llm_v2_paired import (ARMS, ARM_FINAL, HINT_KEYS, LEAK_MIN_CHARS, MEMORY_EFFECTS, NEUTRAL_TASK,  # noqa: E402,F401
@@ -79,10 +106,15 @@ from llm_v2_paired import (ARMS, ARM_FINAL, HINT_KEYS, LEAK_MIN_CHARS, MEMORY_EF
                            neutral_details)
 
 DISCOVERY_ROOT = learn.RUNS_ROOT / 'discovery'
-STAGES = ('select', 'cases', 'report')
+STAGES = ('select', 'cases', 'author', 'report')
+AUTHOR_DEFAULT_CALLS = 1  # one independent Tool Author call per run
 SYNTHESIS_MODEL = paired.REVIEW_MODEL
 SYNTHESIS_EFFORT = paired.REVIEW_EFFORT
 MAX_CASES = 12
+DEFAULT_MAX_CASES = 4
+MAX_HINTS = 8
+MAX_REPORT_SKIPS = 20
+MODEL_ERROR_STOP = 3  # --all-cases: stop after this many consecutive cases with a failed model call
 DEFAULT_SEED = 'human-reason-discovery'
 RECOMMENDATIONS = {'keep-example': ('keep', 'link'), 'propose-rule': ('refine', 'propose-strategy'),
                    'request-tool': ('propose-detector',)}
@@ -112,15 +144,23 @@ SYNTHESIS_TASK = (
     "exactly ONE: `keep-example` (store as an example only: already captured, or too specific to generalise; "
     "proposal kind keep or link), `propose-rule` (a decision rule the memory lacks; proposal kind refine or "
     "propose-strategy, with revisedSummary <= 600 chars) or `request-tool` (the decision depends on a fact no "
-    "current tool in AVAILABLE_TOOLS measures; proposal kind propose-detector with a `name` identifier and "
-    "toolSpec {inputs, output, whyToolsLack}; DETECTOR_CONTEXT_INPUTS lists what a detector can read). Keep "
-    "OBSERVED facts (values present in BOARD, ACTIONS or DETAILS, with coordinates) separate from INFERENCES "
+    "current tool in AVAILABLE_TOOLS measures; proposal kind propose-detector with \"name\": \"<new snake_case "
+    "identifier>\" and " + tool_spec.TOOL_SPEC_FORMAT + "; DETECTOR_CONTEXT_INPUTS lists what a detector can and "
+    "cannot read). Keep OBSERVED facts (values present in BOARD, ACTIONS or DETAILS, with coordinates) separate from INFERENCES "
     "(your interpretation, e.g. of the human's intent). Give the coordinates the rule is about, one concrete "
     "legal alternative actionId (not the human's) and why it is worse or equal, and a BOUNDARY: a near-negative, "
     "similar board where the rule must NOT fire. Add to the proposal \"novelty\": {\"decision\": "
     "\"no-change|case-only|new-condition|new-strategy|new-tool|restatement\", \"closestExisting\": \"...\", "
     "\"newClaim\": \"<= 240 chars\", \"evidence\": \"...\"}. `verdict` compares the HUMAN move (recorded) with "
-    "the `memory` arm move (agent). Nothing you propose is adopted automatically.\n"
+    "the `memory` arm move (agent). A new or refined strategy is stored as a hypothesis for later games, never as a "
+    "proven rule; a tool request waits for human review.\n"
+    + paired.EXPLORATION_GUIDANCE + "\n"
+    "Here the overlooked move is usually the HUMAN move as seen from the arms: ground it against the concrete "
+    "alternative it beat (`rule.alternative`), with `rule.when` as the trigger and `rule.boundary` as the "
+    "near-negative; when these cannot be grounded, recommend keep-example.\n"
+    + generator.GENERATOR_TASK + "\n"
+    "Here the reasoning to generalise is the one in HUMAN. `rule` stays the grounded statement about THIS board; "
+    "\"strategyGenerator\" is the general strategy.\n"
     "Return a single JSON object and nothing else:\n"
     '{"arms": {"no-memory": {"captured": "yes|partial|no", "explanation": "..."}, '
     '"memory": {"captured": "yes|partial|no", "explanation": "...", "memoryEffect": "helped|hurt|none|unclear"}}, '
@@ -130,10 +170,13 @@ SYNTHESIS_TASK = (
     '"recommendation": "keep-example|propose-rule|request-tool", '
     '"rule": {"when": "...", "prefer": "...", "coordinates": [[r, c], ...], '
     '"alternative": {"actionId": <int>, "whyNot": "..."}, "boundary": "..."}, '
+    '"strategyGenerator": <as described above, or leave it out>, '
     '"verdict": "agent-better|recorded-better|equivalent|uncertain", "applicability": "...", '
     '"decisionImpact": "...", "exceptions": ["..."], '
     '"proposal": {"kind": "keep|link|refine|propose-strategy|propose-detector", "strategy": "<id>", '
-    '"tag": "supporting|counterexample|uncertain", "summary": "<one sentence>", "novelty": {...}}}'
+    '"tag": "supporting|counterexample|uncertain", "summary": "<one sentence>", "novelty": {...}, '
+    '"name": "<request-tool only>", "toolSpec": {"inputs": ["<exact input name>", ...], "output": "...", '
+    '"whyToolsLack": "..."} (request-tool only)}}'
 )
 
 
@@ -160,31 +203,52 @@ def _episode_paths(root):
         yield path
 
 
-def scan_pool(episodes_dir):
+def scan_pool(episodes_dir, excluded=states.DEFAULT_EXCLUDED_LEVELS):
     """Recorded human decisions with a non-empty reason (schema-v2 episodes only).
 
     Reason text is not stored in the pool; only its hash, length and types.
     """
+    return scan_episodes(episodes_dir, excluded)[0]
+
+
+def scan_episodes(episodes_dir, excluded=states.DEFAULT_EXCLUDED_LEVELS):
+    """``(pool, counts)``: the eligible decisions plus what was left out of the pool and why.
+
+    Decisions on an ``excluded`` level are counted (``excludedLevel``), not selected.
+    """
     pool = []
+    episodes = {'scanned': 0, 'usable': 0, 'unreadable': 0, 'unsupportedSchema': 0}
+    decisions = {'total': 0, 'notHuman': 0, 'humanWithoutReason': 0, 'eligible': 0}
     for path in _episode_paths(episodes_dir):
+        episodes['scanned'] += 1
         try:
             episode = json.loads(path.read_text(encoding='utf8'))
         except (OSError, ValueError):
+            episodes['unreadable'] += 1
             continue
         if not isinstance(episode, dict) or episode.get('schemaVersion') != 2:
+            episodes['unsupportedSchema'] += 1
             continue
+        episodes['usable'] += 1
         for step, decision in enumerate(episode.get('decisions') or []):
+            decisions['total'] += 1
             if decision.get('actor', 'human') not in states.HUMAN_ACTORS:
+                decisions['notHuman'] += 1
                 continue
             text = (decision.get('rationale') or '').strip()
             if not text:
+                decisions['humanWithoutReason'] += 1
                 continue
+            if (episode.get('environment') or {}).get('levelId') in excluded:
+                decisions['excludedLevel'] = decisions.get('excludedLevel', 0) + 1
+                continue
+            decisions['eligible'] += 1
             types = reason_types(text)
             pool.append({'episode': path.stem, 'step': step,
                          'level': (episode.get('environment') or {}).get('levelId'),
                          'reasonType': types[0], 'reasonTypes': types, 'reasonChars': len(text),
                          'reasonSha256': _sha_text(text)[:16]})
-    return pool
+    return pool, {'episodes': episodes, 'decisions': decisions}
 
 
 def diverse_order(pool, seed):
@@ -215,36 +279,67 @@ def _episode_file(episodes_dir, episode):
     return Path(episodes_dir) / f'{episode}.json'
 
 
-def stage_select(run):
-    settings = run.data['settings']
+def _on_level(episodes_dir, episode, levels):
+    path = _episode_file(episodes_dir, episode)
+    return path.is_file() and (states.read_episode(episode, episodes_dir).get('environment') or {}) \
+        .get('levelId') in levels
+
+
+def case_budgets(cases, parameters):
+    """Worst-case calls for a number of cases: two arms with retrieval rounds, one synthesis each."""
+    return {'decision': len(ARMS) * paired.needed_calls(parameters) * cases, 'synthesis': cases}
+
+
+def select_cases(settings):
+    """The selection record (no run state, no model call).
+
+    Default and explicit selection keep one case per board. ``allCases`` keeps
+    every unique decision: only the same board, action AND reason is a duplicate,
+    so two different reasons or moves on one board are both reviewed.
+    """
     episodes_dir = learn._abs(settings['episodesDir'])
-    pool = scan_pool(episodes_dir)
+    everything = bool(settings.get('allCases'))
+    excluded = settings.get('excludedLevels') or []  # absent in runs created before levels could be excluded
+    pool, scanned = scan_episodes(episodes_dir, excluded)
     by_key = {(e['episode'], e['step']): e for e in pool}
     explicit = [parse_case_spec(c) for c in settings.get('cases') or []]
     if explicit:
+        blocked = [f'{e}:{s}' for e, s in explicit if _on_level(episodes_dir, e, excluded)]
+        if blocked:
+            raise learn.RunError(f'{blocked} are on a level excluded by default ({", ".join(excluded)}); '
+                                 'add --include-level to use them.')
         missing = [f'{e}:{s}' for e, s in explicit if (e, s) not in by_key]
         if missing:
             raise learn.RunError(f'Not a recorded human decision with a reason: {missing}.')
         order, mode = [by_key[k] for k in dict.fromkeys(explicit)], 'explicit'
     else:
-        order, mode = diverse_order(pool, settings['seed']), 'diverse'
-    chosen, skipped, boards = [], [], set()
+        order, mode = diverse_order(pool, settings['seed']), 'all' if everything else 'diverse'
+    chosen, skipped, seen, boards = [], [], {}, set()
     attempts = 0
     for entry in order:
-        if len(chosen) >= settings['maxCases'] or attempts >= 5 * settings['maxCases']:
+        if not everything and (len(chosen) >= settings['maxCases'] or attempts >= 5 * settings['maxCases']):
             break
         attempts += 1
         try:
             target = states.from_episode(entry['episode'], entry['step'], root=episodes_dir)
-        except (ValueError, KeyError, OSError) as exc:
-            skipped.append({**entry, 'reason': f'restoration failed: {exc}'})
+        except (ValueError, KeyError, OSError, TypeError, IndexError, AttributeError) as exc:
+            detail = str(exc) or type(exc).__name__
+            skipped.append({**entry, 'category': 'rejected', 'reason': f'restoration failed: {detail}'})
             if mode == 'explicit':
-                raise learn.RunError(f'{entry["episode"]}:{entry["step"]} cannot be restored: {exc}')
+                raise learn.RunError(f'{entry["episode"]}:{entry["step"]} cannot be restored: {detail}')
+            continue
+        if everything and len(target.env.legal_actions()) < 2:
+            skipped.append({**entry, 'category': 'rejected',
+                            'reason': 'only one legal action: there is no alternative to compare'})
             continue
         board = policy.board_fingerprint(target.env)
-        if board in boards:
-            skipped.append({**entry, 'reason': 'same board as an earlier selected case'})
+        identity = (board, _key(target.recorded), entry['reasonSha256']) if everything else board
+        if identity in seen:
+            skipped.append({**entry, 'category': 'duplicate', 'duplicateOf': seen[identity],
+                            'reason': 'same board, action and reason as an earlier selected case' if everything
+                            else 'same board as an earlier selected case'})
             continue
+        seen[identity] = f'h{len(chosen) + 1:02d}'
         boards.add(board)
         chosen.append({**entry, 'id': f'h{len(chosen) + 1:02d}', 'boardFingerprint': board,
                        'episodeSha256': learn._sha(_episode_file(episodes_dir, entry['episode'])),
@@ -254,14 +349,41 @@ def stage_select(run):
     counts = {}
     for entry in pool:
         counts[entry['reasonType']] = counts.get(entry['reasonType'], 0) + 1
-    selection = {'createdUtc': _utc(), 'mode': mode, 'seed': settings['seed'], 'poolSize': len(pool),
-                 'poolReasonTypes': counts, 'cases': chosen, 'skipped': skipped,
-                 'reasonTypesCovered': sorted({c['reasonType'] for c in chosen}),
-                 'note': 'Reason types are keyword heuristics over the human text; reason text is not stored here.'}
+    reasons = {}
+    for item in skipped:
+        group = reasons.setdefault(item['category'], {})
+        group[item['reason']] = group.get(item['reason'], 0) + 1
+    # eligible = selected + rejected + duplicates + notAttempted
+    accounting = {'eligible': len(pool), 'selected': len(chosen),
+                  'rejected': sum(reasons.get('rejected', {}).values()),
+                  'duplicates': sum(reasons.get('duplicate', {}).values()),
+                  'notAttempted': len(pool) - len(chosen) - len(skipped), 'uniqueBoards': len(boards),
+                  'rejectedReasons': reasons.get('rejected', {}), 'duplicateReasons': reasons.get('duplicate', {}),
+                  'outsidePool': scanned}
+    return {'createdUtc': _utc(), 'mode': mode, 'seed': settings['seed'], 'poolSize': len(pool),
+            'excludedLevels': list(excluded),
+            'counts': accounting, 'poolReasonTypes': counts, 'cases': chosen, 'skipped': skipped,
+            'reasonTypesCovered': sorted({c['reasonType'] for c in chosen}),
+            'note':'Reason types are keyword heuristics over the human text; reason text is not stored here.'}
+
+
+def stage_select(run):
+    settings = run.data['settings']
+    selection = select_cases(settings)
     learn._write_json(run.path('selection.json'), selection)
-    run.data['stages']['select']['summary'] = {'cases': len(chosen), 'mode': mode,
-                                                'reasonTypes': selection['reasonTypesCovered']}
-    run.event('select', f'{len(chosen)} cases ({mode}) across {selection["reasonTypesCovered"]}.')
+    counts = selection['counts']
+    run.data['stages']['select']['summary'] = {'cases': counts['selected'], 'mode': selection['mode'],
+                                                'reasonTypes': selection['reasonTypesCovered'], 'counts': counts}
+    run.event('select', f'{counts["selected"]} cases ({selection["mode"]}) across '
+                        f'{selection["reasonTypesCovered"]}; of {counts["eligible"]} eligible: '
+                        f'{counts["rejected"]} rejected, {counts["duplicates"]} duplicate, '
+                        f'{counts["notAttempted"]} not attempted.')
+    derived = settings.get('derivedBudgets') or []  # --all-cases: the case count is known only now
+    if derived:
+        limits = case_budgets(counts['selected'], policy.load_parameters())
+        for pool in derived:
+            settings['budgets'][pool] = run.data['budgets'][pool]['limit'] = limits[pool]
+        run.event('budget', f'Derived from {counts["selected"]} cases: {({p: limits[p] for p in derived})}.')
 
 
 # --- per-case context (shared neutral views and arms: ``llm_v2_paired``) -----------------
@@ -360,11 +482,12 @@ def validate_synthesis(choice, *, height, width, legal_ids, human_id, strategy_i
     if proposal['kind'] not in RECOMMENDATIONS[recommendation]:
         raise ValueError(f'Proposal kind {proposal["kind"]!r} does not match recommendation {recommendation!r}.')
     if recommendation == 'request-tool':
-        spec = proposal.get('toolSpec') or {}
-        bad = [k for k in tool_author.SPEC_FIELDS if not isinstance(spec.get(k), str)
-               or len(spec[k].strip()) < tool_author.MIN_SPEC_CHARS]
+        spec = proposal.get('toolSpec') or {}  # already normalized by the review contract
+        bad = tool_spec.spec_problems(spec)
         if bad or not str(proposal.get('name') or '').isidentifier():
-            raise ValueError('request-tool needs proposal.name (identifier) and toolSpec inputs/output/whyToolsLack.')
+            raise ValueError('request-tool needs proposal.name (identifier) and toolSpec inputs (list of names or '
+                             f'text)/output/whyToolsLack; invalid: {bad or ["name"]}.'
+                             + (f' {spec["inputsProblem"]}' if spec.get('inputsProblem') else ''))
     rule = choice.get('rule')
     if not isinstance(rule, dict):
         raise ValueError('rule must be an object.')
@@ -410,7 +533,9 @@ def synthesis_packet(entry, ctx, arm_records, strategy_store):
     answers = {}
     for arm in ARMS:
         record = arm_records[arm]
-        answers[arm] = {**record['choice'], 'caseRefsFetched': record.get('caseRefsFetched'),
+        answers[arm] = {**record['choice'], 'claimVerification': record.get('claimVerification'),
+                        'strategyVerification': record.get('strategyVerification'),
+                        'caseRefsFetched': record.get('caseRefsFetched'),
                         'actionDetailsFetched': record.get('actionDetailsFetched'),
                         'matchesHuman': record['choice']['actionId'] == human['actionId']}
     memory_record = arm_records['memory']
@@ -424,11 +549,13 @@ def synthesis_packet(entry, ctx, arm_records, strategy_store):
             'COMPARISON': {'armsAgree': answers['no-memory']['actionId'] == answers['memory']['actionId'],
                            'matchesHuman': {a: answers[a]['matchesHuman'] for a in ARMS}},
             'HUMAN': human, 'DETAILS': details,
-            'ACTIVE_MEMORY': [{'id': s['id'], 'version': s['version'], 'summary': s['summary']}
+            'ACTIVE_MEMORY': [{'id': s['id'], 'version': s['version'], 'summary': s['summary'],
+                               **({'rule': s['rule']} if s.get('rule') else {})}
                               for s in strategy_store.strategies()],
+            'verifierChecks': verifiers.review_view(evidence, strategy_store.strategies(), detail_ids),
             'AVAILABLE_TOOLS': explore.tool_catalog()['tools'],
-            'DETECTOR_CONTEXT_INPUTS': {'provided': sorted(tool_author.SUPPORTED_INPUTS),
-                                        'notProvided': [u[0] for u in tool_author.UNSUPPORTED_INPUTS]}}
+            'DETECTOR_CONTEXT_INPUTS': {'provided': sorted(tool_spec.SUPPORTED_INPUTS),
+                                        'notProvided': [u[0] for u in tool_spec.UNSUPPORTED_INPUTS]}}
 
 
 def annotate(synthesis_record, strategy_store, known_tools, earlier):
@@ -442,9 +569,9 @@ def annotate(synthesis_record, strategy_store, known_tools, earlier):
            'alternativeWasHumanRejected': validated['rule']['alternative']['actionId'] in rejected}
     if proposal['kind'] == 'propose-detector':
         spec = proposal.get('toolSpec') or {}
-        supported, missing = tool_author.map_inputs(spec.get('inputs'))
+        supported, missing = tool_spec.map_inputs(tool_spec.spec_inputs(spec))
         out['toolInputs'] = {'supported': supported, 'missing': missing,
-                             'specFingerprint': tool_author.spec_fingerprint(proposal.get('summary'), spec)}
+                             'specFingerprint': tool_spec.spec_fingerprint(proposal.get('summary'), spec)}
     return out
 
 
@@ -482,7 +609,8 @@ def run_synthesis(run, entry, ctx, model, strategy_store, retry_invalid):
         validated = validate_synthesis(choice, height=board['height'], width=board['width'], legal_ids=legal,
                                        human_id=packet['HUMAN']['actionId'],
                                        strategy_ids={s['id'] for s in strategy_store.strategies()})
-        record.update(status='synthesized', synthesis=validated)
+        record.update(status='synthesized',
+                      synthesis=generator.link(validated, ctx['evidence'], ctx['target'].env))
     except ModelError as exc:
         record.update(status='model-error', error=str(exc)[:600])
     except (ValueError, json.JSONDecodeError) as exc:
@@ -510,8 +638,14 @@ def stage_cases(run, models):
     decider = learn.BudgetedModel(models['decision'], run, 'decision', 'blind-arm')
     synthesizer = learn.BudgetedModel(models['synthesis'], run, 'synthesis', 'synthesis')
     retry_invalid = bool(settings.get('retryInvalid'))
-    pending = []
-    for entry in selection['cases']:
+    pending, failures, stopped = [], 0, ''
+    for number, entry in enumerate(selection['cases']):
+        if settings.get('allCases') and failures >= MODEL_ERROR_STOP:
+            # An outage must not burn one failed call per remaining case; resume continues here.
+            left = len(selection['cases']) - number
+            stopped = f'Stopped after {failures} consecutive cases with model errors; {left} cases not reached. '
+            break
+        before = len(pending)
         try:
             ctx = case_context(run, entry)
         except (ValueError, KeyError, OSError) as exc:
@@ -528,10 +662,194 @@ def stage_cases(run, models):
             for arm in ARMS:
                 if arms[arm]['status'] not in ARM_FINAL + ('invalid-output',):
                     pending.append(f'{entry["id"]}:{arm}:{arms[arm]["status"]}')
+        failures = failures + 1 if any(p.endswith(':model-error') for p in pending[before:]) else 0
     run.data['stages']['cases']['summary'] = {'cases': len(selection['cases']), 'pending': pending,
-                                               'budgets': run.data['budgets']}
+                                               'stopped': stopped or None, 'budgets': run.data['budgets']}
     if pending:
-        raise learn.RunError(f'Unfinished calls {pending}; resume with --resume (raise budgets if needed).')
+        shown = f'{pending[:24]}' + (f' and {len(pending) - 24} more' if len(pending) > 24 else '')
+        raise learn.RunError(f'{stopped}Unfinished calls {shown}; resume with --resume (raise budgets if needed).')
+
+
+# --- stage: author -----------------------------------------------------------------------
+
+def author_configured(run):
+    """Runs created before the author stage have no setting, pool or stage: never called."""
+    return bool((run.data['settings'].get('toolAuthor') or {}).get('episode')) and 'author' in run.data['budgets'] \
+        and 'author' in run.data['stages']
+
+
+def author_fingerprint(selection):
+    """Identity of the decision set: episode file hash, step and board of every case."""
+    return tool_author.episode_fingerprint({
+        f'{c["episode"]}:{c["step"]}': f'{c["episodeSha256"]}:{c["boardFingerprint"]}' for c in selection['cases']})
+
+
+def _earlier_authoring(run, fingerprint, adapter):
+    """A finished author call for the same decisions in another discovery run (same kind of adapter)."""
+    for path in sorted(run.root.parent.glob(f'*/tool-authoring/{tool_author.episode_directory("", fingerprint).name}'
+                                            '/record.json')):
+        record = learn._read_json(path) or {}
+        if path.parents[2] != run.root and record.get('episodeFingerprint') == fingerprint \
+                and record.get('outcome') in tool_author.CALLED and record['outcome'] != 'author-error' \
+                and (record.get('model') or {}).get('adapter') == adapter:
+            return record
+    return None
+
+
+def measurement_requests(run, cases):
+    """``missingMeasurement`` requests saved by the blind arms and the Strategy Generator (files only)."""
+    out = []
+    for entry in cases:
+        where = {'step': entry['step'], 'ref': tool_author.case_ref(entry['episode'], entry['step'])}
+        for arm in ARMS:
+            choice = (learn._read_json(_arm_path(run, entry, arm)) or {}).get('choice') or {}
+            out.append(tool_spec.measurement_request(choice.get('missingMeasurement'), f'blind-arm:{arm}', **where))
+        synthesis = (learn._read_json(_synthesis_path(run, entry)) or {}).get('synthesis') or {}
+        out.append(tool_spec.measurement_request((synthesis.get(generator.KEY) or {}).get('missingMeasurement'),
+                                                 'strategy-generator', **where))
+    return [request for request in out if request]
+
+
+def synthesis_hints(run, cases, shown=()):
+    """Compact, optional synthesis output for the author (only valid syntheses; may be empty).
+
+    At most ``MAX_HINTS``. When more exist, hints about the ``shown`` refs (the
+    author's evidence) come first, then tool requests, then the rest.
+    """
+    hints = []
+    for entry in cases:
+        synthesis = (learn._read_json(_synthesis_path(run, entry)) or {}).get('synthesis')
+        if not synthesis:
+            continue
+        proposal = synthesis['proposal']
+        hint = {'candidate': f'd-{entry["id"]}', 'ref': tool_author.case_ref(entry['episode'], entry['step']),
+                'step': entry['step'], 'kind': proposal['kind'], 'recommendation': synthesis['recommendation'],
+                'decisionType': entry['reasonType'], 'summary': (proposal.get('summary') or '')[:300] or None,
+                'humanReasonAdds': synthesis['humanReasonAdds'][:300]}
+        if proposal.get('toolSpec'):
+            hint.update(name=proposal.get('name'), toolSpec=proposal['toolSpec'])
+        hints.append(hint)
+    if len(hints) > MAX_HINTS:
+        hints.sort(key=lambda h: (h['ref'] not in shown, h['recommendation'] != 'request-tool'))
+    return hints[:MAX_HINTS]
+
+
+def _author_record(run, selection, author, directory, fingerprint):
+    """Skip with a recorded reason, or make the ONE call through the shared episode executor."""
+    cases = selection['cases']
+    record = {'schemaVersion': tool_author.RECORD_SCHEMA, 'kind': tool_author.EPISODE_KIND, 'run': run.root.name,
+              'candidate': None, 'step': None, 'name': 'episode', 'createdUtc': _utc(),
+              'episodeFingerprint': fingerprint, 'specFingerprint': None,
+              'episode': {'source': 'human-discovery', 'steps': len(cases),
+                          'episodes': sorted({c['episode'] for c in cases}),
+                          'levels': sorted({str(c.get('level')) for c in cases}), 'decisionSources': ['human']},
+              'modelCalled': False, 'executed': False, 'promoted': False, 'missingInputs': []}
+
+    def skip(outcome, reason):
+        return tool_author.finish_record(directory, record, outcome, reason)
+
+    if not run.data['settings']['toolAuthor'].get('enabled', True):
+        return skip('skipped-disabled', 'The Tool Author is disabled (--no-tool-author); no call.')
+    if author is None:
+        return skip('skipped-no-model', 'No author model was provided to this run.')
+    earlier = _earlier_authoring(run, fingerprint, author.config().get('adapter'))
+    if earlier is not None:
+        return skip('skipped-duplicate-episode', 'The same human decisions were already sent to the Tool Author in '
+                                                 f'run {earlier["run"]} ({earlier["outcome"]}).')
+    if author.remaining() < 1:
+        budget = run.data['budgets']['author']
+        return skip('skipped-budget', f'Author call pool exhausted ({budget["used"]}/{budget["limit"]}).')
+    entries = [{**c, 'case': c['id'], 'ref': tool_author.case_ref(c['episode'], c['step']),
+                'decisionType': c['reasonType'], 'decisionFeatures': c.get('reasonTypes')} for c in cases]
+    measurements = measurement_requests(run, cases)
+    asked = {m['ref'] for m in measurements}
+    for entry in entries:
+        entry['measurementRequested'] = entry['ref'] in asked
+    if run.data['settings'].get('allCases'):
+        # Few of many decisions fit: within a reason type, prefer one whose synthesis asked for a tool.
+        for entry in entries:
+            synthesis = (learn._read_json(_synthesis_path(run, entry)) or {}).get('synthesis') or {}
+            entry['score'] = int(synthesis.get('recommendation') == 'request-tool')
+    picks = tool_author.pick_episode_steps(entries)
+    record['episode']['shownDecisions'] = len(picks)
+    restored = []
+    for entry, why in picks:
+        ctx = case_context(run, entry)  # re-verifies the episode hash and the board
+        arms = {a: learn._read_json(_arm_path(run, entry, a)) or {} for a in ARMS}
+        restored.append({'entry': entry, 'why': why, 'env': ctx['target'].env, 'evidence': ctx['evidence'],
+                         'humanAction': ctx['decision']['action'], 'reason': ctx['decision'].get('rationale'),
+                         'arms': {a: r['choice'] for a, r in arms.items() if r.get('choice')}})
+    steps, contexts = tool_author.human_case_evidence(restored)
+    # Tools requested by this run's syntheses are hints, not existing tools: the author may implement one.
+    existing = learn._existing_tools({}, [])
+    return tool_author.run_episode_author(
+        directory, record, record_path=learn._rel(directory / 'record.json'), author=author, steps=steps,
+        contexts=contexts, episode={**record['episode'], 'fingerprint': fingerprint},
+        catalog=explore.tool_catalog(), existing_tools=existing,
+        existing_names={t['name'].split(':', 1)[-1] for t in existing},
+        hints=synthesis_hints(run, cases, {entry['ref'] for entry, _ in picks})
+        + tool_spec.measurement_hints(measurements), event=run.event)
+
+
+def stage_author(run, models):
+    selection = learn._read_json(run.path('selection.json'))
+    fingerprint = author_fingerprint(selection)
+    directory = tool_author.episode_directory(run.root, fingerprint)
+    record = learn._read_json(directory / 'record.json')
+    if record and record.get('outcome') not in tool_author.RETRY_ON_RESUME:
+        run.event('author-skip', f'Reusing the saved Tool Author record ({record["outcome"]}).')
+    else:
+        author = (learn.BudgetedModel(models['author'], run, 'author', 'tool-author-episode')
+                  if models.get('author') else None)
+        record = _author_record(run, selection, author, directory, fingerprint)
+        run.event('author-done', f'{record["outcome"]} - {record["reason"]}')
+    run.data['stages']['author']['summary'] = {
+        'status': 'ran', 'enabled': run.data['settings']['toolAuthor'].get('enabled', True),
+        'episode': {'outcome': record['outcome'], 'reason': record['reason'], 'name': record.get('name'),
+                    'record': learn._rel(directory / 'record.json'), 'episodeFingerprint': fingerprint,
+                    'sourceFingerprint': record.get('sourceFingerprint')},
+        'budget': run.data['budgets']['author']}
+
+
+def author_outcome(run):
+    """``(outcome, record)`` for the report; legacy and unfinished runs are explicit."""
+    if not author_configured(run):
+        return 'not-configured', None
+    record = learn._read_json(tool_author.episode_directory(run.root, author_fingerprint(
+        learn._read_json(run.path('selection.json')))) / 'record.json')
+    return (record.get('outcome') or 'calling', record) if record else ('not-reached', None)
+
+
+def author_markdown(outcome, record, sensors):
+    lines = ['## Tool Author (independent)', '']
+    if record is None:
+        lines += [{'not-configured': 'Run created before the author stage; no call.',
+                   'not-reached': 'Not reached yet: the cases must finish first.'}[outcome], '']
+    else:
+        lines += [f'**{outcome}**' + (f' · `{record["name"]}`' if record.get('parsed') else '')
+                  + f' — {_cell_text(record.get("reason"))}', '']
+        evidence = record.get('evidence') or {}
+        if evidence:
+            lines += [f'Evidence: {len(evidence["steps"])} of {record["episode"]["steps"]} human decisions, '
+                      f'{evidence["supportedContexts"]} of {evidence["contexts"]} structural contexts supported.', '']
+        lines += [f'- `{r.get("ref") or r["step"]}` {r.get("contextRef") or ""}: {_cell_text(r.get("why"))}'
+                  for r in (record.get('answer') or {}).get('evidenceRefs') or []]
+        if record.get('runtimeDependency'):
+            lines += ['', f'Runtime dependency: {record["runtimeDependency"]["note"]}']
+        if record.get('handoff'):
+            lines += ['', 'Review the saved source, then hand it off explicitly:', '', '```sh',
+                      record['handoff']['command'], *record['handoff']['then'], '```']
+        lines.append('')
+    lines += ['## Missing sensors', '']
+    for sensor in sensors:
+        refs = list(dict.fromkeys(str(r.get('contextRef') or r.get('ref') or r.get('step'))
+                                  for s in sensor['requestedBy'] for r in s['evidenceRefs']))
+        if len(refs) > MAX_CASES:
+            refs = refs[:MAX_CASES] + [f'and {len(refs) - MAX_CASES} more']
+        lines.append(f'- **{sensor["sensor"]}** ({sensor["status"]}): {sensor["why"]} Next step: {sensor["nextStep"]} '
+                     f'Needed by {", ".join(sorted({s["source"] for s in sensor["requestedBy"]}))}'
+                     + (f' at {", ".join(refs)}' if refs else '') + '.')
+    return '\n'.join(lines + ([] if sensors else ['None recorded.']) + [''])
 
 
 # --- stage: report -----------------------------------------------------------------------
@@ -544,7 +862,8 @@ def candidate_for(entry, synthesis_record, annotations):
                  'summary': proposal.get('summary'), 'revisedSummary': proposal.get('revisedSummary'),
                  'recommendation': s['recommendation'], 'reasonType': entry['reasonType'],
                  'reviewSource': 'discovery-synthesis', 'novelty': annotations['novelty'],
-                 'rule': s['rule'], 'adopted': False,
+                 'rule': s['rule'], 'adopted': False, 'provenance': {'origin': 'human', 'reason': 'stated'},
+                 **({'strategyGenerator': s['strategyGenerator']} if s.get('strategyGenerator') else {}),
                  'evidence': {'verdict': s['verdict'], 'applicability': s['applicability'],
                               'decisionImpact': s['decisionImpact'], 'exceptions': s['exceptions'],
                               'recordedAction': synthesis_record['human']['action']}}
@@ -556,7 +875,10 @@ def candidate_for(entry, synthesis_record, annotations):
                          reason='Tool request duplicates an existing tool or retained proposal.')
     else:
         candidate.update(status='retained-for-review', detector=proposal.get('name'),
-                         reason='Discovery experiment: nothing is adopted or activated automatically.')
+                         reason='New or refined strategy: the registration step (registration.json) registers it as a '
+                                'hypothesis after its checks, unless the run is research-only.'
+                         if proposal['kind'] in ('propose-strategy', 'refine') else
+                         'Discovery changes no existing strategy and adopts no tool.')
     if 'toolInputs' in annotations:
         candidate['toolInputs'] = annotations['toolInputs']
     return candidate
@@ -567,7 +889,7 @@ def _fmt_action(action):
         return '—'
     if action.get('type') == 'swap':
         return f'swap {action["from"]}↔{action["to"]}'
-    return f'{action.get("type")} {action.get("position") or ""}'.strip()
+    return f'{action.get("type")} {action.get("at") or action.get("position") or ""}'.strip()
 
 
 def _cell_text(value):
@@ -619,12 +941,24 @@ def case_markdown(entry, arms, synthesis):
         '', f'**Recommendation:** `{validated["recommendation"]}` → proposal `{validated["proposal"]["kind"]}`'
             + (f' on `{validated["proposal"].get("strategy")}`' if validated['proposal'].get('strategy') else '')
             + (f' (`{validated["proposal"].get("name")}`)' if validated['proposal'].get('name') else '')
-            + f' — novelty `{novelty}`; not adopted (pending human review).',
+            + f' — novelty `{novelty}`; a proposal, not a measured result.',
         f'- Rule: when {rule["when"]} → prefer {rule["prefer"]} at {rule["coordinates"]}',
         f'- Alternative: #{rule["alternative"]["actionId"]} — {rule["alternative"]["whyNot"]}',
         f'- Boundary (near-negative): {rule["boundary"]}',
         f'- Verdict (human vs memory arm): {validated["verdict"]}', '']
-    tool = annotations.get('toolInputs')
+    generated = validated.get(generator.KEY)
+    if generated:
+        lines += [f'**Generated strategy (from human reasoning):** {_cell_text(generated.get("name"))}'
+                  + (f' — {_cell_text(generated["problem"])}' if generated.get('problem') else '')]
+        lines += [f'- {k}: {_cell_text(generated[k])}' for k in RULE_FIELDS if generated.get(k)]
+        lines += [f'- hypothesis: {_cell_text(generated.get("hypothesis"))}',
+                  f'- other explanations: {_cell_text("; ".join(generated.get("otherExplanations") or []) or "none")}']
+        if validated['proposal']['kind'] == 'propose-strategy':
+            lines.append(f'- mechanics check: {generated.get("verifier") or verifiers.UNVERIFIED}')
+        if generated.get('missingMeasurement'):
+            lines.append(f'- missing measurement: {_cell_text(generated["missingMeasurement"]["need"])}')
+        lines.append('')
+    tool =annotations.get('toolInputs')
     if annotations.get('alternativeWasHumanRejected'):
         lines += ['- The alternative is one the human explicitly rejected.', '']
     if tool:
@@ -633,13 +967,58 @@ def case_markdown(entry, arms, synthesis):
     return '\n'.join(lines)
 
 
+def selection_markdown(selection):
+    """Exact accounting of the pool (empty for runs created before it was recorded)."""
+    counts = selection.get('counts')
+    if not counts:
+        return ''
+    outside = counts['outsidePool']
+    lines = ['## Selection', '',
+             f'{counts["eligible"]} eligible human decisions with a reason = {counts["selected"]} selected + '
+             f'{counts["rejected"]} rejected + {counts["duplicates"]} duplicate + {counts["notAttempted"]} not '
+             f'attempted (selection limit). The selected cases cover {counts["uniqueBoards"]} different boards.',
+             f'Not eligible: {outside["decisions"]["humanWithoutReason"]} human moves without a reason, '
+             f'{outside["decisions"]["notHuman"]} agent moves; {outside["episodes"]["unsupportedSchema"]} episodes '
+             f'with another schema and {outside["episodes"]["unreadable"]} unreadable episodes were not read further.',
+             '']
+    if outside['decisions'].get('excludedLevel'):
+        lines += [f'Excluded by default: {outside["decisions"]["excludedLevel"]} human decisions with a reason on '
+                  f'{", ".join(selection.get("excludedLevels") or [])} (`--include-level` selects them).', '']
+    for label, key in (('Rejected', 'rejectedReasons'), ('Duplicate', 'duplicateReasons')):
+        lines += [f'- {label} ×{number}: {_cell_text(reason)}' for reason, number in counts[key].items()]
+    skipped = selection['skipped']
+    if skipped:
+        lines += ['', 'Skipped decisions' + (f' (first {MAX_REPORT_SKIPS} of {len(skipped)}; all are in '
+                                             '`selection.json`)' if len(skipped) > MAX_REPORT_SKIPS else '') + ':', '']
+        lines += [f'- `{s["episode"]}:{s["step"]}` {s["category"]}'
+                  + (f' of {s["duplicateOf"]}' if s.get('duplicateOf') else '') for s in skipped[:MAX_REPORT_SKIPS]]
+    return '\n'.join(lines + [''])
+
+
+def overview_markdown(comparison):
+    """One row per case, for runs too large to inline every section."""
+    lines = ['## Cases', '', 'The full comparison of each case is linked in the first column.', '',
+             '| case | level | reason type | human move | reason | no-memory | memory | synthesis | proposal |',
+             '| --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+    for c in comparison:
+        arms = [{True: 'same move', False: 'other move'}.get(c['arms'][a]['matchesHuman'], c['arms'][a]['status'])
+                for a in ARMS]
+        reason = str(c['reason'] or '')
+        cells = [c['level'], c['reasonType'], _fmt_action(c['humanAction']),
+                 reason if len(reason) <= 140 else reason[:139] + '…', *arms, c['recommendation'] or c['synthesis'],
+                 c['proposal']]
+        lines.append(f'| [{c["case"]}](cases/{c["case"]}/comparison.md) | '
+                     + ' | '.join(_cell_text(v) for v in cells) + ' |')
+    return '\n'.join(lines + [''])
+
+
 def stage_report(run):
     settings = run.data['settings']
     selection = learn._read_json(run.path('selection.json'))
     strategy_store, _ = memory_module.load(memory_spec(settings))
     known_tools = [{'name': p.stem, 'summary': ''} for p in sorted(training.PROPOSALS_DIR.glob('*.py'))
                    if p.stem != '__init__']
-    earlier, candidates, sections, comparison = [], [], [], []
+    earlier, candidates, sections, comparison, requests = [], [], [], [], []
     for entry in selection['cases']:
         arms = {a: learn._read_json(_arm_path(run, entry, a)) or {} for a in ARMS}
         synthesis = learn._read_json(_synthesis_path(run, entry))
@@ -663,14 +1042,23 @@ def stage_report(run):
                     'nextSteps': [f'python3 scripts/llm_v2_training.py --draft {name}',
                                   f'implement detect() + FIXTURES, then --validate {name}',
                                   f'--promote {name} --weight-key <key> --reviewer <name> --yes'],
-                    'note': 'Discovery experiment: no code was generated, executed or staged.'})
+                    'note': 'Reviewer request only: no code belongs to this file and nothing was executed or '
+                            'staged. The independent Tool Author result is in tool-authoring/.'})
                 known_tools.append({'name': name, 'summary': proposal.get('summary') or ''})
             candidates.append(candidate)
+            requests += [{**missing, 'requestedBy': 'synthesis-tool-request',
+                          'detail': f'{candidate["id"]} {proposal.get("name")}: {candidate["status"]}',
+                          'refs': [{'ref': tool_author.case_ref(entry['episode'], entry['step']),
+                                    'step': entry['step']}]}
+                         for missing in (annotations.get('toolInputs') or {}).get('missing') or []]
         sections.append(case_markdown(entry, arms, synthesis))
-        human_id = ((synthesis or {}).get('human') or {}).get('actionId')
+        human = (synthesis or {}).get('human') or {}
+        human_id = human.get('actionId')
+        proposed = ((synthesis or {}).get('synthesis') or {}).get('proposal') or {}
         comparison.append({
-            'case': entry['id'], 'episode': entry['episode'], 'step': entry['step'],
-            'reasonType': entry['reasonType'],
+            'case': entry['id'], 'episode': entry['episode'], 'step': entry['step'], 'level': entry.get('level'),
+            'reasonType': entry['reasonType'], 'humanAction': human.get('action'), 'reason': human.get('rationale'),
+            'proposal': ' '.join(str(proposed[k]) for k in ('kind', 'strategy', 'name') if proposed.get(k)) or None,
             'arms': {a: {'status': arms[a].get('status'), 'actionId': (arms[a].get('choice') or {}).get('actionId'),
                          'matchesHuman': (None if human_id is None or not arms[a].get('choice')
                                           else arms[a]['choice']['actionId'] == human_id)} for a in ARMS},
@@ -683,12 +1071,17 @@ def stage_report(run):
     for item in comparison:
         if item['recommendation']:
             recommendations[item['recommendation']] = recommendations.get(item['recommendation'], 0) + 1
+    outcome, author_record = author_outcome(run)
+    measurements = measurement_requests(run, selection['cases'])
+    sensors = tool_spec.write_missing_sensors(run.root, extra=requests + tool_spec.measurement_sensors(measurements))
     memory_now = memory_module.describe(memory_spec(settings))
     unchanged = all(memory_now[k] == settings['memory'][k] for k in ('strategiesSha256', 'casesSha256'))
     summary = {'cases': len(comparison), 'synthesized': sum(1 for c in comparison if c['synthesis'] == 'synthesized'),
                'matchesHuman': matches, 'recommendations': recommendations,
                'reasonTypes': sorted({c['reasonType'] for c in comparison}), 'memoryUnchanged': unchanged,
-               'adopted': 0, 'calls': {pool: dict(b) for pool, b in run.data['budgets'].items()}}
+               'selection': selection.get('counts'), 'adopted': 0, 'toolAuthor': outcome,
+               'missingSensors': [s['sensor'] for s in sensors], 'measurementRequests': measurements,
+               'calls': {pool: dict(b) for pool, b in run.data['budgets'].items()}}
     header = [f'# Human-reason discovery · {run.root.name}', '',
               f'Memory arm: `{settings["memory"]["memory"]}` (strategy fingerprint '
               f'`{settings["memory"]["strategyFingerprint"]}`). Decision model '
@@ -698,16 +1091,22 @@ def stage_report(run):
                                                                   else '') + '.',
               f'Selection: {selection["mode"]} (seed `{selection["seed"]}`), reason types '
               f'{selection["reasonTypesCovered"]}. Matches with the human move: no-memory {matches["no-memory"]}, '
-              f'memory {matches["memory"]} of {len(comparison)}. Recommendations: {recommendations or "none"}.',
+              f'memory {matches["memory"]} of {len(comparison)}. Recommendations: {recommendations or "none"}. '
+              f'Tool Author: {outcome}.',
               'Both arms used the same neutral prompt and factual views; only STRATEGY_MEMORY differed. One answer '
-              'per arm is not a performance estimate. Nothing was adopted.', '']
-    (run.root / 'report.md').write_text('\n'.join(header + sections) + '\n', encoding='utf8')
+              'per arm is not a performance estimate. These stages change no memory; `registration.json` (if present) '
+              'names the memory version that new and refined strategies were registered in as hypotheses.', '']
+    body = sections if len(sections) <= MAX_CASES else [overview_markdown(comparison)]
+    (run.root / 'report.md').write_text(
+        '\n'.join(header + [selection_markdown(selection)] + body
+                  + [author_markdown(outcome, author_record, sensors)]) + '\n', encoding='utf8')
     for entry, section in zip(selection['cases'], sections):
         (run.path('cases', entry['id'])).mkdir(parents=True, exist_ok=True)
         (run.path('cases', entry['id'], 'comparison.md')).write_text(section + '\n', encoding='utf8')
     learn._write_json(run.path('comparison.json'), {'createdUtc': _utc(), 'summary': summary, 'cases': comparison})
     learn._write_json(run.path('candidates.json'), {'createdUtc': _utc(), 'candidates': candidates,
-                                                    'note': 'Discovery candidates; none adopted.'})
+                                                    'note': 'Discovery candidates. This file records proposals only; '
+                                                            'see registration.json for registered strategies.'})
     run.data['summary'] = summary
     run.data['stages']['report']['summary'] = {'cases': len(comparison), 'candidates': len(candidates)}
     if not unchanged:
@@ -768,10 +1167,12 @@ class FakeDiscoveryModel:
 
 
 def make_models(settings):
+    roles = ('decision', 'synthesis') + (('author',) if 'author' in settings['models'] else ())
     if settings.get('fake'):
-        return {'decision': FakeDiscoveryModel('fake-decision'), 'synthesis': FakeDiscoveryModel('fake-synthesis')}
+        return {role: tool_author.FakeToolAuthor() if role == 'author' else FakeDiscoveryModel(f'fake-{role}')
+                for role in roles}
     out = {}
-    for role in ('decision', 'synthesis'):
+    for role in roles:
         spec = settings['models'][role]
         out[role] = ClaudeModel(model=spec['model'], timeout=spec['timeoutSeconds'], effort=spec['effort'])
     return out
@@ -790,6 +1191,13 @@ def run_pipeline(run, models=None):
                     stage_cases(run, models)
             except (learn.RunError, ModelError, ValueError, OSError) as exc:
                 failure = exc
+        # Re-entered on every resume: a finished record is reused, only retryable outcomes call again.
+        if failure is None and author_configured(run):
+            try:
+                with run.stage('author'):
+                    stage_author(run, models)
+            except (learn.RunError, ModelError, ValueError, OSError, KeyError) as exc:
+                failure = exc
         with run.stage('report'):
             stage_report(run)  # always rendered, so partial results stay reviewable
         if failure is not None:
@@ -802,6 +1210,68 @@ def run_pipeline(run, models=None):
     return run
 
 
+# --- registration (after the finished run; no model call) ---------------------------------
+
+REGISTRATION_FILE = 'registration.json'
+
+
+def ingest_command(run):
+    return f'python3 scripts/llm_v2_ingest.py --discovery {learn._rel(run.root)}'
+
+
+def register(run):
+    """Register this finished run's strategies in a new versioned memory; returns the registration record.
+
+    Uses only the saved syntheses. The result goes to its own file, because an ingest run pins the hash of
+    ``run.json``. A failure is recorded and never changes the finished discovery run.
+    """
+    settings = run.data['settings']
+    if 'registration' not in settings:
+        return {'status': 'skipped', 'reason': 'This run was created before automatic registration. Register it with: '
+                                               + ingest_command(run)}
+    if not settings['registration']['enabled']:
+        return {'status': 'skipped', 'reason': 'Research only. Register it later with: ' + ingest_command(run)}
+    used = {}
+    for entry in learn._read_json(run.path('selection.json'))['cases']:
+        record = learn._read_json(_synthesis_path(run, entry)) or {}
+        if record.get('status') in SYNTHESIS_FINAL:
+            used[entry['id']] = record
+    if settings.get('fake') or any((r.get('modelConfig') or {}).get('adapter') == 'fake' for r in used.values()):
+        return {'status': 'skipped', 'reason': 'Offline fake answers are never registered.'}
+    if not any(r['synthesis']['proposal']['kind'] in learn.EDIT_KINDS for r in used.values()):
+        return {'status': 'skipped', 'reason': 'No synthesis proposed a strategy or a strategy example.'}
+    source = _sha_text(json.dumps({case: _sha_text(r.get('rawText') or '') for case, r in used.items()},
+                                  sort_keys=True))
+    earlier = learn._read_json(run.path(REGISTRATION_FILE)) or {}
+    if earlier.get('status') == 'done' and earlier.get('source') == source:
+        return earlier
+    import llm_v2_ingest  # it imports this pipeline's shared modules; needed only here
+    record = {'createdUtc': _utc(), 'source': source,
+              'note': 'Registered strategies are hypotheses: structural, provenance and duplicate checks only.'}
+    parent = earlier.get('run')  # a resume that added syntheses continues the memory registered before
+    try:
+        result = llm_v2_ingest.register_discovery(run.root, parent=parent)
+        activation = result.data['activation']
+        candidates = learn._read_json(result.path('candidates.json'))['candidates']
+        record.update(status='done', run=learn._rel(result.root), activeMemory=result.data['summary']['memoryPath'],
+                      registeredStrategies=activation.get('registeredStrategies') or [],
+                      candidates=[{k: c.get(k) for k in ('id', 'kind', 'strategy', 'status', 'mechanics', 'reason')}
+                                  for c in candidates])
+    except (learn.RunError, ModelError, ValueError, OSError, KeyError, TypeError) as exc:
+        record.update(status='failed', run=parent, reason=f'{exc or type(exc).__name__} Retry with: '
+                                                          f'{ingest_command(run)}')
+    learn._write_json(run.path(REGISTRATION_FILE), record)
+    return record
+
+
+def registration_line(record):
+    if record['status'] != 'done':
+        return f'Registration {record["status"]}: {record["reason"]}'
+    names = ', '.join(record['registeredStrategies']) or 'no new or refined strategy'
+    return (f'Registered as hypotheses: {names}. Active memory: {record["activeMemory"]}. Play with it: '
+            f'python3 scripts/play_llm_v2.py --memory {record["run"]}')
+
+
 def settings_from_args(args, parameters):
     episodes_dir = Path(args.episodes_dir) if args.episodes_dir else states.EPISODES
     requested = args.memory if args.memory not in (None, 'baseline') else None
@@ -812,30 +1282,43 @@ def settings_from_args(args, parameters):
     described['casesPath'] = learn._rel(described['casesPath'])
     if requested:
         described['memory'] = learn._rel(described['memory'])
-    per_arm = int(parameters['thresholds']['retrieval_rounds']) + 1
+    requested_limits = {'decision': args.max_decision_calls, 'synthesis': args.max_synthesis_calls}
+    max_cases = len(args.case) if args.case else (DEFAULT_MAX_CASES if args.max_cases is None else args.max_cases)
+    # --all-cases: unset limits stay 0 until the select stage knows the case count.
+    limits = case_budgets(0 if args.all_cases else max_cases, parameters)
     return {'kind': 'human-reason-discovery', 'episodesDir': learn._rel(episodes_dir),
-            'cases': list(args.case or []), 'maxCases': len(args.case) if args.case else args.max_cases,
+            'excludedLevels': states.excluded_levels(args.include_level),
+            'cases': list(args.case or []), 'maxCases': None if args.all_cases else max_cases,
+            'allCases': bool(args.all_cases),
+            'derivedBudgets': [p for p, v in requested_limits.items() if v is None] if args.all_cases else [],
             'seed': args.seed, 'fake': bool(args.fake), 'memory': described,
             'parameterHash': policy.parameter_hash(parameters),
             'retryInvalid': False,
+            'registration': {'enabled': not args.research_only},
+            'toolAuthor': {'enabled': not args.no_tool_author, 'episode': True},
             'models': {'decision': learn._model_spec(args.model, args.effort, args.timeout),
                        'synthesis': learn._model_spec(args.synthesis_model, args.synthesis_effort,
-                                                      args.synthesis_timeout)},
-            'budgets': {'decision': args.max_decision_calls if args.max_decision_calls is not None
-                        else len(ARMS) * per_arm * (len(args.case) if args.case else args.max_cases),
-                        'synthesis': args.max_synthesis_calls if args.max_synthesis_calls is not None
-                        else (len(args.case) if args.case else args.max_cases)}}
+                                                      args.synthesis_timeout),
+                       'author': learn._model_spec(args.author_model, args.author_effort, args.author_timeout)},
+            'budgets': {**{p: limits[p] if v is None else v for p, v in requested_limits.items()},
+                        'author': 0 if args.no_tool_author else (
+                            AUTHOR_DEFAULT_CALLS if args.max_author_calls is None else args.max_author_calls)}}
 
 
 def build_parser():
     p = argparse.ArgumentParser(description='Blind two-arm human-reason discovery over recorded human decisions.')
     p.add_argument('--case', action='append', metavar='EPISODE:STEP',
                    help='Explicit recorded human decision (repeatable; overrides diverse selection).')
-    p.add_argument('--max-cases', type=int, default=4, help=f'Diverse selection size (1..{MAX_CASES}).')
+    p.add_argument('--max-cases', type=int,
+                   help=f'Diverse selection size (1..{MAX_CASES}, default {DEFAULT_MAX_CASES}).')
+    p.add_argument('--all-cases', action='store_true',
+                   help='Review every unique, replayable human decision with a reason (no case limit; call budgets '
+                        'follow the count). With --list-pool: preview counts and budgets, no run and no calls.')
     p.add_argument('--seed', default=DEFAULT_SEED, help='Seed of the reproducible diverse selection.')
     p.add_argument('--memory', default='baseline',
                    help='Memory for the memory arm: baseline, a memory/vNNN directory or a learning run.')
     p.add_argument('--episodes-dir', help='Episode directory (default data/episodes).')
+    states.add_include_level(p)
     p.add_argument('--model', default=DEFAULT_MODEL, help='Decision model used by BOTH arms.')
     p.add_argument('--effort', default=DEFAULT_EFFORT)
     p.add_argument('--timeout', type=int, default=120)
@@ -844,6 +1327,14 @@ def build_parser():
     p.add_argument('--synthesis-timeout', type=int, default=300)
     p.add_argument('--max-decision-calls', type=int)
     p.add_argument('--max-synthesis-calls', type=int)
+    p.add_argument('--author-model', default=tool_author.AUTHOR_MODEL, help='Independent Tool Author model.')
+    p.add_argument('--author-effort', default=tool_author.AUTHOR_EFFORT)
+    p.add_argument('--author-timeout', type=int, default=tool_author.AUTHOR_TIMEOUT)
+    p.add_argument('--max-author-calls', type=int,
+                   help=f'Tool Author call pool (default {AUTHOR_DEFAULT_CALLS}: one independent call per run).')
+    p.add_argument('--no-tool-author', action='store_true', help='Record the author stage as disabled; no call.')
+    p.add_argument('--research-only', action='store_true',
+                   help='Do not register the new strategies in a versioned memory afterwards (also on --resume).')
     p.add_argument('--run-name')
     p.add_argument('--fake', action='store_true', help='Offline deterministic models (pipeline check only).')
     p.add_argument('--list-pool', action='store_true', help='Print the eligible pool and reason types; no calls.')
@@ -855,8 +1346,26 @@ def build_parser():
 def main(argv=None, models=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.all_cases and (args.case or args.max_cases is not None or args.resume):
+        parser.error('--all-cases cannot be combined with --case, --max-cases or --resume (a resumed run keeps its '
+                     'own selection).')
+    if args.list_pool and args.all_cases:
+        parameters = policy.load_parameters()
+        try:
+            settings = settings_from_args(args, parameters)
+            selection = select_cases(settings)
+        except (learn.RunError, ValueError, OSError) as exc:
+            parser.error(str(exc))
+        derived = case_budgets(selection['counts']['selected'], parameters)
+        print(json.dumps({
+            'counts': selection['counts'], 'reasonTypes': selection['poolReasonTypes'],
+            'maxCalls': {**settings['budgets'], **{p: derived[p] for p in settings['derivedBudgets']}},
+            'skipped': [{k: s.get(k) for k in ('episode', 'step', 'category', 'duplicateOf', 'reason')}
+                        for s in selection['skipped']]}, indent=2))
+        return None
     if args.list_pool:
-        pool = scan_pool(Path(args.episodes_dir) if args.episodes_dir else states.EPISODES)
+        pool = scan_pool(Path(args.episodes_dir) if args.episodes_dir else states.EPISODES,
+                         states.excluded_levels(args.include_level))
         order = diverse_order(pool, args.seed)
         print(json.dumps({'poolSize': len(pool), 'order': [
             {k: e[k] for k in ('episode', 'step', 'level', 'reasonType', 'reasonTypes')} for e in order]}, indent=2))
@@ -867,13 +1376,23 @@ def main(argv=None, models=None):
         run = learn.Run(root)
         if run.data['settings'].get('kind') != 'human-reason-discovery':
             parser.error(f'{root} is not a discovery run.')
-        for option, pool in (('max_decision_calls', 'decision'), ('max_synthesis_calls', 'synthesis')):
+        for option, pool in (('max_decision_calls', 'decision'), ('max_synthesis_calls', 'synthesis'),
+                             ('max_author_calls', 'author')):
             value = getattr(args, option)
             if value is not None:
                 if value < 0:
                     parser.error('Budgets must be non-negative.')
+                if pool not in run.data['budgets']:
+                    run.event('budget', f'{pool} budget ignored: the run was created without that stage.')
+                    continue
                 run.data['budgets'][pool]['limit'] = value
+                if pool in (run.data['settings'].get('derivedBudgets') or []):
+                    run.data['settings']['derivedBudgets'].remove(pool)  # an explicit limit wins over the derived one
                 run.event('budget', f'{pool} call budget set to {value} on resume.')
+        if args.no_tool_author and run.data['settings'].get('toolAuthor'):
+            run.data['settings']['toolAuthor']['enabled'] = False
+        if args.research_only:
+            run.data['settings']['registration'] = {'enabled': False}
         run.data['settings']['retryInvalid'] = bool(args.retry_invalid)
         if args.retry_invalid:
             run.data['stages']['cases']['status'] = 'pending'
@@ -886,10 +1405,11 @@ def main(argv=None, models=None):
                 parser.error(str(exc))
             if len(args.case) > MAX_CASES:
                 parser.error(f'At most {MAX_CASES} explicit cases.')
-        elif not 1 <= args.max_cases <= MAX_CASES:
+        elif args.max_cases is not None and not 1 <= args.max_cases <= MAX_CASES:
             parser.error(f'--max-cases must be between 1 and {MAX_CASES}.')
-        if min(args.timeout, args.synthesis_timeout) < 1 or any(
-                v is not None and v < 0 for v in (args.max_decision_calls, args.max_synthesis_calls)):
+        if min(args.timeout, args.synthesis_timeout, args.author_timeout) < 1 or any(
+                v is not None and v < 0 for v in (args.max_decision_calls, args.max_synthesis_calls,
+                                                  args.max_author_calls)):
             parser.error('Timeouts must be positive and budgets non-negative.')
         if args.run_name and not re.fullmatch(r'[a-z0-9-]{1,40}', args.run_name):
             parser.error('--run-name may contain lowercase letters, digits and dashes only.')
@@ -910,6 +1430,7 @@ def main(argv=None, models=None):
         raise
     print(f'Report: {learn._rel(run.root / "report.md")}')
     print(json.dumps(run.data['summary'], indent=2))
+    print(registration_line(register(run)))
     return run
 
 

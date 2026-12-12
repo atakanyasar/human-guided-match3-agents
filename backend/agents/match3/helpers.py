@@ -336,6 +336,48 @@ class Match3Features:
         if key not in self._cache:self._cache[key]=context(self._environment,action)
         return deepcopy(self._cache[key])
 
+    def known_gravity_context(self, action):
+        """Additive sensor: the setup context, extended to turtle/grouped-column boards.
+
+        Same keys as ``structural_setup_context`` plus ``projection`` when the
+        engine replay was used. Random effects stay explicitly unsupported with a
+        ``missingInput``. Existing policies do not call it. See known_gravity.py.
+        """
+        from .known_gravity import context
+        action=self._environment.normalize_action(action)
+        key=('known-gravity',repr(action))
+        if key not in self._cache:self._cache[key]=context(self._environment,action)
+        return deepcopy(self._cache[key])
+
+    def color_ball_setup(self, action):
+        """Additive sensor: does this legal action set up next turn's disco-ball swap by visible gravity?
+
+        Returns ``supported`` / ``contradicted`` / ``conditional`` (one listed refill) /
+        ``unknown`` for the trigger and the effect separately, with coordinates and the
+        follow-up swap. No sampled refills; works on every board. See color_setup.py.
+        """
+        from .color_setup import check, five_line_swaps
+        action=self._environment.normalize_action(action)
+        if action not in self._actions:raise ValueError('Expected a legal action.')
+        if 'five-line-now' not in self._cache:self._cache['five-line-now']=five_line_swaps(self._environment)
+        key=('color-ball-setup',repr(action))
+        if key not in self._cache:self._cache[key]=check(self._environment,action,self._cache['five-line-now'])
+        return deepcopy(self._cache[key])
+
+    def goal_effect(self, action):
+        """Additive sensor: exact engine goal credit of one legal action, with its certainty.
+
+        ``firstWave`` (exact / at-least / unknown), ``knownCascade`` (a guaranteed
+        minimum) and ``furtherProjection`` (uncertain) stay separate. Costs one
+        engine step on a private copy; no sampled refills. See goal_effects.py.
+        """
+        from .goal_effects import measure
+        action=self._environment.normalize_action(action)
+        if action not in self._actions:raise ValueError('Expected a legal action.')
+        key=('goal-effect',repr(action))
+        if key not in self._cache:self._cache[key]=measure(self._environment,action)
+        return deepcopy(self._cache[key])
+
     def created_rocket_activation_options(self, action, *, grouped_targets=False):
         """Additive sensor: tap/one-swap footprints of newly created rockets.
 

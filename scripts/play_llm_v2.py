@@ -2,10 +2,9 @@
 """Play / log the tool-assisted LLM strategy agent (v2) through the Claude CLI.
 
 Each decision is produced by ``llm_v2.policy.decide``: it runs the read-only
-tools, builds the COMPACT prepare-vs-immediate prompt (strategy summaries with
-case-ref one-liners, one-line shortlist, index of every legal action), lets the
-model request full action evidence / case bodies for at most
-``retrieval_rounds`` bounded rounds (one CLI call per round, then a final
+tools, builds the COMPACT prompt (named conditional strategies with case-ref
+one-liners, one-line shortlist, index of every legal action), lets the model
+request full action evidence / case bodies for at most ``retrieval_rounds`` bounded rounds (one CLI call per round, then a final
 decision call), validates that the chosen move is a legal action (any legal id)
 and returns a full record. No rollouts are run. The
 runtime model cannot edit the filesystem or use any tool (empty allowlist + no
@@ -13,7 +12,14 @@ MCP; see ``llm_common/model.py``).
 
 Per decision it logs: board state, strategies offered, case refs available, the
 exact prompt, the raw response, the cited strategies, the rationale, the optional
-observable expectation, the chosen legal action, the rocket plan, and — after the
+observable expectation, the goal claims with their engine verification (including
+rejected attempts) and the engine-built ``goalSummary`` (the numbers to trust),
+``explanationSource`` (``engine-evidence`` when a legal move was played although
+its goal claims stayed unproven; the refused text is in ``discardedExplanation``),
+the engine status of every cited strategy's mechanics (``strategyVerification``;
+``unverified`` when nothing checks them), an
+optional ``missingMeasurement`` request (recorded only; learning runs hand it to
+the Tool Author), the chosen legal action, the rocket plan, and — after the
 move is applied — the single observed outcome (marked refill-dependent). It
 labels the decision source (model ``llm`` vs. ``evidence-fallback``) and reports
 latency BOTH for the model call and for the whole decision INCLUDING tool
@@ -24,6 +30,11 @@ Use ``--fake`` to exercise the pipeline offline with a deterministic model.
 ``--memory`` selects the strategy/case memory (default: the shipped baseline;
 or a learned version / learning run from ``llm_v2_learn.py``); the resolved
 memory and its fingerprints are recorded in ``config.json``.
+
+``--mechanics-only`` plays a baseline instead of the V2 agent: same model, engine,
+call budget and log format, but the prompt holds only the game rules, the visible
+board and the legal actions (``llm_mechanics_only.py``). Fields without a meaning
+for it are empty. Its logs go to ``output/llm-mechanics-only-games/``.
 """
 import argparse
 from datetime import datetime, timezone
@@ -42,6 +53,7 @@ from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
 from agents.match3.llm_common.model import ClaudeModel, ModelError, DEFAULT_MODEL  # noqa: E402
 
 OUTPUT_ROOT = ROOT / 'output' / 'llm-v2-games'
+MECHANICS_OUTPUT_ROOT = ROOT / 'output' / 'llm-mechanics-only-games'
 
 
 def _percentile(values, pct):
@@ -59,22 +71,30 @@ def _summarise(values):
 
 
 def run_game(model, *, level, seed, max_decisions, move_limit=None, memory=None, output=None,
-             model_name=None):
+             model_name=None, mechanics_only=False):
     """Play up to ``max_decisions`` decisions and write the standard game log.
 
     ``memory`` selects the strategy/case memory (``None`` = shipped baseline, or a
-    learned memory version / learning-run directory). Returns ``(output, summary)``.
+    learned memory version / learning-run directory). ``mechanics_only`` plays the
+    baseline that gets no memory at all. Returns ``(output, summary)``.
     ``summary.json`` is written last, so its presence marks a completed log.
     """
+    if mechanics_only:
+        if memory is not None:
+            raise ValueError('The mechanics-only baseline uses no memory.')
+        if str(ROOT / 'scripts') not in sys.path:
+            sys.path.insert(0, str(ROOT / 'scripts'))
+        import llm_mechanics_only as baseline
+    policy_id = baseline.POLICY_ID if mechanics_only else policy.POLICY_ID
     env = Match3(level)
     env.reset(seed)
     if move_limit is not None:
         env.moves = move_limit
-    memory_info = memory_module.describe(memory)
+    memory_info = None if mechanics_only else memory_module.describe(memory)
     output = Path(output) if output is not None else \
-        OUTPUT_ROOT / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+        (MECHANICS_OUTPUT_ROOT if mechanics_only else OUTPUT_ROOT) / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
-    config = {'adapter': model.config(), 'policyId': policy.POLICY_ID, 'seed': seed,
+    config = {'adapter': model.config(), 'policyId': policy_id, 'seed': seed,
               'level': level, 'moveLimit': move_limit, 'environment': env.metadata,
               'memory': memory_info, 'startedUtc': datetime.now(timezone.utc).isoformat()}
     (output / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
@@ -89,13 +109,16 @@ def run_game(model, *, level, seed, max_decisions, move_limit=None, memory=None,
         before = env.observe()
         wall_start = time.monotonic()
         try:
-            decision = policy.decide(env, model=model, memory=memory)  # reassesses the current board
+            decision = baseline.decide(env, model=model) if mechanics_only else \
+                policy.decide(env, model=model, memory=memory)  # reassesses the current board
         except ModelError as exc:
-            stopped = {'reason': 'model-error', 'recoverable': True, 'message': str(exc), 'step': step}
+            stopped = {'reason': 'model-error', 'recoverable': True, 'message': str(exc), 'step': step,
+                       **getattr(exc, 'decisionRecord', {})}
             print(f'STOP (recoverable model error) at step {step}: {exc}', file=sys.stderr, flush=True)
             break
         except (ValueError, KeyError) as exc:
-            stopped = {'reason': 'invalid-decision', 'recoverable': True, 'message': str(exc), 'step': step}
+            stopped = {'reason': 'invalid-decision', 'recoverable': True, 'message': str(exc), 'step': step,
+                       **getattr(exc, 'decisionRecord', {})}  # raw answers and why each was refused
             print(f'STOP (invalid model decision) at step {step}: {exc}', file=sys.stderr, flush=True)
             break
         total_ms = round((time.monotonic() - wall_start) * 1000)
@@ -126,7 +149,13 @@ def run_game(model, *, level, seed, max_decisions, move_limit=None, memory=None,
             'retrieval': decision['retrieval'], 'modelCalls': decision['modelCalls'],
             'initialPrompt': decision['initialPrompt'], 'prompt': decision['prompt'],
             'rawResponse': decision['rawText'], 'rawResponses': decision['rawTexts'],
+            'invalidAnswers': decision['invalidAnswers'],
             'rationale': decision['rationale'], 'expectation': decision['expectation'],
+            'explanationSource': decision['explanationSource'],
+            'discardedExplanation': decision['discardedExplanation'],
+            'goalClaims': decision['goalClaims'], 'claimVerification': decision['claimVerification'],
+            'strategyVerification': decision['strategyVerification'],
+            'goalSummary': decision['goalSummary'], 'missingMeasurement': decision['missingMeasurement'],
             'rocketPlan': decision['rocketPlan'], 'action': decision['action'],
             'model': decision['model'], 'modelConfig': decision['modelConfig'],
             'modelDurationMs': decision['durationMs'], 'toolProcessingMs': tool_ms,
@@ -139,16 +168,16 @@ def run_game(model, *, level, seed, max_decisions, move_limit=None, memory=None,
         }
         prefix.with_suffix('.json').write_text(json.dumps(record, indent=2) + '\n')
         print(f"step {step}: {decision['action']} | source={decision['decisionSource']} | tag={decision['tag']} "
-              f"| strategies={decision['strategies']} | {decision['model']} x{decision['modelCalls']} "
+              f"| strategies={decision['strategies']} | explanation={decision['explanationSource']} | {decision['model']} x{decision['modelCalls']} "
               f"| model {decision['durationMs']}ms + tools {tool_ms}ms + other {other_ms}ms = {total_ms}ms | goals+{outcome['goalsClearedDelta']} | status={env.status}",
               flush=True)
 
     summary = {
         'status': env.status, 'decisionsMade': len(total_timings), 'stopped': stopped,
         'model': model_name or model.config().get('model'), 'modelConfig': model.config(),
-        'policyId': policy.POLICY_ID, 'seed': seed, 'level': level,
-        'memory': memory_info['memory'], 'memoryFingerprint': memory_info['strategyFingerprint']
-        + ':' + memory_info['caseFingerprint'],
+        'policyId': policy_id, 'seed': seed, 'level': level,
+        'memory': memory_info and memory_info['memory'],
+        'memoryFingerprint': memory_info and memory_info['strategyFingerprint'] + ':' + memory_info['caseFingerprint'],
         'modelLatencyMs': _summarise(model_timings), 'toolLatencyMs': _summarise(tool_timings),
         'totalLatencyMs': _summarise(total_timings),
         'latencyNote': 'totalLatencyMs includes tool processing (tools + prompt build + one CLI call). ~5s/move target.',
@@ -174,8 +203,13 @@ def main(model=None):
     parser.add_argument('--memory', default=None,
                         help='Strategy/case memory: "baseline" (default, shipped files), a learned memory '
                              'version directory, or a learning-run directory (uses its active version).')
+    parser.add_argument('--mechanics-only', action='store_true',
+                        help='Baseline: the same model sees only the game rules, the board and the legal actions '
+                             '(no strategies, memory, rankings or measurements).')
     parser.add_argument('--fake', action='store_true', help='Use the offline deterministic model (no CLI).')
     args = parser.parse_args()
+    if args.mechanics_only and args.memory is not None:
+        parser.error('--mechanics-only uses no memory; remove --memory.')
     if min(args.max_decisions, args.timeout) < 1:
         parser.error('--max-decisions and --timeout must be positive.')
     if args.move_limit is not None and args.move_limit < 1:
@@ -188,12 +222,13 @@ def main(model=None):
     if model is None:
         if args.fake:
             from llm_v2_training import FakeDecisionModel
-            model = FakeDecisionModel()
+            model = FakeDecisionModel(retrieve=not args.mechanics_only)
         else:
             model = ClaudeModel(model=args.model, timeout=args.timeout)
 
     _, summary = run_game(model, level=args.level, seed=args.seed, max_decisions=args.max_decisions,
-                          move_limit=args.move_limit, memory=args.memory, model_name=args.model)
+                          move_limit=args.move_limit, memory=args.memory, model_name=args.model,
+                          mechanics_only=args.mechanics_only)
     stopped = summary['stopped']
     if stopped and not stopped['recoverable']:
         sys.exit(1)
