@@ -229,7 +229,11 @@ class EndToEndOffline(LearningRunBase):
         # The history page reader exposes progress, reasons and diffs.
         detail = learning_history.read_run(run.root.name, root=Path(self.runs.name))
         self.assertEqual(detail['run']['status'], 'completed')
-        self.assertTrue(detail['reviews'][0]['signals'])
+        # The reader lists reviews by step. The explored case depends on the temporary log path (exploration seed): it
+        # may come before step 1 and may have no signal, so every review is compared with its own selection entry.
+        signals = {r['step']: r['signals'] for r in detail['reviews']}
+        self.assertEqual(signals, {e['step']: e['signals'] for e in selection['steps'] if e['status'] == 'training'})
+        self.assertIn('human-disagreement', [s['kind'] for s in signals[1]])
         self.assertEqual(detail['memory'][1]['status'], 'active')
         self.assertTrue(detail['memory'][1]['diff'])
         self.assertEqual([r['runId'] for r in learning_history.runs(root=Path(self.runs.name))], [run.root.name])

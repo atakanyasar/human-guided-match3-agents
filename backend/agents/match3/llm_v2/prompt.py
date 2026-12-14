@@ -1,10 +1,13 @@
 """Compact prompt construction, bounded retrieval and strict parsing for v2.
 
-Initial context is deliberately COMPACT: goals/moves, compact strategy summaries
-(each with its case-ref ids, tags and one-line case summaries), a one-line
-shortlist and an index of EVERY legal action (id, coordinates, tag, distinct
-rocket reach). Full case bodies and full per-action evidence are NOT sent up
-front; the model may ask for them:
+Initial context is deliberately COMPACT: goals/moves, the same compact facts for
+EVERY legal action in scan order (id, coordinates, tag, goal credit, contacts,
+creations, distinct rocket reach), what a bounded number of moves open, keep, break
+and risk (``TACTICS``) and then, as a fallback when the facts cannot separate moves,
+compact strategy summaries (each with its case-ref ids, tags and one-line case
+summaries). The player owns the decision, so nothing
+is ranked, shortlisted or named best. Full case bodies and full per-action
+evidence are NOT sent up front; the model may ask for them:
 
     {"request": {"actions": [<actionId>, ...], "cases": ["<case id>", ...]}}
 
@@ -21,26 +24,44 @@ import json
 from .claims import GOAL_TASK, MEASUREMENT_TASK
 from .verifiers import VERIFICATION_TASK
 
+# Shared, neutral prompt text (gameplay prompt and both blind arms): the player owns the decision.
+OWNER_TASK = (
+    "The decision is yours: the tools measure and recommend nothing. ACTIONS lists every legal action in board scan "
+    "order. Neither its place, its tag nor more text about it means that a move is better."
+)
+TACTICS_TASK = (
+    "TACTICS, if present, states what some moves create, keep, use, open and break, and the chances of a random "
+    "target; read its legend. A chance is not a guarantee."
+)
+COMPARE_TASK = (
+    "Compare the moves of all ACTIONS from the facts first, gains and costs alike: guaranteed goal credit, what is only "
+    "conditional or random, what each opens, keeps, uses and breaks, moves left. A gain or a cost needs a fact that "
+    "shows it; what is unknown or not measured is neither."
+)
+TIE_TASK = (
+    "If moves are still tied, pick any of them and say that they are tied; do not invent a reason."
+)
+
 TASK = (
     "Choose the Match-3 move that best helps finish all GOALS within the moves left. Read-only tools have already "
     "measured the board; do not use any tools, files, simulation or other agents. Coordinates are zero-based "
     "[row, column]; tile colours are integers.\n"
-    "ACTIONS lists every legal action and you may choose any of them. SHORTLIST has more measurements for some: "
-    "contacts damage an obstacle, finishes remove one. `rocket` counts the distinct targets a rocket would reach "
-    "when fired on a later turn (`now`: this move creates it, `prep`: one more move is needed).\n"
-    "STRATEGIES are named conditional rules from earlier play: when the trigger holds, prefer one kind of move over "
-    "an alternative, for a stated benefit and inside a boundary. They are advice to test, not orders. " + VERIFICATION_TASK + "\n"
-    "1. For each strategy, check its trigger and boundary against the measurements.\n"
-    "2. Find the best action for every strategy that applies, and the best action that follows none.\n"
-    "3. Compare them: goal progress now, what each prepares or gives up, what depends on unknown refill, moves left.\n"
-    "4. Choose. Cite only the strategy ids that decided the choice; cite none if none did.\n"
-    "Only if a missing fact could change the choice, reply instead with "
+    + OWNER_TASK + " contacts (obstacles damaged) and finishes (removed) are estimates that can miss obstacles; goal "
+    "evidence overrides them. A missing contacts, finishes, creates or rocket means none. `rocket` counts the distinct "
+    "targets a rocket would reach when fired on a later turn (`now`: this move creates it, `prep`: one more move is needed).\n"
+    + TACTICS_TASK + "\n"
+    "1. " + COMPARE_TASK + "\n"
+    "2. If a fact about an action that could change the choice is missing, reply instead with "
     '{"request": {"actions": [<actionId>, ...], "cases": ["<case id>", ...]}} '
     "to get full evidence (RETRIEVAL shows the budget; at 0 you must decide).\n"
+    "3. If the facts still leave the choice uncertain or tied, use the STRATEGIES whose trigger and boundary fit the "
+    "measurements. They are named conditional rules from earlier play: when the trigger holds, prefer one kind of move "
+    "over an alternative, for a stated benefit. They are advice to test, not orders. " + VERIFICATION_TASK + "\n"
+    "4. " + TIE_TASK + " Cite only the strategy ids that decided the choice; cite none if none did.\n"
     + GOAL_TASK + "\n" + MEASUREMENT_TASK + "\n"
     "To decide, return a single JSON object and nothing else:\n"
     '{"actionId": <integer from ACTIONS>, "strategies": ["<strategy id>", ...], '
-    '"rationale": "<one or two sentences: why this move over the best alternative, with coordinates>", '
+    '"rationale": "<one or two sentences: why this move over the alternatives, or that they are tied, with coordinates>", '
     '"goalClaims": [<see GOAL CLAIMS>], '
     '"expectation": {"observable": "<what to watch for>", "conditions": "<when it holds>"}}'
 )
@@ -48,7 +69,7 @@ TASK = (
 
 def payload(evidence, strategies, rules_digest, *, rounds_left, items_per_round, retrieved=None):
     """The structured prompt payload (the LAST JSON object in the prompt text)."""
-    from .tools import shortlist_view, all_actions_view
+    from .tools import all_actions_view, detector_glossary, tactics_view
     board = evidence['board']
     body = {
         'RULES': rules_digest,
@@ -56,10 +77,10 @@ def payload(evidence, strategies, rules_digest, *, rounds_left, items_per_round,
         'BOARD': {k: board[k] for k in ('width', 'height', 'movesLeft', 'activeGoals',
                                         'paletteIndices', 'coveredCells', 'obstacleCells',
                                         'legalActionCount')},
-        'BEST_FINISH_NOW': evidence.get('bestFinishNow'),
-        'STRATEGIES': strategies,
-        'SHORTLIST': shortlist_view(evidence),
         'ACTIONS': all_actions_view(evidence),
+        **tactics_view(evidence),
+        **detector_glossary(evidence),
+        'STRATEGIES': strategies,  # after the facts: the fallback when they cannot separate moves
         'RETRIEVAL': {'remainingRounds': rounds_left, 'maxItemsPerRound': items_per_round},
     }
     if retrieved:

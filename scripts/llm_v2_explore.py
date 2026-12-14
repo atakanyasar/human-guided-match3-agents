@@ -167,17 +167,55 @@ def _run_dir_for(spec, root):
     return None
 
 
-def prior_exposure(parent_spec, *, root=ROOT, max_depth=12):
+HUMAN_REASON = 'Recorded human reason: "'  # detail prefix of a ``human-reason`` signal; the closing quote ends it
+
+
+def human_fingerprint(board, action, reason):
+    """Identity of one human lesson: the same move on the same board for the same reason (spacing ignored)."""
+    body = json.dumps([board, _key(action), ' '.join(str(reason).split())])
+    return hashlib.sha256(body.encode('utf8')).hexdigest()[:32]
+
+
+def human_evidence(entry):
+    """``(decision, fingerprints)`` of the human evidence in one trained selection entry.
+
+    ``decision`` is ``episode:step`` of an ingested recorded decision (else None). A
+    self-play entry has neither, unless a human note named a preferred move and a reason.
+    """
+    origin = entry.get('origin') or {}
+    decision = f'{origin["episode"]}:{origin["step"]}' if origin.get('kind') == 'human-discovery' else None
+    prints = set()
+    for signal in entry.get('signals') or []:
+        evidence, action, reason = signal.get('evidence') or {}, None, None
+        if signal.get('kind') == 'human-reason' and str(signal.get('detail')).startswith(HUMAN_REASON):
+            action, reason = evidence.get('recordedAction'), signal['detail'][len(HUMAN_REASON):-1]
+        elif signal.get('kind') == 'human-disagreement':
+            action, reason = evidence.get('preferredAction'), evidence.get('text')
+        if action and reason and entry.get('boardFingerprint'):
+            prints.add(human_fingerprint(entry['boardFingerprint'], action, reason))
+    return decision, prints
+
+
+def prior_exposure(parent_spec, *, root=ROOT, max_depth=None):
     """What earlier learning runs in the parent-memory chain already trained on.
 
-    Follows ``settings.parentMemory`` from run to run (bounded by ``max_depth``;
-    cycles stop the walk). Runs made before decision typing are classified from
-    their stored route/signals (``legacy_type``).
+    ``reviewedBoards`` covers every trained board, from self-play and from humans.
+    ``humanEvidence`` names only the human decisions (``episode:step``) and lessons
+    (``human_fingerprint``) among them.
+
+    Follows ``settings.parentMemory`` from run to run through the WHOLE chain
+    (cycles stop the walk). ``max_depth`` limits it only when a caller asks;
+    ``truncated`` then says whether older runs were left out. Runs made before
+    decision typing are classified from their stored route/signals (``legacy_type``).
     """
     types, strategies = Counter(), Counter()
     boards, chain, tool_proposals, pending, authored, episodes = set(), [], [], [], [], []
-    spec, seen = parent_spec, set()
-    while spec and spec != 'baseline' and len(chain) < max_depth:
+    human_decisions, human_prints = set(), set()
+    spec, seen, truncated = parent_spec, set(), False
+    while spec and spec != 'baseline':
+        if max_depth is not None and len(chain) >= max_depth:
+            truncated = True
+            break
         run_dir = _run_dir_for(spec, root)
         if run_dir is None:
             chain.append({'memory': str(spec), 'note': 'Not a learning run; provenance ends here.'})
@@ -201,6 +239,10 @@ def prior_exposure(parent_spec, *, root=ROOT, max_depth=12):
         run_types = Counter(legacy_type(e) for e in trained)
         types.update(run_types)
         boards.update(e['boardFingerprint'] for e in trained if e.get('boardFingerprint'))
+        for entry in trained:
+            decision, prints = human_evidence(entry)
+            human_decisions.update([decision] if decision else [])
+            human_prints.update(prints)
         for candidate in candidates:
             if candidate.get('strategy') and candidate.get('kind') in ('link', 'refine', 'propose-strategy'):
                 strategies[candidate['strategy']] += 1
@@ -217,8 +259,9 @@ def prior_exposure(parent_spec, *, root=ROOT, max_depth=12):
                       'activeMemory': data.get('activeMemory')})
         spec = (data.get('settings') or {}).get('parentMemory')
     return {'chain': chain, 'depth': len([c for c in chain if 'run' in c]),
-            'truncated': len(chain) >= max_depth, 'decisionTypes': dict(sorted(types.items())),
+            'truncated': truncated, 'decisionTypes': dict(sorted(types.items())),
             'strategiesTargeted': dict(sorted(strategies.items())), 'reviewedBoards': sorted(boards),
+            'humanEvidence': {'decisions': sorted(human_decisions), 'fingerprints': sorted(human_prints)},
             'toolProposals': tool_proposals, 'pendingChanges': pending, 'authoredTools': authored,
             'authoredEpisodes': episodes}
 
@@ -229,8 +272,8 @@ def summary_sha(strategy_store, identity):
     return hashlib.sha256(entry['summary'].encode('utf8')).hexdigest() if entry else None
 
 
-def pending_edits(parent_spec, *, root=ROOT, max_depth=12):
-    """Behavioral edits still pending in the parent-memory chain, oldest first.
+def pending_edits(parent_spec, *, root=ROOT):
+    """Behavioral edits still pending in the WHOLE parent-memory chain, oldest first.
 
     An edit keeps one ``lineage`` while later runs carry it; its newest state
     decides, so an edit adopted, rejected or superseded later is not returned.
@@ -239,7 +282,7 @@ def pending_edits(parent_spec, *, root=ROOT, max_depth=12):
     review replaced (from the run that first proposed the edit).
     """
     out, decided, seen, spec = [], set(), set(), parent_spec
-    for _ in range(max_depth):
+    while True:  # ends at the baseline, at a memory without a run, or on a cycle
         run_dir = _run_dir_for(spec, root) if spec and spec != 'baseline' else None
         if run_dir is None or run_dir.resolve() in seen:
             break
@@ -470,13 +513,17 @@ _DETECTOR_TEXT = {
 
 
 def tool_catalog():
-    """Compact description of the read-only evidence the decision model sees."""
+    """Compact description of the read-only evidence that exists.
+
+    The entries that compare actions or name a best one serve training and the fallback
+    ranking; the decision model does not see them (``tools.VERDICT_KEYS``).
+    """
     manifest = {p['name']: p for p in plugins.load_manifest().get('plugins', [])}
     catalog = [
         {'name': 'all-actions index', 'provides': 'every legal action with a one-word tag: combine, create-rocket, '
                                                   'create-special, prepare-rocket, finish, clear, move'},
-        {'name': 'shortlist', 'provides': 'per shortlisted action: obstacle contacts, obstacle finishes, cleared '
-                                          'tiles, created specials, rocket reach now and prepared reach'},
+        {'name': 'action facts', 'provides': 'per legal action: obstacle contacts, obstacle finishes, cleared '
+                                             'tiles, created specials, rocket reach now and prepared reach'},
         {'name': 'rocketPlan.immediateRocketReach', 'provides': 'distinct obstacles a rocket created now reaches '
                                                                 'when it is fired on a later move'},
         {'name': 'rocketPlan.prepareVsImmediate', 'provides': 'compares prepared rocket reach next turn with the best '
@@ -488,7 +535,12 @@ def tool_catalog():
                      'least half of creation finishes plus reach, or no move remains to fire it'},
         {'name': 'goalEffect', 'provides': 'engine-measured credit per active goal type: first wave, guaranteed '
                                            'minimum after the known fall, and what stays uncertain'},
-        {'name': 'bestFinishNow', 'provides': 'the legal action with the most estimated obstacle finishes this turn'},
+        {'name': 'tactics', 'provides': 'for a bounded number of moves: specials created, kept or used, XX.XX '
+                                        'light-ball shapes opened or broken with what the gap still needs, the credit '
+                                        'distribution over every random propeller target, and visible means left for '
+                                        'goals only blasts damage'},
+        {'name': 'bestFinishNow', 'provides': 'the legal action with the most estimated obstacle finishes this turn, '
+                                              'or nothing when none is estimated'},
         {'name': 'rocketPlan repositionable / needsCombination',
          'provides': 'whether a rocket can be shifted by one legal swap before firing and whether the value needs '
                      'a power-up combination'},

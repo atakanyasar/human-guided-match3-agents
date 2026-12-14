@@ -29,10 +29,8 @@ through it. Arm states: ``answered`` and ``blinding-failed`` are final;
 from datetime import datetime, timezone
 import hashlib
 import json
-import os
 from pathlib import Path
 import sys
-import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,9 +39,11 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
         sys.path.insert(0, str(_path))
 
 from match3 import canonical_action  # noqa: E402
-from agents.match3.llm_v2 import policy, tools, verifiers  # noqa: E402
+from agents.match3.llm_v2 import policy, tactics, tools, verifiers  # noqa: E402
 from agents.match3.llm_v2.cases import CaseStore  # noqa: E402
 from agents.match3.llm_v2.claims import GOAL_TASK, MEASUREMENT_TASK, withheld  # noqa: E402
+from agents.match3.llm_v2.prompt import COMPARE_TASK, OWNER_TASK, TACTICS_TASK, TIE_TASK  # noqa: E402
+from agents.match3.llm_common import atomic_io  # noqa: E402
 from agents.match3.llm_common.model import ModelError  # noqa: E402
 
 ARMS = ('no-memory', 'memory')
@@ -57,8 +57,8 @@ MEMORY_EFFECTS = ('helped', 'hurt', 'none', 'unclear')
 MISSED_BY = ('no-memory', 'memory', 'recorded')
 # Keys that carry a strategy-derived verdict or a weighted ranking rather than a
 # measurement; they are removed from every view either arm can see.
-HINT_KEYS = frozenset({'prepareVsImmediate', 'reviewFinishNow', 'considerFinishNow', 'vs', 'shortlisted',
-                       'score', 'contributions', 'evidenceRank'})
+HINT_KEYS = tools.VERDICT_KEYS | {'reviewFinishNow', 'considerFinishNow', 'vs', 'shortlisted',
+                                  'score', 'contributions', 'evidenceRank'}
 
 NEUTRAL_TASK = (
     "Choose the Match-3 move that best helps finish all GOALS within the moves left. Read-only tools have already "
@@ -66,20 +66,21 @@ NEUTRAL_TASK = (
     "[row, column].\n"
     "BOARD.grid has one string per row, one token per cell: an integer is a tile colour, '*<type>' a special, "
     "'<obstacle>:<layers>' an obstacle, '+g<n>'/'+c<n>' grass/chain layers, '?' covered, 'x' absent, '.' empty. "
-    "ACTIONS lists every legal action with measurements, not recommendations: contacts damage an obstacle, finishes "
+    + OWNER_TASK + " contacts damage an obstacle, finishes "
     "remove one; `rocketNow`/`rocketPrep` count the distinct targets a rocket would reach when fired on a later turn "
-    "(created by this move / after one more move). STRATEGY_MEMORY may hold named conditional rules from earlier "
-    "play, or be empty. " + verifiers.VERIFICATION_TASK + "\n"
-    "Compare the strongest alternatives: goal progress now, what each prepares or gives up, what depends on unknown "
-    "refill, moves left. If a rule is given and its trigger and boundary fit the measurements, weigh it against the "
-    "best alternative; cite only the ids that decided the choice.\n"
-    "Only if a missing fact could change the choice, reply instead with "
+    "(created by this move / after one more move). " + TACTICS_TASK + "\n"
+    "1. " + COMPARE_TASK + "\n"
+    "2. If a fact about an action that could change the choice is missing, reply instead with "
     '{"request": {"actions": [<actionId>, ...], "cases": ["<case id>", ...]}} '
     "to get full measurements (RETRIEVAL shows the budget; at 0 you must decide).\n"
+    "3. If the facts still leave the choice uncertain or tied, use the rules in STRATEGY_MEMORY whose trigger and "
+    "boundary fit the measurements. It may hold named conditional rules from earlier play, or be empty. "
+    + verifiers.VERIFICATION_TASK + "\n"
+    "4. " + TIE_TASK + " Cite only the ids that decided the choice; cite none if none did.\n"
     + GOAL_TASK + "\n" + MEASUREMENT_TASK + "\n"
     "To decide, return a single JSON object and nothing else:\n"
     '{"actionId": <integer from ACTIONS>, "strategies": ["<STRATEGY_MEMORY id>", ...], '
-    '"rationale": "<one or two sentences: why this move over the best alternative, with coordinates>", '
+    '"rationale": "<one or two sentences: why this move over the alternatives, or that they are tied, with coordinates>", '
     '"goalClaims": [<see GOAL CLAIMS>], '
     '"expectation": {"observable": "<what to watch for>", "conditions": "<when it holds>"}}'
 )
@@ -144,11 +145,7 @@ def write_json(path, value):
     """Atomic JSON write (temp file + replace) so a crash never leaves half a record."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp = tempfile.mkstemp(dir=str(path.parent), prefix='.' + path.name, suffix='.tmp')
-    with os.fdopen(handle, 'w', encoding='utf8') as stream:
-        stream.write(json.dumps(value, indent=2, default=str) + '\n')
-    os.replace(temp, path)
-    return path
+    return atomic_io.write_text(path, json.dumps(value, indent=2, default=str) + '\n')
 
 
 def read_json(path, default=None):
@@ -240,6 +237,7 @@ def factual_actions(evidence):
             item['rocketPrep'] = plan['preparedRocketReach']
         if plan['needsCombination']:
             item['combination'] = True
+        item.update(tools.detector_findings(row))
         out.append(item)
     return out
 
@@ -258,8 +256,9 @@ def neutral_base(env, evidence):
         'BOARD': {**{k: board[k] for k in ('width', 'height', 'movesLeft', 'activeGoals', 'paletteIndices',
                                          'coveredCells', 'obstacleCells', 'legalActionCount')},
                   'grid': board_grid(env.observe())},
-        'BEST_FINISH_NOW': evidence.get('bestFinishNow'),
         'ACTIONS': factual_actions(evidence),
+        **tools.tactics_view(evidence),
+        **tools.detector_glossary(evidence),
     }
 
 
@@ -370,10 +369,12 @@ def recorded_texts(target, *, logged=None, human_note=None, decision=None):
 def blinding_problems(prompt_text, texts, identifiers=()):
     """Recorded-move text (>= 12 normalised chars) or a source identifier found in a prompt.
 
-    The shared neutral task text is fixed and identical for every case, so only
-    the payload after it is searched.
+    The shared neutral task text and the fixed ``TACTICS`` texts are identical
+    for every case, so only the rest of the prompt is searched.
     """
     variable = prompt_text[len(NEUTRAL_TASK):] if prompt_text.startswith(NEUTRAL_TASK) else prompt_text
+    for fixed in tactics.FIXED_TEXTS:
+        variable = variable.replace(fixed, '')
     haystack = _norm(variable)
     problems = []
     for label, text in texts:

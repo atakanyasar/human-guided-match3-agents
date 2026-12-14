@@ -291,7 +291,7 @@ A learned version has never been used in a live game.
   promotion so far named an AI coding assistant as the reviewer. Learning never writes or runs code.
 - "Ask the LLM" is the only browser action that calls a model. It asks the Player for one move.
   Browser games never start a review or a Tool Author call; those run only in training scripts.
-  While it waits (up to 120 s), other actions are blocked.
+  While it waits (up to 120 s per call), that game's page is blocked; other games keep working.
 
 ## Progress visibility
 
@@ -333,11 +333,14 @@ adopted. One seed gives direction only. Claims need more seeds and levels.
 
 ## Verified state today
 
-The current version is policy v2.7 with tools v2.6. Its prompts are shorter and no longer centred on
-rockets. It checks the Player's goal claims against the game engine before a move is made and shows the
+The current version is policy v2.12 with tools v2.10. The Player compares moves from the facts first and
+uses learned strategies when the facts do not settle the choice. Its prompts are shorter and no longer centred on
+rockets. They show the same facts for every legal move in board order, including sure goal progress, and
+never rank or recommend one: the Player decides. For some
+moves they also show what the move opens, keeps or breaks, and the chances when a target is random. It checks the Player's goal claims against the game engine before a move is made and shows the
 engine's own numbers next to the Player's reason. If the claims stay wrong, the legal move is still
 played, but the engine's numbers replace the reason. The tests for these changes are written but have not
 been run, and nothing here has been run live. One live game was won by the Player with the
-earlier v2.1. The "finish now" advice and the hand-written rocket detector are switched on. The
-advice has no test or live run. The review pipeline passes offline tests, the Strategy Reviewer has
+earlier v2.1. The hand-written rocket detector is switched on. The "finish now" comparison is now
+used only inside training and is not shown to the Player. The review pipeline passes offline tests, the Strategy Reviewer has
 never reviewed a game live, and the browser features have not been checked in a browser.

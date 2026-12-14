@@ -199,6 +199,23 @@ class ProvenanceExposure(unittest.TestCase):
             self.assertEqual(explore.prior_exposure('b', root=root)['depth'], 2)
             self.assertEqual(explore.prior_exposure('baseline', root=root)['chain'], [])
 
+    def test_long_chains_are_walked_to_the_baseline(self):
+        with TemporaryDirectory() as directory:
+            root, parent = Path(directory), 'baseline'
+            for number in range(14):
+                run = root / f'r{number:02d}'
+                (run / 'memory' / 'v001').mkdir(parents=True)
+                (run / 'run.json').write_text(json.dumps({'settings': {'parentMemory': parent}, 'activeMemory': 'v001'}))
+                (run / 'selection.json').write_text(json.dumps({'steps': [
+                    {'step': 1, 'status': 'training', 'decisionType': 'finish', 'boardFingerprint': f'b{number:02d}'}]}))
+                parent = run.name
+            exposure = explore.prior_exposure(parent, root=root)
+            self.assertEqual((exposure['depth'], exposure['truncated']), (14, False))
+            self.assertIn('b00', exposure['reviewedBoards'])  # the oldest board is not offered for training again
+            self.assertFalse(explore.prior_exposure(parent, root=root, max_depth=14)['truncated'])
+            limited = explore.prior_exposure(parent, root=root, max_depth=12)
+            self.assertEqual((limited['depth'], limited['truncated']), (12, True))
+
 
 class Novelty(unittest.TestCase):
     def setUp(self):

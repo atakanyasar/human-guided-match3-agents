@@ -47,7 +47,7 @@ GOAL_TASK = (
 
 # Shared, neutral prompt text: an optional request, recorded for offline training only.
 MEASUREMENT_TASK = (
-    'If a fact that nothing here measures would have decided the choice, add "missingMeasurement": '
+    'If a fact that nothing here measures would have decided the choice or broken a tie, ask for it: add "missingMeasurement": '
     '{"need": "<what to measure>", "why": "<how it would change the choice>", "actionId": <the action it is about>, '
     '"strategy": "<id, if one needs it>"}. It is saved for later; you still decide now.'
 )

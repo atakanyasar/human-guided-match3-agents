@@ -2,8 +2,9 @@
 """Matched held-out comparison for the LLM strategy agent (v2).
 
 Three incremental arms run on the SAME decisions with the SAME model, the SAME
-shortlist (computed once from detector-independent evidence) and the SAME
-bounded retrieval budget; every legal action is reachable in every arm:
+facts for every legal action in scan order and the SAME bounded retrieval budget;
+every legal action is reachable in every arm. The internal candidate order only
+selects what the report counts; no arm sees it:
 
   tools_memory    Existing tools only: no strategy summaries / case refs and no
                   approved ``fall_enabled_rocket`` evidence.
@@ -20,7 +21,7 @@ loop overhead. Comparisons against the recorded action and against the
 ``tools_memory`` arm count ONLY decisions where both sides are true model
 decisions; fallbacks are counted separately. Each arm's differences from the
 base are isolated: what its INPUT added (strategies, case refs, detector
-evidence on the shortlist and on the chosen action) and whether its CHOICE
+evidence on the internal shortlist and on the chosen action) and whether its CHOICE
 changed. No rollouts or transition sampling are run.
 
 Targets: ``--episode ID --steps ...`` (human or recorded self-play steps),
@@ -56,8 +57,8 @@ class ArmAwareFakeModel:
     """Deterministic offline model that reflects only what each arm can see.
 
     Without strategies it takes the strongest immediate rocket (else the first
-    shortlisted action). With strategies it first REQUESTS details for the
-    shortlisted preparation moves, and picks a prepared rocket only when its
+    legal action). With strategies it first REQUESTS details for the first
+    preparation moves in scan order, and picks a prepared rocket only when its
     approved fall-enabled evidence is visible and its distinct reach strictly
     beats the best immediate rocket (ties go to the immediate rocket)."""
 
@@ -72,32 +73,32 @@ class ArmAwareFakeModel:
 
     def decide(self, prompt_text):
         p = prompt_module.read_payload(prompt_text)
-        short, strategies = p['SHORTLIST'], p.get('STRATEGIES', [])
-        prep_ids = [s['actionId'] for s in short if 'prep' in s.get('rocket', {})]
+        actions, strategies = p['ACTIONS'], p.get('STRATEGIES', [])
+        prep_ids = [s['actionId'] for s in actions if 'prep' in s.get('rocket', {})]
         budget = p['RETRIEVAL']
         if strategies and prep_ids and 'RETRIEVED' not in p and budget['remainingRounds'] > 0:
             return self._reply({'request': {'actions': prep_ids[:budget['maxItemsPerRound']], 'cases': []}})
         details = p.get('RETRIEVED', {}).get('actions', [])
-        best_now = max((a.get('rocket', {}).get('now', 0) for a in p['ACTIONS']), default=0)
-        action_id = self._pick(short, details, bool(strategies), best_now)
+        best_now = max((a.get('rocket', {}).get('now', 0) for a in actions), default=0)
+        action_id = self._pick(actions,details, bool(strategies), best_now)
         return self._reply({'actionId': action_id, 'strategies': [s['id'] for s in strategies][:2],
                             'rationale': 'Offline arm-aware fake decision.',
                             'expectation': {'observable': 'rocket reach as planned',
                                             'conditions': 'refill keeps the run'}})
 
     @staticmethod
-    def _pick(short, details, strategies_present, best_immediate):
+    def _pick(actions, details, strategies_present, best_immediate):
         fall = [d for d in details if d.get('fallEnabledRocket')]
         if strategies_present and fall:
             top = max(fall, key=lambda d: d['rocketPlan']['preparedRocketReach'])
             if top['rocketPlan']['preparedRocketReach'] > best_immediate:
                 return top['actionId']
-        now = [s for s in short if s.get('rocket', {}).get('now')]
+        now = [s for s in actions if s.get('rocket', {}).get('now')]
         if now:
             return max(now, key=lambda s: s['rocket']['now'])['actionId']
         if strategies_present:
-            return max(short, key=lambda s: s['contacts'])['actionId']
-        return short[0]['actionId']
+            return max(actions, key=lambda s: s.get('contacts', 0))['actionId']
+        return actions[0]['actionId']
 
 
 def detector_sets():

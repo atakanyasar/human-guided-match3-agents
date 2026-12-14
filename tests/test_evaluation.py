@@ -39,6 +39,25 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(row['agentConfig']['parameterHash'],parameter_hash(candidate))
         self.assertEqual(load_parameters(),original)
 
+    def test_llm_agents_are_labelled_as_fallback(self):
+        from scripts.evaluate import FALLBACK_LABELS, display_label
+        self.assertEqual(display_label('greedy'),'greedy')
+        for agent,label in FALLBACK_LABELS.items():
+            row=bounded_episode(agent,'pilot','fallback-unit',60,2,None,display_label(agent))
+            self.assertIn(row['status'],('won','lost'),row.get('error'))
+            self.assertEqual((row['agent'],row['policyAgent'],row['level']),(label,agent,'pilot'))
+            self.assertEqual(row['decisionSources'],['evidence-fallback'])
+            summary=summarize([row])[0]
+            self.assertEqual((summary['agent'],summary['level'],summary['decisionSource']),
+                             (label,'pilot','evidence-fallback'))
+
+    def test_every_playable_level_is_selectable(self):
+        from match3 import Match3
+        from scripts.evaluate import LEVELS
+        self.assertEqual(set(LEVELS),{'pilot','curtain-garden','candy-46-royal','double-passage','locked-aqueduct',
+                                      'royal-kingdom-48','royal-kingdom-64','royal-kingdom-69'})
+        for level in LEVELS:self.assertTrue(Match3(level).metadata)
+
     def test_seed_subset_is_explicit_and_deterministic(self):
         from scripts.evaluate import select_seeds
         splits={'train':['a','b','c']}

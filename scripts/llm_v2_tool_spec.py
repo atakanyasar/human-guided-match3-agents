@@ -34,10 +34,14 @@ SUPPORTED_INPUTS = {
     'specials': r'special|rocket|bomb|tnt|power-?ups?',
     'opportunities': r'opportunit|creat|follow-?up|\bmatch',
     'knownCascadeWaves': r'cascade\s*waves?|wave\s*count',
+    'postFall': r'post-?\s?fall|after\s+(?:the\s+)?(?:known\s+)?fall\b',
 }
 # Keys inside a context's opportunities: naming one means ``opportunities``.
 NESTED_FIELDS = ('beforeOpportunities', 'followupAction', 'goalReach', 'goalTargets', 'bestObstacleReach',
                  'matchCells', 'tileSources', 'activationOptions', 'bestActivation')
+# Keys inside ``postFall``, and the documented gaps it closes for the board after the known fall.
+POST_FALL_FIELDS = ('movesAfter', 'goalUnits', 'firesAt')
+POST_FALL_PROVIDES = ('goals-and-move-budget', 'obstacle-layers')
 
 # Inputs the detector context does NOT provide. A spec that needs one is recorded
 # as unsupported and no author call is made.
@@ -55,10 +59,10 @@ UNSUPPORTED_INPUTS = (
      'The context is unsupported for random or colour-dependent effects.'),
     ('goals-and-move-budget',
      r'moves?\s+left|remaining\s+moves|move\s+budget|turns?\s+left|goal\s+counts?|remaining\s+goals?',
-     'The detector context has no goals or moves-left fields (the decision tools add them separately).'),
+     'The setup fields have no goals or moves left. After the known fall, postFall has both: name postFall instead.'),
     ('obstacle-layers',
      r'obstacle\s+layers?|layer\s+counts?|remaining\s+layers|hit\s*points',
-     'The detector context has no per-obstacle layer counts.'),
+     'The setup fields have no per-obstacle layers. After the known fall, postFall has them: name postFall instead.'),
     ('multi-move-lookahead',
      r'(?:two|2|three|3|several|multiple)\s+(?:moves|turns)\s+ahead|multi-?move|look-?ahead|sequence\s+of\s+moves',
      'One context covers one action and at most one follow-up action.'),
@@ -72,7 +76,8 @@ UNKNOWN_INPUT = 'unknown-input'
 TOOL_SPEC_FORMAT = (
     '"toolSpec": {"inputs": ["<exact input name>", ...], "output": "<what it returns>", "whyToolsLack": "<why no '
     'current tool measures it>"}. "inputs" is a JSON list with one name per item, not prose. Use the exact '
-    'detector-context field names (' + ', '.join(sorted(SUPPORTED_INPUTS)) + '). If the measurement needs anything '
+    'detector-context field names (' + ', '.join(sorted(SUPPORTED_INPUTS)) + '; postFall = goals, moves left, obstacle '
+    'layers and specials after the known fall, and what a created rocket/TNT hits next turn). If the measurement needs anything '
     'else, list that too: by its documented not-provided id (' + ', '.join(u[0] for u in UNSUPPORTED_INPUTS)
     + ') or as a short plain description of the missing engine evidence. It is then recorded as a missing sensor. '
     'Never invent a field name: an unknown name is treated as missing, not as available'
@@ -155,25 +160,31 @@ def map_inputs(inputs):
     missing, and so is every code-style name (or one-word list item) the context
     does not have (``unknown-input``): an invented field never counts as provided.
     """
+    def field(name):
+        """The context field that holds ``name``, or None for a name that does not exist."""
+        return (name if name in SUPPORTED_INPUTS else 'opportunities' if name in NESTED_FIELDS
+                else 'postFall' if name in POST_FALL_FIELDS else None)
+
     listed = isinstance(inputs, (list, tuple))
     supported, documented, unknown = set(), {}, []
     for item in ([str(i).strip() for i in inputs] if listed else [str(inputs or '')]):
         rest, invented = item, []
-        exact = item in SUPPORTED_INPUTS or item in NESTED_FIELDS
+        exact = field(item)
+        provided = POST_FALL_PROVIDES if re.search(SUPPORTED_INPUTS['postFall'], item, re.I) else ()
         for name in dict.fromkeys(_CODE_NAME.findall(item)):
-            if name in SUPPORTED_INPUTS or name in NESTED_FIELDS:
-                supported.add(name if name in SUPPORTED_INPUTS else 'opportunities')
+            if field(name):
+                supported.add(field(name))
                 rest = re.sub(rf'\b{name}\b', ' ', rest)
             else:
                 invented.append(name)
         is_documented = False
         for name, pattern, why in UNSUPPORTED_INPUTS:
             match = re.search(re.escape(name), item, re.I) or re.search(pattern, _words(rest), re.I)
-            if match:
+            if match and name not in provided:
                 is_documented = True
                 documented.setdefault(name, {'input': name, 'matched': match.group(0).strip(), 'why': why})
         if exact:
-            supported.add(item if item in SUPPORTED_INPUTS else 'opportunities')
+            supported.add(exact)
             continue
         if invented:
             if not is_documented:
@@ -224,10 +235,10 @@ _NEXT_STEPS = {
     'refill-colours': 'None: refills are random by design. Reformulate the tool without refill colours.',
     'random-or-colour-dependent-effects': 'Split the request into its deterministic part (certain cells) and the '
                                           'random part, which stays unsupported.',
-    'goals-and-move-budget': 'Add goals and moves-left as read-only fields of the detector context (contract, '
-                             'fixtures and POLICY_ID change together).',
-    'obstacle-layers': 'Add a read-only per-cell obstacle kind/layer grid to the detector context (contract, '
-                       'fixtures and POLICY_ID change together).',
+    'goals-and-move-budget': 'postFall gives the goals and moves left after the known fall. For another moment, add a '
+                             'read-only sensor with tests.',
+    'obstacle-layers': 'postFall gives obstacle types, cells and layers after the known fall. For another moment, add '
+                       'a read-only sensor with tests.',
     'multi-move-lookahead': 'Reduce the tool to one action plus one follow-up, or specify a separate bounded planner.',
     'rollout-outcomes': 'None for detectors: use training-time simulation evidence instead.',
 }

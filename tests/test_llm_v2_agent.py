@@ -165,8 +165,8 @@ class CompactContextAndRetrieval(unittest.TestCase):
         self.assertEqual(len(payload['ACTIONS']), len(self.env.legal_actions()))
         for key in ('fallEnabledRocket', 'rocketActivations', 'immediateCells', 'RETRIEVED'):
             self.assertNotIn(key, built['prompt'])
-        for row in payload['SHORTLIST']:
-            self.assertNotIn('score', row)
+        for row in payload['ACTIONS']:
+            self.assertFalse({'score', 'shortlisted'} & set(row))
         for strategy in payload['STRATEGIES']:
             for ref in strategy['caseRefs']:
                 self.assertEqual(set(ref), {'id', 'tag', 'summary'})

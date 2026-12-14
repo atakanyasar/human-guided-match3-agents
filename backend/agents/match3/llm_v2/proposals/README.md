@@ -9,13 +9,20 @@ have **no effect on play or evaluation**. Lifecycle (`scripts/llm_v2_training.py
    `--game-log`, or `--level/--seed`) authors a `detect(context)` via the model,
    AST-gates it and stages it. Not executed.
 3. **Validate** — `--validate <name>` AST-gates the **whole file before
-   importing it**, requires the executed `detect` to equal `GENERATED_SOURCE`,
-   runs `FIXTURES` (at least one required) and structural invariants on real
+   importing it**, requires `GENERATED_SOURCE` to pass the stricter
+   `authored_gate` and the executed `detect`, helpers and constants to equal it, runs `FIXTURES` (at least one required) and structural invariants on real
    contexts, and writes `<name>_validation.json` pinned to the source fingerprint.
+   `samples` uses the full structural contexts; `runtimeSamples` uses the filtered
+   contexts that detectors get during play (`tools.runtime_context`).
 4. **Promote (reviewed)** — `--promote <name> --weight-key <key> --reviewer
    <name> --yes` requires a passing validation record for the exact current
    fingerprint, freezes `GENERATED_SOURCE` into `../approved/<name>.py` and
-   records it in `../approved_manifest.json`.
+   records it in `../approved_manifest.json`. A record without `runtimeSamples`
+   (older format) must be validated again, and a detector that never fired on a
+   play-time context is refused unless `--allow-inactive` is given.
+
+A promoted detector reaches the model without further code: a count per action
+(`detectorFindings`) and its bounded opportunities on request (`approvedDetectors`).
 
 `fall_enabled_rocket_proposal.py` (revision 2, distinct obstacle identities) is
-staged and **not promoted**; the approved manifest is empty.
+promoted; `../approved_manifest.json` lists it.

@@ -16,7 +16,7 @@ Guarantees for evaluation:
 """
 import hashlib
 from ..helpers import Match3Features, HELPER_API_VERSION
-from .detectors import DETECTORS
+from .detectors import DETECTORS, require_ready
 
 
 def _horizon(features, t):
@@ -68,6 +68,7 @@ def collect(environment, parameters):
     Returns every legal action's evidence (for recording and the deterministic
     fallback ranking) and a bounded candidate list for the model prompt.
     """
+    require_ready()
     t = parameters['thresholds']
     w = parameters['weights']
     sensor = Match3Features(environment)

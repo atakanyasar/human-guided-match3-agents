@@ -41,6 +41,8 @@ def now():
 
 class Session:
     """Game-independent snapshots and decision recording."""
+    deciding=False  # a model call for this game is in flight; its board is a copy
+
     def __init__(self,environment,seed,agent=recommend):
         self.agent=create_policy() if agent is recommend else agent
         self.environment=environment
@@ -248,6 +250,73 @@ def commit_llm_v2_decision(session,decision,expected_step):
                           actor='agent',recommendation=recommendation)
 
 
+def _llm_decision(body,default_model,decide,summary_keys,commit):
+    """One explicit, user-triggered model decision as ``(response, HTTP status)``.
+
+    The model call can take minutes, so it runs on a copy of the board without
+    ``STATE_LOCK``: other games and requests keep working. The answer is used
+    only if the same session is still on the same step afterwards.
+    """
+    sid=body.get('sessionId')
+    with STATE_LOCK:
+        session=SESSIONS.get(sid) if isinstance(sid,str) else None
+        if session is None:return {'ok':False,'message':'Session not found.'},404
+        expected=body.get('expectedStep')
+        if type(expected) is not int or expected!=session.index:
+            return {'ok':False,'message':'The board changed. Try again.'},409
+        model_name=body.get('model',default_model);timeout=body.get('timeout',60)
+        if not isinstance(model_name,str) or not isinstance(timeout,int) or not 1<=timeout<=120:
+            return {'ok':False,'message':'Invalid model or timeout.'},400
+        if session.deciding:
+            return {'ok':False,'message':'A model decision is already running for this game.'},409
+        environment=deepcopy(session.environment)
+        session.deciding=True
+    try:
+        try:
+            decision=decide(environment,model_name,timeout)
+        except ModelError as exc:
+            return {'ok':False,'recoverable':True,'message':'Model error: '+str(exc)},502
+        except (ValueError,KeyError) as exc:
+            return {'ok':False,'message':'Invalid model decision: '+str(exc)},400
+        summary={key:decision[key] for key in summary_keys}
+        with STATE_LOCK:
+            if SESSIONS.get(sid) is not session or session.index!=expected:
+                return {'ok':False,'message':'The board changed. Try again.'},409
+            if body.get('commit') is True:
+                result=commit(session,decision,expected)
+                return (dict(result,decision=summary) if result.get('ok') else result),200
+            return {'ok':True,'decision':summary,'step':session.index},200
+    finally:
+        session.deciding=False
+
+
+def commit_llm_v1_decision(session,decision,expected_step):
+    recommendation=recommend_agent('llm-v1',session.environment,llm_policy.load_parameters())
+    recommendation['selectionId']='llm-v1'
+    return session.commit(dict(expectedStep=expected_step,action=decision['action'],
+        context={'initiatedBy':'llm-decide','strategy':decision['strategy'],
+                 'model':decision['model']}),actor='agent',recommendation=recommendation)
+
+
+def llm_v1_decision(body):
+    """The ONLY server path that invokes the Codex CLI; snapshots never do."""
+    return _llm_decision(body,DEFAULT_MODEL,
+        lambda environment,model,timeout:llm_policy.decide(environment,model=CodexModel(model=model,timeout=timeout)),
+        ('action','decisionSource','strategy','proposedStrategy','rationale','model','durationMs','costUsd',
+         'candidateCount','stateFingerprint'),commit_llm_v1_decision)
+
+
+def llm_v2_decision(body):
+    """The ONLY server path that invokes the Claude CLI; snapshots never do."""
+    return _llm_decision(body,DEFAULT_CLAUDE_MODEL,
+        lambda environment,model,timeout:llm_v2_policy.decide(environment,model=ClaudeModel(model=model,timeout=timeout)),
+        ('action','decisionSource','strategies','proposedStrategies','rationale','expectation','explanationSource',
+         'discardedExplanation','goalClaims','claimVerification','goalSummary','strategyVerification',
+         'missingMeasurement','tag','model','durationMs','modelCalls','costUsd','candidateCount',
+         'reachableActionCount','caseRefsFetched','actionDetailsFetched','stateFingerprint','timing'),
+        commit_llm_v2_decision)
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,directory=str(ROOT/'match3'),**kwargs)
@@ -308,15 +377,24 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        # Serialize mutations while allowing browsers to keep idle connections open.
-        with STATE_LOCK:
-            self.handle_post()
+        body=self.read_body()
+        if body is None:return
+        path=urlsplit(self.path).path
+        if path=='/api/llm-decide':
+            self.send_json(*llm_v1_decision(body))
+        elif path=='/api/llm-v2-decide':
+            self.send_json(*llm_v2_decision(body))
+        else:
+            # Serialize mutations while allowing browsers to keep idle connections open.
+            with STATE_LOCK:
+                self.handle_post(path,body)
 
-    def handle_post(self):
+    def read_body(self):
+        """The JSON object of a same-origin request, or None after an error response."""
         # Same-origin JSON only; the service binds to loopback.
         if self.headers.get('Origin') and self.headers['Origin']!='http://'+self.headers.get('Host',''):
             self.send_json({'ok':False,'message':'Invalid origin.'},403)
-            return
+            return None
         try:
             length=int(self.headers.get('Content-Length','0'))
             if length<=0 or length>100000 or self.headers.get_content_type()!='application/json':
@@ -324,10 +402,13 @@ class Handler(SimpleHTTPRequestHandler):
             body=json.loads(self.rfile.read(length))
             if not isinstance(body,dict):
                 raise ValueError()
+            return body
         except (ValueError,TypeError):
             self.send_json({'ok':False,'message':'Invalid JSON request.'},400)
-            return
-        path=urlsplit(self.path).path
+            return None
+
+    def handle_post(self,path,body):
+        """Every POST without a model call; the caller holds ``STATE_LOCK``."""
         if path=='/api/agent-forward':
             session=SESSIONS.get(body.get('sessionId')) if isinstance(body.get('sessionId'),str) else None
             if session is None:
@@ -345,71 +426,6 @@ class Handler(SimpleHTTPRequestHandler):
                     context={'initiatedBy':'agent-forward'}),actor='agent',recommendation=agent))
             except (ValueError,KeyError) as exc:
                 self.send_json({'ok':False,'message':str(exc)},400)
-        elif path=='/api/llm-decide':
-            # Explicit, user-triggered LLM decision. This is the ONLY server path
-            # that invokes the Codex CLI; snapshots never do. One decision per call.
-            sid=body.get('sessionId');session=SESSIONS.get(sid) if isinstance(sid,str) else None
-            if session is None:
-                self.send_json({'ok':False,'message':'Session not found.'},404)
-                return
-            if type(body.get('expectedStep')) is not int or body['expectedStep']!=session.index:
-                self.send_json({'ok':False,'message':'The board changed. Try again.'},409)
-                return
-            model_name=body.get('model',DEFAULT_MODEL)
-            timeout=body.get('timeout',60)
-            if not isinstance(model_name,str) or not isinstance(timeout,int) or not 1<=timeout<=120:
-                self.send_json({'ok':False,'message':'Invalid model or timeout.'},400)
-                return
-            try:
-                decision=llm_policy.decide(session.environment,model=CodexModel(model=model_name,timeout=timeout))
-            except ModelError as exc:
-                self.send_json({'ok':False,'recoverable':True,'message':'Model error: '+str(exc)},502)
-                return
-            except (ValueError,KeyError) as exc:
-                self.send_json({'ok':False,'message':'Invalid model decision: '+str(exc)},400)
-                return
-            summary={k:decision[k] for k in ('action','decisionSource','strategy','proposedStrategy',
-                'rationale','model','durationMs','costUsd','candidateCount','stateFingerprint')}
-            if body.get('commit') is True:
-                recommendation=recommend_agent('llm-v1',session.environment,llm_policy.load_parameters())
-                recommendation['selectionId']='llm-v1'
-                result=session.commit(dict(expectedStep=body['expectedStep'],action=decision['action'],
-                    context={'initiatedBy':'llm-decide','strategy':decision['strategy'],
-                             'model':decision['model']}),actor='agent',recommendation=recommendation)
-                self.send_json(dict(result,decision=summary) if result.get('ok') else result)
-                return
-            self.send_json({'ok':True,'decision':summary,'step':session.index})
-        elif path=='/api/llm-v2-decide':
-            # Explicit, user-triggered LLM v2 decision.
-            # The ONLY v2 server path that invokes the Claude CLI; snapshots never do.
-            sid=body.get('sessionId');session=SESSIONS.get(sid) if isinstance(sid,str) else None
-            if session is None:
-                self.send_json({'ok':False,'message':'Session not found.'},404)
-                return
-            if type(body.get('expectedStep')) is not int or body['expectedStep']!=session.index:
-                self.send_json({'ok':False,'message':'The board changed. Try again.'},409)
-                return
-            model_name=body.get('model',DEFAULT_CLAUDE_MODEL)
-            timeout=body.get('timeout',60)
-            if not isinstance(model_name,str) or not isinstance(timeout,int) or not 1<=timeout<=120:
-                self.send_json({'ok':False,'message':'Invalid model or timeout.'},400)
-                return
-            try:
-                decision=llm_v2_policy.decide(session.environment,model=ClaudeModel(model=model_name,timeout=timeout))
-            except ModelError as exc:
-                self.send_json({'ok':False,'recoverable':True,'message':'Model error: '+str(exc)},502)
-                return
-            except (ValueError,KeyError) as exc:
-                self.send_json({'ok':False,'message':'Invalid model decision: '+str(exc)},400)
-                return
-            summary={k:decision[k] for k in ('action','decisionSource','strategies','proposedStrategies',
-                'rationale','expectation','explanationSource','discardedExplanation','goalClaims','claimVerification','goalSummary','strategyVerification','missingMeasurement','tag','model','durationMs','modelCalls','costUsd','candidateCount',
-                'reachableActionCount','caseRefsFetched','actionDetailsFetched','stateFingerprint','timing')}
-            if body.get('commit') is True:
-                result=commit_llm_v2_decision(session,decision,body['expectedStep'])
-                self.send_json(dict(result,decision=summary) if result.get('ok') else result)
-                return
-            self.send_json({'ok':True,'decision':summary,'step':session.index})
         elif path=='/api/game-preview':
             session=SESSIONS.get(body.get('sessionId')) if isinstance(body.get('sessionId'),str) else None
             if session is None:

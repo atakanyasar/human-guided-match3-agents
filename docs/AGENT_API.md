@@ -220,7 +220,7 @@ keys plus `projection`. Nothing is sampled: a propeller or light-ball effect
 returns `supported: false` with a `missingInput`. No policy calls this sensor;
 only the training-time Tool Author does.
 
-Four projections answer different questions and stay separate:
+Six projections answer different questions and stay separate:
 
 | Module | Runs | Stops at | Used by |
 | --- | --- | --- | --- |
@@ -228,8 +228,10 @@ Four projections answer different questions and stay separate:
 | `first_wave.geometry` | the engine `step()`; propellers hit only their neighbours | the first fall | `first_wave_geometry` |
 | `visible_fall.replay` | the engine `step()` | settled board; unsupported on any propeller or light ball | `known_gravity.py`, `color_setup.py` |
 | `goal_effects.measure` | the engine `step()` | the first wave if a target is random or a curtain is closed, else the settled board | `goal_effect` |
+| `tactical.measure` | the engine `step()`, once per possible target of a single propeller draw | settled board; unsupported on a closed curtain and random rocket conversions | `tactical_evidence` |
+| `post_fall.measure` | the engine `step()`, then once per way to fire a created rocket/TNT | settled board, then the first wave of each way to fire; unsupported on any random target or conversion and on a closed curtain | `post_fall_facts` |
 
-The last two share `visible_fall.unknown_future_copy`: refills never match, and a random
+The last four share `visible_fall.unknown_future_copy`: refills never match, and a random
 draw raises `UnknownDraw` instead of being sampled. Build a new engine-backed sensor on it
 and expose it through `Match3Features`.
 
@@ -271,6 +273,41 @@ without being removed, and a removed blocker may not be a goal.
 | `uncertainty` | — | `unknown-refill` always; also `random-target`, `random-conversion` or `hidden-curtain-cells`. |
 
 An illegal action raises `ValueError`. The live game and its RNG are not changed.
+
+### What a move opens, keeps, breaks and risks (`tactical_evidence`)
+
+`Match3Features.tactical_evidence(action, full=True)` (`tactical.py`, contract
+`tactical-v1`) runs this one move and compares the board before and after the
+known fall. It plays no follow-up turn and never reads the game's RNG.
+
+| Field | Certainty | Meaning |
+| --- | --- | --- |
+| `specials` | every outcome | `creates` (`source`: the `move` itself or a known `cascade`), `keeps` (`at` is null when the landing cell depends on the target), `uses`. `atRisk` survives only some targets. |
+| `shapes.opens` / `breaks` | every outcome | XX.XX lines of one colour. `status`: `ready` (a visible tile beside the gap), `refill` (only if an unknown refill at `needsAt` has the colour), `needsTile` (a tile must still be brought to `needsAt`). `movesNeeded`: fewest later moves until the light ball has been fired. |
+| `randomTargets` | complete distribution | With ONE propeller draw the engine runs once per possible target (at most 40). `creditIn` counts the targets that earn a goal, `expected` is the mean, `units` the range, `outcomes` at most 12 targets. `expectedIs: minimum`: a chained second propeller adds an unmeasured hit in some outcomes. More draws or targets: `not-enumerated`. |
+| `blastOnlyGoals` | per outcome | Goals that matches cannot damage (stone, chain) and that stay open, with the best visible `means` next: `ready`, `creation`, `chance` or `none`. Combinations of two specials are not examined, so `none` means "not found". |
+
+`full=False` runs one step and leaves out the target runs and `blastOnlyGoals`. Real
+refills can add matches, so `keeps` and `ready` describe visible tiles only.
+
+### The board after the fall, and what a created special hits (`post_fall_facts`)
+
+`Match3Features.post_fall_facts(action)` (`post_fall.py`, contract `post-fall-v1`)
+gives the goals, obstacles and specials on the board after this move's known fall.
+LLM v2 offers it to authored detectors as `context["postFall"]`. It is computed
+during play only for an approved detector whose source names `postFall`; none does now.
+
+| Field | Meaning |
+| --- | --- |
+| `movesAfter`, `goals` | Moves left after this move, and each open goal with `remaining`. |
+| `obstacles` | Per type: whether it counts for an open `goal`, and `cells` as `[row, column, layers]`. |
+| `specials` | `type`, `at`, `from`, and `source`: `kept`, `move` or `cascade`. |
+| `specials[].activations` | Only for a rocket/TNT that this move made, if a move and a goal remain: each way to fire it next turn (tap, or one legal swap) with `firesAt`, `certainty`, `goalUnits` and the typed `hits`. At most 3 specials; `unmeasuredSpecials` counts the rest. |
+
+A random target, a random conversion or a closed curtain gives `supported: false` with
+a `missingInput`. Combinations of two specials are not fired. Refills are unknown and can
+change the board first. An illegal action raises `ValueError`. The live game and its RNG
+are not changed.
 
 V2.2 owns `human_v2_2/policy.py`, `parameters.json` and `patterns/`. Register new
 pure detectors through `patterns.PATTERNS`, then add their version-owned weights.

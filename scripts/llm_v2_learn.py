@@ -113,14 +113,12 @@ failure or interruption: finished stages and finished case reviews are reused,
 so no model call is repeated.
 """
 import argparse
-from contextlib import contextmanager
 import copy
 from datetime import datetime, timezone
 import difflib
 from functools import partial
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -133,8 +131,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'backend'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-from match3 import Match3, canonical_action  # noqa: E402
-from agents.match3.llm_v2 import claims, plugins, policy, tools, verifiers  # noqa: E402
+from match3 import Match3  # noqa: E402
+from agents.match3.llm_v2 import claims, detectors as detector_surface, policy, tools, verifiers  # noqa: E402
 from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
 from agents.match3.llm_v2.cases import CaseStore  # noqa: E402
 from agents.match3.llm_v2.strategies import StrategyStore  # noqa: E402
@@ -146,14 +144,16 @@ import llm_v2_strategy_generator as generator  # noqa: E402
 import llm_v2_tool_author as tool_author  # noqa: E402
 import llm_v2_tool_spec as tool_spec  # noqa: E402
 import llm_v2_training as training  # noqa: E402
+# Run state shared with ingestion and discovery (re-exported under the earlier names).
+from llm_v2_run import (BudgetedModel, DEFAULTS, Run, RunError, SCHEMA_VERSION, STAGES, check_identity,  # noqa: E402,F401
+                        code_identity, copy_parent_memory, run_lock, abs_path as _abs, action_key as _key,
+                        elapsed_ms as _ms, file_lock as _file_lock, model_spec as _model_spec,
+                        read_json as _read_json, rel as _rel, setting as _setting, sha as _sha, utc as _utc,
+                        write_json as _write_json)
 
 RUNS_ROOT = ROOT / 'output' / 'llm-v2-learning'
 SERIES_DIR = 'series'
-DEFAULTS = {'exploreFraction': 0.5, 'exploreSeed': None, 'riskMoves': 3, 'heldOutLog': None,
-            'minFocusedHeldOut': 2, 'pairedRollouts': 4, 'minPairedEffect': 0.5, 'pendingHeldOut': 2}
 MAX_PENDING_ATTEMPTS = 3  # inconclusive comparisons on new states before a pending edit is retired
-SCHEMA_VERSION = 1
-STAGES = ('source', 'select', 'review', 'candidates', 'author', 'validate', 'activate')
 REVIEW_MODEL = paired.REVIEW_MODEL
 REVIEW_EFFORT = paired.REVIEW_EFFORT
 REVIEW_MODE = 'paired'
@@ -188,195 +188,7 @@ LEARNING_TASK = (
 )
 
 
-def _utc():
-    return datetime.now(timezone.utc).isoformat(timespec='seconds')
-
-
-def _ms(started):
-    return round((time.monotonic() - started) * 1000)
-
-
-_sha = paired.sha_file
-_write_json = paired.write_json  # atomic (temp file + replace): a crash never leaves half a record
-_read_json = paired.read_json
-
-
-def _key(action):
-    return json.dumps(canonical_action(action), sort_keys=True)
-
-
-def _rel(path):
-    path = Path(path).resolve()
-    try:
-        return str(path.relative_to(ROOT))
-    except ValueError:
-        return str(path)
-
-
-def _abs(path):
-    path = Path(path)
-    return path if path.is_absolute() else ROOT / path
-
-
-# --- run state ---------------------------------------------------------------------
-
-class RunError(RuntimeError):
-    """A stage failed; the run is marked failed and can be resumed."""
-
-
-class Run:
-    """``run.json`` (status, settings, stages, budgets, calls, errors) + events."""
-
-    def __init__(self, root):
-        self.root = Path(root)
-        self.data = _read_json(self.root / 'run.json')
-        if self.data is None:
-            raise RunError(f'No learning run at {self.root}.')
-
-    @classmethod
-    def create(cls, root, settings, stages=STAGES):
-        root = Path(root)
-        root.mkdir(parents=True, exist_ok=False)
-        data = {'schemaVersion': SCHEMA_VERSION, 'runId': root.name, 'status': 'created',
-                'createdUtc': _utc(), 'updatedUtc': _utc(), 'policyId': policy.POLICY_ID,
-                'settings': settings, 'activeMemory': None,
-                'stages': {name: {'status': 'pending'} for name in stages},
-                'budgets': {pool: {'limit': limit, 'used': 0} for pool, limit in settings['budgets'].items()},
-                'calls': [], 'errors': [], 'summary': {}}
-        _write_json(root / 'run.json', data)
-        return cls(root)
-
-    def save(self):
-        self.data['updatedUtc'] = _utc()
-        _write_json(self.root / 'run.json', self.data)
-
-    def event(self, kind, message, **fields):
-        record = {'utc': _utc(), 'kind': kind, 'message': message, **fields}
-        with (self.root / 'events.jsonl').open('a', encoding='utf8') as stream:
-            stream.write(json.dumps(record, default=str) + '\n')
-        print(f'[{kind}] {message}', flush=True)
-
-    def done(self, stage):
-        return self.data['stages'][stage]['status'] == 'done'
-
-    @contextmanager
-    def stage(self, name):
-        entry = self.data['stages'][name]
-        entry.update(status='running', startedUtc=_utc(), attempts=entry.get('attempts', 0) + 1)
-        entry.pop('error', None)
-        self.data['status'] = 'running'
-        self.data['currentStage'] = name
-        self.save()
-        self.event('stage-start', f'{name} started', stage=name)
-        started = time.monotonic()
-        try:
-            yield entry
-        except BaseException as exc:
-            message = f'{type(exc).__name__}: {exc}'
-            entry.update(status='failed', finishedUtc=_utc(), durationMs=_ms(started), error=message)
-            self.data['status'] = 'interrupted' if isinstance(exc, KeyboardInterrupt) else 'failed'
-            self.data['errors'].append({'utc': _utc(), 'stage': name, 'error': message,
-                                        'traceback': traceback.format_exc()[-4000:]})
-            self.save()
-            self.event('stage-failed', f'{name} failed: {message}', stage=name)
-            raise
-        entry.update(status='done', finishedUtc=_utc(), durationMs=_ms(started))
-        self.save()
-        self.event('stage-done', f'{name} done in {entry["durationMs"]} ms', stage=name,
-                   summary=entry.get('summary'))
-
-    def path(self, *parts):
-        return self.root.joinpath(*parts)
-
-
-@contextmanager
-def _file_lock(lock, label, on_stale=None):
-    """One process per lock file; a stale lock (dead pid) is replaced."""
-    lock = Path(lock)
-    try:
-        handle = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        try:
-            pid = int(lock.read_text().strip() or 0)
-            os.kill(pid, 0)
-            alive = pid > 0
-        except (ValueError, ProcessLookupError, PermissionError, OSError):
-            alive = False
-        if alive:
-            raise RunError(f'{label} is locked by running process {pid}.')
-        lock.unlink(missing_ok=True)
-        if on_stale:
-            on_stale()
-        handle = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    with os.fdopen(handle, 'w') as stream:
-        stream.write(str(os.getpid()))
-    try:
-        yield
-    finally:
-        lock.unlink(missing_ok=True)
-
-
-def run_lock(run):
-    """One process per run directory; a stale lock (dead pid) is replaced."""
-    return _file_lock(run.path('run.lock'), f'Run {run.root.name}',
-                      lambda: run.event('lock', 'Replaced a stale run lock.'))
-
-
-def _setting(run, key):
-    """A run setting, defaulting for runs created before the setting existed."""
-    value = run.data['settings'].get(key)
-    return DEFAULTS[key] if value is None else value
-
-
-class BudgetedModel:
-    """Counts and bounds model calls per pool; every call is timed and recorded."""
-
-    def __init__(self, inner, run, pool, role):
-        self.inner, self.run, self.pool, self.role = inner, run, pool, role
-
-    def config(self):
-        return self.inner.config()
-
-    def remaining(self):
-        """Calls left in this pool, bounded by the series-wide cap when the run is part of a series."""
-        budget = self.run.data['budgets'][self.pool]
-        left = budget['limit'] - budget['used']
-        cap = self.run.data.get('callCap')
-        return left if cap is None else min(left, cap['limit'] - cap['used'])
-
-    def decide(self, prompt_text):
-        budget = self.run.data['budgets'][self.pool]
-        cap = self.run.data.get('callCap')  # series-wide remaining calls, if part of a series
-        if budget['used'] >= budget['limit']:
-            raise ModelError(f'{self.pool} model-call budget exhausted ({budget["limit"]} calls).')
-        if cap is not None and cap['used'] >= cap['limit']:
-            raise ModelError(f'Series model-call cap exhausted ({cap["limit"]} calls for this round).')
-        budget['used'] += 1
-        if cap is not None:
-            cap['used'] += 1
-        call = {'utc': _utc(), 'pool': self.pool, 'role': self.role, 'model': self.config().get('model'),
-                'effort': self.config().get('effort'), 'promptChars': len(prompt_text)}
-        started = time.monotonic()
-        try:
-            completion = self.inner.decide(prompt_text)
-            call.update(ok=True, durationMs=completion.get('durationMs'), costUsd=completion.get('costUsd'))
-            return completion
-        except ModelError as exc:
-            call.update(ok=False, error=str(exc)[:400])
-            raise
-        except Exception as exc:  # noqa: BLE001 — recorded, then re-raised
-            call.update(ok=False, error=f'{type(exc).__name__}: {exc}'[:400])
-            raise
-        finally:
-            call.setdefault('durationMs', _ms(started))
-            call['wallMs'] = _ms(started)
-            self.run.data['calls'].append(call)
-            self.run.save()
-
-
-def _model_spec(model, effort, timeout):
-    return {'model': model, 'effort': effort, 'timeoutSeconds': timeout}
-
+# --- models ------------------------------------------------------------------------
 
 def make_models(settings):
     """Real CLI adapters (or the offline fakes) for each role (``arms``/``author`` only when configured)."""
@@ -446,18 +258,6 @@ def held_out_log_source(settings, previous, log_dir=None):
     return {'gameLog': _rel(held_dir), 'files': held_hashes, 'steps': len(held_files),
             'level': held_config.get('level'), 'seed': held_config.get('seed'),
             'gameStatus': held_summary.get('status')}
-
-
-def copy_parent_memory(run, parent_info):
-    """``memory/v000``: an exact copy of the parent memory, active until a version is adopted."""
-    v0 = run.path('memory', 'v000')
-    if not v0.exists():
-        v0.mkdir(parents=True)
-        shutil.copyfile(parent_info['strategiesPath'], v0 / 'strategies.json')
-        shutil.copyfile(parent_info['casesPath'], v0 / 'cases.json')
-        _write_json(v0 / 'meta.json', {'version': 'v000', 'status': 'parent-copy', 'createdUtc': _utc(),
-                                       'parent': parent_info, 'note': 'Exact copy of the parent memory.'})
-    run.data['activeMemory'] = run.data['activeMemory'] or 'v000'
 
 
 def stage_source(run, models):
@@ -1212,7 +1012,7 @@ def _author_one(run, candidate, *, settings, selection, candidates, known, autho
     record['contexts'] = [{'id': c['id'], 'role': c['role'], 'action': c['action'],
                            'supported': c['context'].get('supported'), 'reason': c['context'].get('reason')}
                           for c in contexts]
-    if decision is None or not decision['context'].get('supported'):
+    if decision is None or not detector_surface.runs_on(decision['context']):
         why = (decision or {}).get('context', {}).get('reason') or 'no reviewed move'
         return finish('skipped-unsupported-context', f'The reviewed move\'s structural context is unsupported ({why}); '
                       'there is no exact decision evidence to author from.',
@@ -1255,15 +1055,14 @@ def _author_one(run, candidate, *, settings, selection, candidates, known, autho
                       missingInputs=[{'input': m, 'matched': '', 'why': 'reported by the Tool Author'}
                                      for m in parsed['missingInputs']] or record['missingInputs'])
     source = parsed['source']
-    reasons = plugins.ast_gate(source)
+    fields, reasons = tool_author.gated_source_fields(source)
     (directory / 'generated_source.txt').write_text(source, encoding='utf8')
     _write_json(directory / 'fixtures.json', parsed['fixtures'])
     record.update(parsed={k: parsed[k] for k in ('name', 'description', 'applicability')},
-                  source={'file': 'generated_source.txt', 'chars': len(source)},
-                  sourceFingerprint=plugins.source_fingerprint(source),
-                  gate={'passed': not reasons, 'reasons': reasons},
                   fixtures=[{k: f.get(k) for k in ('name', 'role', 'expectCount', 'contextRef')}
-                            for f in parsed['fixtures']], **tool_author.runtime_dependency(parsed['fixtures']))
+                            for f in parsed['fixtures']],
+                  **fields, **tool_author.runtime_dependency(parsed['fixtures'],
+                                                             reads_post_fall=fields['readsPostFall']))
     if reasons:
         return finish('gate-rejected', 'Generated source REJECTED by the AST gate: ' + '; '.join(reasons))
     return finish('authored', 'Gated source and fixtures saved for human review; not executed or promoted.',
@@ -2087,12 +1886,13 @@ def stage_activate(run):
 
 # --- orchestration -----------------------------------------------------------------
 
-def run_pipeline(run, models=None, *, stop_before=None):
+def run_pipeline(run, models=None, *, stop_before=None, allow_code_change=False):
     """Run every unfinished stage; ``stop_before`` pauses the run there (``--resume`` continues)."""
     models = models or make_models(run.data['settings'])
     with run_lock(run):
-        run.data.setdefault('modelsUsed', []).append({'utc': _utc(), **{role: m.config() for role, m in models.items()}})
         run.data['stages'].setdefault('author', {'status': 'pending'})  # runs created before the Tool Author
+        run.check_identity(allow=allow_code_change)
+        run.data.setdefault('modelsUsed', []).append({'utc': _utc(), **{role: m.config() for role, m in models.items()}})
         steps = (('source', lambda: stage_source(run, models)), ('select', lambda: stage_select(run)),
                  ('review', lambda: stage_review(run, models)), ('candidates', lambda: stage_candidates(run)),
                  ('author', lambda: stage_author(run, models)),
@@ -2241,7 +2041,7 @@ def create_series(args, name=None):
     cap = args.max_series_calls if args.max_series_calls is not None else per_round * args.rounds
     series_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + (f'-{name}' if name else '')
     data = {'schemaVersion': 1, 'seriesId': series_id, 'status': 'created', 'createdUtc': _utc(),
-            'updatedUtc': _utc(), 'settings': {'rounds': args.rounds, 'seeds': seeds, 'level': args.level,
+            'updatedUtc': _utc(), 'identity': code_identity(), 'settings': {'rounds': args.rounds, 'seeds': seeds, 'level': args.level,
                                                'initialParentMemory': template['parentMemory'] or 'baseline',
                                                'maxSeriesCalls': cap, 'perRoundBudgets': template['budgets'],
                                                'roundTemplate': template},
@@ -2268,12 +2068,15 @@ def _round_record(entry, run):
                  gameStatus=(_read_json(run.path('source.json')) or {}).get('gameStatus'), finishedUtc=_utc())
 
 
-def run_series(path, models=None):
+def run_series(path, models=None, *, allow_code_change=False):
     """Run (or resume) every round; round k's parent memory is round k-1's run."""
     path = Path(path)
     with _file_lock(path.with_suffix('.lock'), f'Series {path.stem}'):
         data = _read_json(path)
         settings = data['settings']
+        if sum(r['status'] == 'completed' for r in data['rounds']) < settings['rounds']:
+            check_identity(data, lambda kind, message: print(f'[{kind}] {message}', flush=True),
+                           allow=allow_code_change)  # rounds of one series must come from the same code
         data.update(status='running', stopReason=None)
         _save_series(path, data)
         for number in range(1, settings['rounds'] + 1):
@@ -2310,7 +2113,7 @@ def run_series(path, models=None):
                 run.event('resume', f'Series {data["seriesId"]} resumes round {number}.')
                 entry['status'] = 'running'
             try:
-                run_pipeline(run, models)
+                run_pipeline(run, models, allow_code_change=allow_code_change)
             except (RunError, ModelError, ValueError, OSError, KeyboardInterrupt) as exc:
                 entry.update(status='interrupted' if isinstance(exc, KeyboardInterrupt) else 'failed',
                              error=f'{type(exc).__name__}: {exc}')
@@ -2337,6 +2140,9 @@ def build_parser():
     source.add_argument('--resume', metavar='RUN', help='Resume a run directory (or run id) after failure/interruption.')
     source.add_argument('--resume-series', metavar='SERIES', help='Resume a multi-round series by id or file.')
     source.add_argument('--list', action='store_true', help='List learning runs and series.')
+    parser.add_argument('--allow-code-change', action='store_true',
+                        help='Resume although code, tools or parameters changed since the run started (recorded in the '
+                             'run; its stages then mix results of both versions).')
     parser.add_argument('--run-name', help='Optional suffix for the run id (lowercase letters, digits, dashes).')
     parser.add_argument('--parent-memory', help='"baseline", a memory version dir, or a previous learning run '
                                                 '(default: the memory recorded in the game log, else baseline).')
@@ -2433,7 +2239,7 @@ def main(argv=None, models=None):
             path = series_path(args.resume_series)
         except RunError as exc:
             parser.error(str(exc))
-        return _series_main(path, models)
+        return _series_main(path, models, allow_code_change=args.allow_code_change)
     if args.resume:
         root = Path(args.resume)
         root = root if root.exists() else RUNS_ROOT / args.resume
@@ -2489,7 +2295,7 @@ def main(argv=None, models=None):
         run.event('create', f'Created run {run_id}: {"play then learn" if args.play else settings["gameLog"]}; '
                             f'budgets {settings["budgets"]}.')
     try:
-        run_pipeline(run, models)
+        run_pipeline(run, models, allow_code_change=args.allow_code_change)
     except (RunError, ModelError, ValueError, OSError, KeyboardInterrupt) as exc:
         print(f'Run {run.root.name} stopped: {exc}\nResume with: python3 scripts/llm_v2_learn.py --resume '
               f'{_rel(run.root)}', file=sys.stderr)
@@ -2500,9 +2306,9 @@ def main(argv=None, models=None):
     return run
 
 
-def _series_main(path, models):
+def _series_main(path, models, *, allow_code_change=False):
     try:
-        data = run_series(path, models)
+        data = run_series(path, models, allow_code_change=allow_code_change)
     except (RunError, ModelError, ValueError, OSError, KeyboardInterrupt) as exc:
         print(f'Series {Path(path).stem} stopped: {exc}\nResume with: python3 scripts/llm_v2_learn.py '
               f'--resume-series {Path(path).stem}', file=sys.stderr)

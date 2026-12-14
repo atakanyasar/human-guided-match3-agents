@@ -26,9 +26,9 @@ decision model already sees, with and without strategy memory:
             ``memory``     the active strategy memory (cases from the same
                            episode excluded; strategies linked to a case of this
                            very decision excluded).
-          Neither arm sees the other's output. The V2 prompt explains strategies
-          and tools add rule verdicts (``prepareVsImmediate``,
-          ``reviewFinishNow``, the score-ordered shortlist), so BOTH arms use
+          Neither arm sees the other's output. The V2 prompt explains strategies,
+          and the internal tools hold rule verdicts and a score order that no
+          player sees (``tools.VERDICT_KEYS``), so BOTH arms use
           one shared neutral task text and hint-free factual views; only the
           ``STRATEGY_MEMORY`` field differs. Both answers are persisted before a
           third synthesis call reveals the human action, original reason,
@@ -1178,9 +1178,12 @@ def make_models(settings):
     return out
 
 
-def run_pipeline(run, models=None):
+def run_pipeline(run, models=None, *, allow_code_change=False):
     models = models or make_models(run.data['settings'])
     with learn.run_lock(run):
+        # A finished run is only rendered again (a disabled author stage stays pending for ever).
+        if not all(run.done(s) for s in ('select', 'cases', *(['author'] if author_configured(run) else []))):
+            run.check_identity(allow=allow_code_change)
         if not run.done('select'):
             with run.stage('select'):
                 stage_select(run)
@@ -1339,6 +1342,8 @@ def build_parser():
     p.add_argument('--fake', action='store_true', help='Offline deterministic models (pipeline check only).')
     p.add_argument('--list-pool', action='store_true', help='Print the eligible pool and reason types; no calls.')
     p.add_argument('--resume', help='Resume a discovery run (directory or run id).')
+    p.add_argument('--allow-code-change', action='store_true',
+                   help='Resume although code, tools or parameters changed since the run started (recorded).')
     p.add_argument('--retry-invalid', action='store_true', help='On resume, also retry invalid model answers.')
     return p
 
@@ -1421,7 +1426,7 @@ def main(argv=None, models=None):
         run = learn.Run.create(DISCOVERY_ROOT / run_id, settings, stages=STAGES)
         run.event('create', f'Created discovery run {run_id}; budgets {settings["budgets"]}.')
     try:
-        run_pipeline(run, models)
+        run_pipeline(run, models, allow_code_change=args.allow_code_change)
     except (learn.RunError, ModelError, ValueError, OSError, KeyboardInterrupt) as exc:
         print(f'Discovery run {run.root.name} stopped: {exc}\nResume with: python3 scripts/llm_v2_discover.py '
               f'--resume {learn._rel(run.root)}', file=sys.stderr)

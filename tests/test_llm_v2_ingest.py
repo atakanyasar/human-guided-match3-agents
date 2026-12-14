@@ -509,6 +509,57 @@ class PendingEdits(IngestBase):
         self.assertEqual((run.data['activeMemory'], model.prompts), ('v000', []))
 
 
+class HumanEvidenceIdentity(IngestBase):
+    """Human cases are deduplicated by decision or lesson; held-out and self-play states by board."""
+
+    def self_play_parent(self):
+        """A memory run that reviewed the training board, and the first held-out board, in self-play only."""
+        root = Path(self.runs.name) / 'self-play-parent'
+        learn._save_memory(root / 'memory' / 'v001', *memory_module.load(None))
+        (root / 'run.json').write_text(json.dumps({
+            'runId': root.name, 'status': 'completed', 'activeMemory': 'v001', 'settings': {'parentMemory': 'baseline'}}))
+        (root / 'selection.json').write_text(json.dumps({'steps': [
+            {'step': number, 'status': 'training', 'decisionType': board['kind'], 'decisionSource': 'llm',
+             'signals': [{'kind': 'low-progress', 'severity': 1, 'detail': 'No goal progress.'}],
+             'boardFingerprint': self.fingerprint(board)}
+            for number, board in enumerate((self.train, self.first[0]))]}))
+        return root / 'memory' / 'v001'
+
+    def fingerprint(self, board):
+        return policy.board_fingerprint(states.from_episode(board['episode'], STEP, root=self.episodes).env)
+
+    def test_human_reason_is_ingested_after_self_play_but_only_once(self):
+        parent, model = self.self_play_parent(), RuleFollower(self.boards)
+        run = self.go(model, '--parent-memory', str(parent), boards=self.first[:1])
+        selection = json.loads(run.path('selection.json').read_text())
+        self.assertIn(self.fingerprint(self.train), selection['priorExposure']['reviewedBoards'])
+        self.assertEqual(selection['priorExposure']['humanEvidence'], {'decisions': [], 'fingerprints': []})
+        self.assertEqual((selection['training'], run.data['activation']['registeredStrategies']), ([1], [RULE_ID]))
+        [held] = selection['heldOutSteps']
+        self.assertEqual(held['status'], 'rejected', 'a board reviewed in self-play is never a held-out state')
+
+        with self.assertRaisesRegex(learn.RunError, 'already learned from this recorded human decision'):
+            self.go(model, '--parent-memory', str(run.root))
+        self.assertEqual(model.prompts, [])
+
+    def test_same_lesson_from_another_episode_is_a_duplicate_and_a_new_reason_is_not(self):
+        run = self.go(RuleFollower(self.boards))
+        evidence = explore.prior_exposure(str(run.root))['humanEvidence']
+        self.assertEqual(evidence['decisions'], [f'{self.train["episode"]}:{STEP}'])
+        target = states.from_episode(self.train['episode'], STEP, root=self.episodes)
+        board = policy.board_fingerprint(target.env)
+        self.assertEqual(evidence['fingerprints'], [explore.human_fingerprint(board, target.recorded, REASON)])
+
+        source = json.loads(run.path('source.json').read_text())
+        copied = {'decisions': [], 'fingerprints': evidence['fingerprints']}  # as if recorded in another episode
+        [row] = ingest._training_rows(run, source, copied)
+        self.assertEqual(row['status'], 'already-reviewed')
+        self.assertIn('same human move and reason', row['reason'])
+        other = {'decisions': [], 'fingerprints': [explore.human_fingerprint(board, target.recorded, 'Another reason.')]}
+        [row] = ingest._training_rows(run, source, other)
+        self.assertEqual(row['status'], 'training')
+
+
 class ExcludedLevel(IngestBase):
     def test_excluded_level_is_neither_trained_on_nor_held_out_unless_included(self):
         with patch.object(states, 'DEFAULT_EXCLUDED_LEVELS', (LEVEL,)):

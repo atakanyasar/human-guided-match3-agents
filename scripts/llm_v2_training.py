@@ -44,12 +44,14 @@ version-neutral shared modules only.
                  Explicit handoff of a learning-run Tool Author result: re-gate,
                  check the fingerprint and stage it with its FIXTURES (not run).
   --validate NAME  AST-gate the WHOLE proposal file before importing it, check
-                 GENERATED_SOURCE equals the executed detect(), run the
-                 proposal's FIXTURES and structural invariants on real contexts,
+                 GENERATED_SOURCE equals the executed detect() and helpers, run the
+                 proposal's FIXTURES and structural invariants on real contexts
+                 (the full structural ones AND those detectors get during play),
                  and write a validation record pinned to the source fingerprint.
   --promote NAME --weight-key KEY --yes
                  Reviewed promotion; requires a passing validation record for
-                 the exact current source fingerprint.
+                 the exact current source fingerprint that fired during play at
+                 least once (--allow-inactive overrides the last condition).
 """
 import argparse
 import ast
@@ -66,7 +68,8 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 from match3 import Match3, canonical_action  # noqa: E402
 from agents.match3.helpers import Match3Features  # noqa: E402
-from agents.match3.llm_v2 import claims, policy, tools, plugins, prompt as prompt_module, verifiers  # noqa: E402
+from agents.match3.llm_v2 import claims, detectors as detector_surface, policy, tools, plugins  # noqa: E402
+from agents.match3.llm_v2 import prompt as prompt_module, verifiers  # noqa: E402
 from agents.match3.llm_v2 import cases as cases_module  # noqa: E402
 from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
 from agents.match3.llm_v2.strategies import StrategyStore, CASE_TAGS  # noqa: E402
@@ -115,8 +118,9 @@ class FakeDecisionModel:
     """Deterministic offline stand-in for both stages.
 
     Decision prompts: on the first round (budget left, nothing retrieved) it
-    requests details for the first two shortlisted actions and the first offered
-    case, then picks the first shortlisted action citing offered strategies.
+    requests details for its first two actions and the first offered case, then
+    picks its first action citing offered strategies. On the agent prompt it orders
+    the actions by finishes, contacts and cleared tiles; on the arm prompt by id.
     Review prompts: it echoes the evidence-derived analysis it was given.
     """
 
@@ -146,16 +150,20 @@ class FakeDecisionModel:
                                               'memoryEffect': 'unclear'}},
                              missedOpportunities=[])
             return self._reply(json.dumps(reply))
-        # Agent prompt (SHORTLIST/STRATEGIES) or the shared neutral arm prompt (ACTIONS/STRATEGY_MEMORY).
+        # Agent prompt (STRATEGIES) or the shared neutral arm prompt (STRATEGY_MEMORY).
         memory = payload.get('STRATEGIES', payload.get('STRATEGY_MEMORY')) or []
-        shortlist = [s['actionId'] for s in payload.get('SHORTLIST', [])] or [payload['ACTIONS'][0]['actionId']]
+        actions = payload['ACTIONS']
+        if 'STRATEGIES' in payload:  # the prompt ranks nothing, so the fake compares the facts itself
+            actions = sorted(actions, key=lambda a: (-a.get('finishes', 0), -a.get('contacts', 0), -a['cleared'],
+                                                     a['actionId']))
+        ids = [a['actionId'] for a in actions]
         offered = [r['id'] for s in memory for r in s.get('caseRefs', [])]
         if self.retrieve and payload['RETRIEVAL']['remainingRounds'] > 0 and 'RETRIEVED' not in payload:
-            return self._reply(json.dumps({'request': {'actions': shortlist[:2], 'cases': offered[:1]}}))
+            return self._reply(json.dumps({'request': {'actions': ids[:2], 'cases': offered[:1]}}))
         strategies = [s['id'] for s in memory][:2]
         return self._reply(json.dumps({
-            'actionId': shortlist[0], 'strategies': strategies,
-            'rationale': 'Offline fake: first shortlisted action by evidence.',
+            'actionId': ids[0], 'strategies': strategies,
+            'rationale': 'Offline fake: first action by its own order.',
             'expectation': {'observable': 'see rocketPlan', 'conditions': 'refill keeps the run'}}))
 
 
@@ -180,18 +188,22 @@ def _generated_source(tree):
     return None
 
 
-def gated_proposal(name):
-    """Read and AST-gate the WHOLE proposal file BEFORE importing it.
+def _bound_names(node):
+    """Names a top-level statement defines (an assignment can also bind through ``:=``)."""
+    if isinstance(node, ast.FunctionDef):
+        return {node.name}
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
 
-    Also requires a literal ``GENERATED_SOURCE`` whose own gate passes and whose
-    ``detect`` is structurally identical to the module-level ``detect`` that will
-    execute, so the frozen text is exactly the code that was validated.
-    Returns ``(module, generated_source)``.
+
+def _checked_source(text):
+    """``GENERATED_SOURCE`` of a proposal file's text; raises SystemExit unless that is the code that would run.
+
+    The whole file must pass ``ast_gate``, and the generated text the stricter
+    ``authored_gate``. Every function in the file, and every statement that binds a
+    name the generated text defines (``detect``, helpers, constants), must be
+    structurally identical to the generated one, so a helper cannot differ between
+    the validated module and the frozen text. Nothing is imported here.
     """
-    path = _proposal_path(name)
-    if not path.exists():
-        raise SystemExit(f'No staged proposal named {name!r} at {path}.')
-    text = path.read_text(encoding='utf8')
     reasons = plugins.ast_gate(text)
     if reasons:
         raise SystemExit('Proposal file fails the AST gate (not imported): ' + '; '.join(reasons))
@@ -199,13 +211,34 @@ def gated_proposal(name):
     generated = _generated_source(tree)
     if generated is None:
         raise SystemExit('Proposal must define GENERATED_SOURCE as a string literal.')
-    reasons = plugins.ast_gate(generated)
+    reasons = plugins.authored_gate(generated)
     if reasons:
         raise SystemExit('GENERATED_SOURCE fails the AST gate: ' + '; '.join(reasons))
-    executed = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'detect']
-    frozen = [n for n in ast.parse(generated).body if isinstance(n, ast.FunctionDef) and n.name == 'detect']
-    if len(executed) != 1 or len(frozen) != 1 or ast.dump(executed[0]) != ast.dump(frozen[0]):
-        raise SystemExit('The module-level detect() differs from GENERATED_SOURCE; refusing to run it.')
+    for node in tree.body:
+        plain = (isinstance(node, ast.FunctionDef)
+                 or isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) for t in node.targets)
+                 or isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))
+        if not plain:
+            raise SystemExit(f'Proposal file has a top-level {type(node).__name__}; only functions and plain '
+                             'assignments are allowed (not imported).')
+    frozen = [n for n in ast.parse(generated).body if not isinstance(n, ast.Expr)]
+    names = set().union(*(_bound_names(n) for n in frozen))
+    executed = [n for n in tree.body if isinstance(n, ast.FunctionDef) or names & _bound_names(n)]
+    if [ast.dump(n) for n in executed] != [ast.dump(n) for n in frozen]:
+        raise SystemExit('The module-level detect(), a helper or a constant differs from GENERATED_SOURCE; refusing '
+                         'to run it.')
+    return generated
+
+
+def gated_proposal(name):
+    """Read and gate the WHOLE proposal file (``_checked_source``) BEFORE importing it.
+
+    Returns ``(module, generated_source)``.
+    """
+    path = _proposal_path(name)
+    if not path.exists():
+        raise SystemExit(f'No staged proposal named {name!r} at {path}.')
+    generated = _checked_source(path.read_text(encoding='utf8'))
     module = importlib.import_module(f'agents.match3.llm_v2.proposals.{name}_proposal')
     if not callable(getattr(module, 'detect', None)):
         raise SystemExit('Proposal must expose a callable detect(context).')
@@ -226,15 +259,25 @@ def draft(name, *, description=None, applicability=None):
 
 # --- validation ------------------------------------------------------------------
 
-def _sample_contexts(limit=400):
+def _sample_contexts(limit=400, *, post_fall=False):
+    """``(level, structural context, play-time context)`` of real legal actions.
+
+    The play-time context is the one ``tools.collect`` gives detectors: most
+    actions have none, and a supported one lists focused opportunities only.
+    ``post_fall`` adds the ``postFall`` facts to both, as play does for a detector that reads them.
+    """
     samples = []
     for level in ('pilot', 'royal-kingdom-69', 'royal-kingdom-48', 'royal-kingdom-64'):
         for seed in range(3):
             env = Match3(level)
             env.reset(f'training-sample:{level}:{seed}')
             sensor = Match3Features(env)
+            focused = tools.runtime_contexts(sensor)
             for action in sensor.legal_actions():
-                samples.append((level, sensor.structural_setup_context(action)))
+                pair = sensor.structural_setup_context(action), tools.runtime_context(focused, action)
+                if post_fall:
+                    pair = tuple(tools.with_post_fall(sensor, action, context) for context in pair)
+                samples.append((level, *pair))
                 if len(samples) >= limit:
                     return samples
     return samples
@@ -287,6 +330,32 @@ def _validation_path(name):
     return PROPOSALS_DIR / f'{name}_validation.json'
 
 
+def _check_contexts(detect, samples):
+    """Run ``detect`` on ``(level, context)`` samples: counts and violations of shape, purity or invariants."""
+    out = {'contexts': 0, 'supported': 0, 'opportunities': 0, 'opportunitiesByLevel': {}, 'violations': []}
+    for level, context in samples:
+        out['contexts'] += 1
+        out['supported'] += detector_surface.runs_on(context)
+        snapshot = json.dumps(context, sort_keys=True, default=str)
+        try:
+            result = detect(context)
+        except Exception as exc:  # noqa: BLE001
+            out['violations'].append({'level': level, 'error': f'raised {exc!r}'})
+            continue
+        if json.dumps(context, sort_keys=True, default=str) != snapshot:
+            out['violations'].append({'level': level, 'error': 'mutated its input context'})
+        errors = _shape_errors(result)
+        if not errors:
+            for item in result:
+                errors += _invariant_errors(context, item)
+        if errors:
+            out['violations'].append({'level': level, 'error': sorted(set(errors))})
+        count = len(result) if isinstance(result, list) else 0
+        out['opportunities'] += count
+        out['opportunitiesByLevel'][level] = out['opportunitiesByLevel'].get(level, 0) + count
+    return out
+
+
 def validate(name, *, sample_limit=400, write=True):
     module, generated = gated_proposal(name)
     detect = module.detect
@@ -303,43 +372,33 @@ def validate(name, *, sample_limit=400, write=True):
         if ok and 'expectDistinctReach' in fixture:
             ok = result[0].get('obstacleReach') == fixture['expectDistinctReach']
         fixtures.append({'name': fixture['name'], 'passed': bool(ok), 'reported': len(result), 'error': error})
-    sampled = supported = fired = 0
-    violations = []
-    per_level = {}
-    for level, context in _sample_contexts(sample_limit):
-        sampled += 1
-        supported += bool(context.get('supported'))
-        snapshot = json.dumps(context, sort_keys=True, default=str)
-        try:
-            result = detect(context)
-        except Exception as exc:  # noqa: BLE001
-            violations.append({'level': level, 'error': f'raised {exc!r}'})
-            continue
-        if json.dumps(context, sort_keys=True, default=str) != snapshot:
-            violations.append({'level': level, 'error': 'mutated its input context'})
-        errors = _shape_errors(result)
-        if not errors:
-            for item in result:
-                errors += _invariant_errors(context, item)
-        if errors:
-            violations.append({'level': level, 'error': sorted(set(errors))})
-        fired += len(result) if isinstance(result, list) else 0
-        per_level[level] = per_level.get(level, 0) + (len(result) if isinstance(result, list) else 0)
+    contexts = _sample_contexts(sample_limit, post_fall=plugins.reads_post_fall(generated))
+    samples = _check_contexts(detect, [(level, structural) for level, structural, _ in contexts])
+    # During play detect() is called on these contexts only (``detectors.runs_on``).
+    runtime = _check_contexts(lambda context: detect(context) if detector_surface.runs_on(context) else [],
+                              [(level, played) for level, _, played in contexts])
+    violations = samples['violations'] + runtime['violations']
     passed = all(f['passed'] for f in fixtures) and not violations and bool(fixtures)
     record = {'name': name, 'sourceFingerprint': fingerprint, 'passed': passed,
               'gate': [], 'fixtures': fixtures,
-              'samples': {'contexts': sampled, 'supported': supported, 'opportunities': fired,
-                          'opportunitiesByLevel': per_level, 'violations': violations[:20]},
+              'samples': {**samples, 'violations': samples['violations'][:20]},
+              'runtimeSamples': {**runtime, 'violations': runtime['violations'][:20], 'toolsVersion': tools.TOOLS_VERSION},
               'validatedUtc': _now(),
-              'note': 'Fixtures + structural invariants on real contexts. Promotion requires passed=true '
-                      'for this exact sourceFingerprint.'}
+              'note': 'Fixtures + structural invariants on real contexts. runtimeSamples uses the contexts detectors '
+                      'get during play. Promotion requires passed=true for this exact sourceFingerprint and at least '
+                      'one play-time opportunity (or --allow-inactive).'}
     if not fixtures:
         record['note'] += ' No FIXTURES defined: validation cannot pass.'
     if write:
         _validation_path(name).write_text(json.dumps(record, indent=2) + '\n', encoding='utf8')
     print(f'Validated {name}: passed={passed} | fixtures '
-          f'{sum(f["passed"] for f in fixtures)}/{len(fixtures)} | {sampled} contexts '
-          f'({supported} supported), {fired} opportunities, {len(violations)} violations | {fingerprint}')
+          f'{sum(f["passed"] for f in fixtures)}/{len(fixtures)} | {samples["contexts"]} contexts '
+          f'({samples["supported"]} supported), {samples["opportunities"]} opportunities | during play: '
+          f'{runtime["supported"]} supported, {runtime["opportunities"]} opportunities | {len(violations)} violations '
+          f'| {fingerprint}')
+    if not runtime['opportunities']:
+        print('WARNING: this detector never fired on a sampled play-time context; promoting it would change nothing '
+              'on these boards.')
     if passed:
         print(f'Promote with --promote {name} --weight-key <key> --yes after reviewing the source.')
     return record
@@ -359,6 +418,14 @@ def promote(name, args):
     if not record or not record.get('passed') or record.get('sourceFingerprint') != fingerprint:
         raise SystemExit(f'No passing validation record for the current source ({fingerprint}). '
                          f'Run --validate {name} first.')
+    runtime = record.get('runtimeSamples')
+    if runtime is None:
+        raise SystemExit(f'The validation record of {name} has no play-time samples (older format). '
+                         f'Run --validate {name} again.')
+    inactive = not runtime['opportunities']
+    if inactive and not getattr(args, 'allow_inactive', False):
+        raise SystemExit(f'{name} never fired on the {runtime["supported"]} supported play-time contexts sampled, so it '
+                         'would probably add nothing during play. Review its inputs, or use --allow-inactive.')
     manifest = plugins.load_manifest()
     if any(entry.get('name') == name for entry in manifest['plugins']):
         raise SystemExit(f'{name} is already in the approved manifest.')
@@ -377,7 +444,10 @@ def promote(name, args):
              'validation': {'validatedUtc': record['validatedUtc'],
                             'fixtures': f"{sum(f['passed'] for f in record['fixtures'])}/{len(record['fixtures'])}",
                             'contexts': record['samples']['contexts'],
-                            'opportunities': record['samples']['opportunities']},
+                            'opportunities': record['samples']['opportunities'],
+                            'runtimeSupported': runtime['supported'],
+                            'runtimeOpportunities': runtime['opportunities'],
+                            **({'allowedInactive': True} if inactive else {})},
              'reviewedBy': args.reviewer or 'unspecified reviewer',
              'promotedUtc': _now()}
     manifest['plugins'].append(entry)
@@ -468,7 +538,7 @@ def generate(name, args, model=None):
     completion = model.decide(prompt)
     parsed = codegen.parse_generation(completion['text'])
     source = parsed['source']
-    gate_reasons = plugins.ast_gate(source)
+    gate_reasons = plugins.authored_gate(source)  # the gate that --validate applies to GENERATED_SOURCE
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     fingerprint = plugins.source_fingerprint(source)
     sidecar = OUTPUT_DIR / f'generate-{name}-{_now()}.json'
@@ -514,7 +584,7 @@ def stage_authored(record_path, *, yes=False, name=None):
     if target.exists():
         raise SystemExit(f'Proposal already staged: {target}.')
     source = (directory / record['source']['file']).read_text(encoding='utf8')
-    reasons = plugins.ast_gate(source)
+    reasons = plugins.authored_gate(source)
     if reasons:
         raise SystemExit('Authored source fails the AST gate: ' + '; '.join(reasons))
     fingerprint = plugins.source_fingerprint(source)
@@ -532,10 +602,11 @@ def stage_authored(record_path, *, yes=False, name=None):
                   'specFingerprint': record.get('specFingerprint'), 'sourceFingerprint': fingerprint,
                   'model': (record.get('model') or {}).get('model'), 'effort': (record.get('model') or {}).get('effort'),
                   'toolSpec': (record.get('spec') or {}).get('toolSpec'),
+                  'helpers': [n.name for n in ast.parse(source).body
+                              if isinstance(n, ast.FunctionDef) and n.name != 'detect'],
                   'runtimeDependency': record.get('runtimeDependency')}
     body = _proposal_body(name, record['parsed'], source, fixtures=fixtures, provenance=provenance)
-    if plugins.ast_gate(body):
-        raise SystemExit('The assembled proposal file fails the AST gate; nothing staged.')
+    _checked_source(body)  # the check --validate repeats; a failure stages nothing
     if not yes:
         print(f'Would stage {target} ({fingerprint}, {len(fixtures)} fixtures). Review the source, then re-run '
               'with --yes.')
@@ -1301,6 +1372,8 @@ def main():
                         help='Earlier one-call review (agent-prompt blind decision) instead of paired arms.')
     parser.add_argument('--fake', action='store_true', help='Use the offline deterministic model (no CLI).')
     parser.add_argument('--weight-key', help='parameters.json weight key for --promote.')
+    parser.add_argument('--allow-inactive', action='store_true',
+                        help='Promote a detector that never fired on the sampled play-time contexts.')
     parser.add_argument('--reviewer', help='Reviewer name recorded on promotion.')
     parser.add_argument('--yes', action='store_true', help='Confirm a reviewed write.')
     parser.add_argument('--model', default=DEFAULT_MODEL, help=f'Claude model (default {DEFAULT_MODEL}).')

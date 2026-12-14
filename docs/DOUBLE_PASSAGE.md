@@ -39,7 +39,8 @@ python3 scripts/play_llm_v2.py --level double-passage --seed double-passage-001 
   --move-limit 32 --max-decisions 32 --memory <learning run directory>
 ```
 
-`--agents llm-v2` in the evaluator is not the live agent: that path never calls a model.
+`--agents llm-v2` in the evaluator is not the live agent: that path never calls a model, and its
+rows are labelled `llm-v2-fallback`.
 
 Compare `status`, moves used and cleared goals: `episodes.jsonl` of the evaluation against
 `summary.json` of the LLM game (`status`, `decisionsMade`, `observation.goals`). If `stopped`

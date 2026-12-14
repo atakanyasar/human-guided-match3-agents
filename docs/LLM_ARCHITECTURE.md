@@ -21,6 +21,8 @@ flowchart LR
     M3[match3.py] --> H[helpers.py<br/>Match3Features]
     H --> PS[pattern_sensors.py<br/>goal_targets.py]
     H --> ES[goal_effects.py<br/>color_setup.py<br/>known_gravity.py] --> VF[visible_fall.py<br/>engine replay, unknown refills]
+    H --> TA[tactical.py] --> VF
+    TA --> PS
     ES -- known_gravity only --> PS
   end
   subgraph Common["llm_common (version-neutral)"]
@@ -57,8 +59,8 @@ flowchart LR
 
 | Item | Current value (source) |
 | --- | --- |
-| Policy id | `llm-strategy-v2.7` (`llm_v2/policy.py`) |
-| Tool surface | `tools-v2.6` (`llm_v2/tools.py`) |
+| Policy id | `llm-strategy-v2.12` (`llm_v2/policy.py`) |
+| Tool surface | `tools-v2.10` (`llm_v2/tools.py`) |
 | Strategy mechanics checks | `visible_gravity_disco` (`llm_v2/verifiers.py`); every other strategy is `unverified` |
 | Active detectors | Six frozen detectors plus the approved `fall_enabled_rocket` plugin (`approved_manifest.json`) |
 | Gameplay model | `claude-haiku-4-5-20251001`, effort `low` (`llm_common/model.py`) |
@@ -89,13 +91,13 @@ sequenceDiagram
   participant L as Claude CLI (Haiku, low)
   C->>P: environment, memory spec, model
   P->>T: evidence on a private copy (Match3Features deep-copies)
-  T-->>P: rows for EVERY legal action, rocketPlan, finish-now comparison, shortlist order
+  T-->>P: rows for EVERY legal action, rocketPlan, internal comparison and candidate order
   P->>S: applicable(evidence), compact_summaries, case one-liners
   S-->>P: strategy summaries + offered case ids
   P->>L: prompt round 0 (TASK + compact JSON payload)
   alt model answers {"request": {...}} and budget remains
     L-->>P: request(actions, cases)
-    P->>T: action_details(legal ids only, <= 4)
+    P->>T: player_details(legal ids only, <= 4)
     P->>S: fetch(offered case ids only, <= 4)
     P->>L: same prompt + RETRIEVED block, remainingRounds 0
   end
@@ -107,12 +109,15 @@ sequenceDiagram
   P-->>C: decision record (prompts, raw texts, retrieval trace, timings, fingerprints)
 ```
 
-**Initial payload** (`prompt.payload`): `RULES`, `GOALS`, `BOARD`, `BEST_FINISH_NOW`, `STRATEGIES`
-(summary, optional structured `rule`, case refs as `{id, tag, summary[:120]}`; hand-written seed
-examples are not offered), `SHORTLIST`, `ACTIONS` (every legal action as id, action, tag, and compact
-`rocket` = `now`/`prep`), and `RETRIEVAL`. Evidence scores order the shortlist but are not sent to the
-model. The task text is generic: test each strategy's trigger and boundary, compare with the best
-alternative, cite only what decided the choice.
+**Initial payload** (`prompt.payload`): `RULES`, `GOALS`, `BOARD`, `ACTIONS` (the same facts for every legal action in scan order: id, action, tag,
+goal credit, contacts, creations and compact `rocket` = `now`/`prep`), `TACTICS` (at most 8 moves in
+actionId order: what each opens, keeps, breaks and risks, plus the `omitted` ids; absent when no move
+qualifies), `STRATEGIES` (summary, optional structured `rule`, case refs as `{id, tag, summary[:120]}`;
+hand-written seed examples are not offered), and `RETRIEVAL`. The player owns the decision: scores, the
+candidate order and any "best" action stay internal, also in requested details (`tools.player_details`).
+The task text is generic: compare the moves from the facts, request a missing action fact, use the
+strategies that apply if the choice is still uncertain or tied, cite only what decided the choice, and
+say when moves are tied.
 
 **Recorded with the decision:** `goalSummary` (numbers from the engine only) and an optional
 `missingMeasurement` linked to the board, action and strategy. The request has no effect in the game.
@@ -154,7 +159,7 @@ flowchart TD
 * Preparation is always marked `preparationRefillDependent`. `prepareVsImmediate` takes one of three
   values: `preparation-dominates`, `immediate-matches-or-beats`, or `no-payoff-turn-left`.
 * Next-turn detectors (`power_up_creation`, `preparation`, `fall_enabled_rocket`) are discounted by
-  the move horizon in the score. The score orders the shortlist and the fallback ranking only.
+  the move horizon in the score. The score orders the internal candidate list and the fallback ranking only.
 
 ### New rocket-creation vs finish-now comparison (policy v2.2 / tools-v2.3)
 
@@ -169,19 +174,20 @@ obstacles this turn. The comparison works as follows:
   `reviewFinishNow`.
 * `reviewFinishNow` is true when `best > own` and either `movesLeft <= 1` or
   `own + reach <= 2·best`. In other words, two-move value per move is no better than the best finish now.
-* Since tools-v2.5 the flag is only in the on-demand `rocketPlan`. The compact `ACTIONS` entry shows
-  measured reach, and `BEST_FINISH_NOW` still names the best finish on the board.
+* Since tools-v2.10 neither the comparison nor `bestFinishNow` is shown to the player or the blind
+  arms. The compact `ACTIONS` entry shows the measured reach and estimated finishes of each action.
 
-The comparison is **advisory**. It is model-visible evidence, not a veto, and the decision stays
-with the model. Limitations:
+The comparison is **internal**: training and case selection use it, and the decision stays with the
+model. Limitations:
 
-* `obstacleFinishes` counts the first wave only, with no cascades or refill.
+* `obstacleFinishes` counts the first wave only, with no cascades or refill, and misses vases and magic
+  orbs hit by a match. `goal_effect` measures those; the goal keys in `ACTIONS` come from it.
 * `contactsOnLaterActivation` is reach, not a count of finishes.
 * The two-move rule is a heuristic.
 * The legacy names `immediateRocketReach` and `timeToPayoffTurns: 0` for a created rocket remain,
   even though payoff requires an activation move.
 
-Status: **Unverified.** No test references `finishNowComparison`/`bestFinishNow`, and the only live
+Status: **Unverified.** Tests cover only which action `bestFinishNow` names, not `finishNowComparison`. The only live
 pilot ran `llm-strategy-v2.1`, before this change.
 
 ## 4. Provenance
@@ -302,6 +308,11 @@ agreements.
 * `--resume RUN` skips stages marked `done` and reviews already `reviewed`/`unresolved`. It retries
   errored reviews and may raise budget limits. A resumed run refuses a changed source log (hashes in
   `source.json`).
+* `run.json` also stores an `identity`: policy id, parameter hash, tool and detector fingerprints, and hashes
+  of the engine, agent and `llm_v2_*.py` files. An unfinished run or series refuses to resume when it differs.
+  `--allow-code-change` continues anyway and records `identityOverrides`. Runs without an identity still resume.
+* `memory/v000` is copied aside and renamed into place. An incomplete copy is moved to `memory-abandoned-<utc>`.
+* This shared state lives in `scripts/llm_v2_run.py`, used by learning, ingestion and discovery.
 * `BudgetedModel` raises `ModelError` **before** the CLI is called once a pool is exhausted.
 * `stage_activate` refuses to activate if the shipped baseline hashes changed during the run.
 
@@ -416,11 +427,11 @@ sequenceDiagram
 stateDiagram-v2
   [*] --> Drafted: --draft NAME (template)
   [*] --> Generated: --generate NAME (one model call)
-  Generated --> Rejected: ast_gate fails (sidecar kept)
+  Generated --> Rejected: authored_gate fails (sidecar kept)
   Generated --> Staged: proposals/NAME_proposal.py, FIXTURES = []
   Drafted --> Staged
   Staged --> Staged: human adds FIXTURES / edits detect
-  Staged --> Validated: --validate (gate whole file, GENERATED_SOURCE == detect, fixtures, invariants on 4 levels)
+  Staged --> Validated: --validate (gate whole file, GENERATED_SOURCE == detect and helpers, fixtures, invariants on 4 levels)
   Validated --> Approved: --promote --weight-key K --reviewer R --yes
   Approved --> Loaded: plugins.approved_specs re-checks fingerprint + gate before import
   Loaded --> [*]
@@ -429,7 +440,10 @@ stateDiagram-v2
 
 * `--validate` imports the proposal module **in the server-less developer process** after the gate.
   The gate is a static lint (no imports, dunder access, or `open/exec/eval/getattr…`), **not a
-  sandbox**.
+  sandbox**. Model-written source must also pass `authored_gate`, an allowlist of syntax, builtins
+  and methods.
+* The Tool Author reads a fixed list of engine excerpts (`llm_v2_engine_source.py`) inside its prompt
+  and has no tools. It may add pure helper functions to its detector.
 * A generated proposal is written with `FIXTURES = []`, and validation cannot pass without fixtures.
   A human must therefore author fixtures before promotion.
 * Promotion is refused without a passing record for the exact current source fingerprint and an
@@ -515,8 +529,9 @@ flowchart LR
 
 The ~5 s/move target is not met, and the CLI call dominates. Each retrieval round adds a full call.
 
-In the browser, the endpoint holds the global `STATE_LOCK` for the whole call, which blocks every
-other POST for tens of seconds. The per-call CLI timeout is 60 s by default (limit 120 s in the
+In the browser, the model runs on a copy of the board without the global `STATE_LOCK`, so other games and
+requests keep working. The answer is dropped with HTTP 409 if the board changed meanwhile, and one game allows
+one model call at a time. The per-call CLI timeout is 60 s by default (limit 120 s in the
 browser; 90 s in scripts; 300 s for Opus review). This is close to the observed p95, and a two-call
 move can exceed it.
 
@@ -529,7 +544,7 @@ Found while checking claims against source. These items were left unchanged here
 
 * `LLM_AGENT_V2.md` names policy `llm-strategy-v2.1` and says no live run was made. The code is at
   v2.2, and the pilot exists.
-* `llm_v2/proposals/README.md` and the docstrings in `plugins.py`/`detectors.py` say the manifest is
-  empty or the detector is not promoted. The manifest lists `fall_enabled_rocket`.
+* The docstrings in `plugins.py`/`detectors.py` say the manifest is empty or the detector is not
+  promoted. The manifest lists `fall_enabled_rocket`.
 * `README.md` says the v2 button calls the Codex CLI and that both agents were tested offline only.
   V2 uses the Claude CLI, and a live pilot exists.

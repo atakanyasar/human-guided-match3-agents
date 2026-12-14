@@ -20,6 +20,8 @@ import json
 import re
 from pathlib import Path
 
+from ..llm_common import atomic_io
+
 SEED_PATH = Path(__file__).with_name('cases.json')
 LABELS = ('verified', 'hypothesis')
 _SLUG = re.compile(r'[^a-z0-9]+')
@@ -143,8 +145,7 @@ class CaseStore:
             'note': existing.get('note', 'Deduplicated case store with replay provenance; append-only.'),
             'cases': self.cases(),
         }
-        target.write_text(json.dumps(document, indent=2) + '\n', encoding='utf8')
-        return target
+        return atomic_io.write_text(target, json.dumps(document, indent=2) + '\n')
 
     def cases(self):
         return [json.loads(json.dumps(v)) for v in self._by_id.values()]

@@ -42,6 +42,30 @@ these results are not an equal-compute comparison. Confidence intervals and
 paired significance analysis remain future additions; do not draw strength
 conclusions from the smoke run.
 
+## LLM agents run as their fallback here
+
+This runner never calls a model and never loads a learned memory. `--agents llm-v1`
+and `--agents llm-v2` therefore measure the deterministic evidence ranking, not the
+live agents. Their rows are labelled `llm-v1-fallback` and `llm-v2-fallback`; the
+registry id stays in `policyAgent`, so replay works as before. Each episode records
+`decisionSources`, each summary row `decisionSource` (`policy` or
+`evidence-fallback`), and the manifest adds an `evidenceFallback` note. Runs made
+before this change keep the plain `llm-v2` label, but are also fallback results.
+
+To compare the live agent or two learned memories, play the same level and seed with
+each arm and compare the `summary.json` files (paid model calls):
+
+```sh
+python3 scripts/play_llm_v2.py --level royal-kingdom-48 --seed pair-001 --memory baseline
+python3 scripts/play_llm_v2.py --level royal-kingdom-48 --seed pair-001 --memory <learning run>
+```
+
+There is no batch runner for live games. One pair of games is an example, not a result.
+
+`--levels` accepts every level the engine can play: the built-in ones and each
+`levels/reference/*.json` file with a `runtime` section, so a new reference level
+needs no edit in the runner.
+
 ## Browser results panel
 
 Open http://127.0.0.1:8000/results.html with the local server running, or follow

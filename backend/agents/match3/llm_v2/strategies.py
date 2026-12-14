@@ -22,6 +22,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from ..llm_common import atomic_io
+
 SEED_PATH = Path(__file__).with_name('strategies.json')
 CASE_TAGS = ('supporting', 'counterexample', 'uncertain')
 RULE_FIELDS = ('trigger', 'preference', 'alternative', 'benefit', 'boundary')
@@ -157,8 +159,7 @@ class StrategyStore:
             'note': existing.get('note', 'Versioned strategies referencing cases by id; append/revise only.'),
             'strategies': self.strategies(),
         }
-        target.write_text(json.dumps(document, indent=2) + '\n', encoding='utf8')
-        return target
+        return atomic_io.write_text(target, json.dumps(document, indent=2) + '\n')
 
     def strategies(self):
         return [json.loads(json.dumps(v)) for v in self._by_id.values()]

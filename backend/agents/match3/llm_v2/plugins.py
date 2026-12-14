@@ -13,17 +13,26 @@ fingerprint. Each manifest entry is re-verified (fingerprint + gate) before its
 module is imported, so evaluation runs the frozen approved set and never a raw
 proposal. The manifest starts empty.
 """
+import ast
 import hashlib
 import importlib
 import json
 from pathlib import Path
 
-# Version-neutral tooling (static lint + fingerprint), not scoring logic.
-from ..llm_common.detector_gate import ast_gate, source_fingerprint, FORBIDDEN_CALLS  # noqa: F401
+# Version-neutral tooling (atomic writes, static lint + fingerprint), not scoring logic.
+from ..llm_common import atomic_io
+from ..llm_common.detector_gate import ast_gate, authored_gate, source_fingerprint, FORBIDDEN_CALLS  # noqa: F401
+
+POST_FALL = 'postFall'  # optional context key: ``Match3Features.post_fall_facts`` of the action
 
 MANIFEST_PATH = Path(__file__).with_name('approved_manifest.json')
 APPROVED_DIR = Path(__file__).with_name('approved')
 APPROVED_PACKAGE = 'agents.match3.llm_v2.approved'
+
+
+def reads_post_fall(source):
+    """Whether detector source names the ``postFall`` key. Only then are those facts computed for it."""
+    return any(isinstance(node, ast.Constant) and node.value == POST_FALL for node in ast.walk(ast.parse(source)))
 
 
 def load_manifest():
@@ -38,7 +47,7 @@ def load_manifest():
 
 
 def save_manifest(manifest):
-    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf8')
+    atomic_io.write_text(MANIFEST_PATH, json.dumps(manifest, indent=2) + '\n')
 
 
 def _load_one(entry):
@@ -66,6 +75,7 @@ def _load_one(entry):
         'name': entry['name'],
         'weight_key': entry['weightKey'],
         'detect': detect,
+        'reads_post_fall': reads_post_fall(source),
         'applicability': entry.get('applicability', ''),
         'source_fingerprint': entry['sourceFingerprint'],
         'provenance': entry.get('provenance', {}),

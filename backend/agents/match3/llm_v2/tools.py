@@ -11,20 +11,36 @@ uncertainty notes. Nothing here samples a transition or runs a rollout.
   combination needs and the best immediate alternative (opportunity cost).
   BOTH routes count reach in the same unit: distinct obstacle identities from
   the activation sensor (a grouped multi-cell obstacle counts once).
-* Two prompt views: a COMPACT index of every legal action (initial context) and
-  bounded on-demand ``action_details`` for ids the model asks about. Evidence
-  scores order the shortlist only; they never restrict the choice or leak.
+* Two prompt views: COMPACT facts of every legal action in scan order (initial
+  context) and bounded on-demand ``player_details`` for ids the model asks about.
+  The player owns the decision: scores, ranks and "best" actions serve the fallback
+  ranking and training only and are never in a prompt.
 
-Promoted v2 detectors (``detectors.DETECTORS``) run here, so approved detector
-evidence — including ``fall_enabled_rocket`` — reaches the model.
+Promoted v2 detectors (``detectors.DETECTORS``) run here. ``fall_enabled_rocket``
+feeds the ``rocketPlan``; every other approved detector reaches the model without
+further wiring: a count per action (``detectorFindings``) and its bounded
+opportunities on demand (``approvedDetectors``).
 """
 import hashlib
+import json
 
 from ..helpers import Match3Features, HELPER_API_VERSION
-from .detectors import DETECTORS
+from . import detectors as detector_surface
+from . import plugins, tactics
+from .detectors import DETECTORS, FROZEN_IDS
 from .verifiers import VERIFIERS
 
-TOOLS_VERSION = 'tools-v2.6'
+TOOLS_VERSION = 'tools-v2.10'
+MAX_GOAL_LEADERS = 4
+# ``rocketPlan`` fields that judge an action or compare it with a "best" one. The fallback
+# ranking and training use them; the player and the blind arms never see them.
+VERDICT_KEYS = frozenset({'finishNowComparison', 'prepareVsImmediate', 'bestImmediateRocketReach',
+                          'preparedAdvantage', 'preparedNewTargets'})
+
+# Approved detectors that already have their own fields (``rocketPlan``, ``fallEnabledRocket``).
+DEDICATED_DETECTORS = ('fall_enabled_rocket',)
+MAX_DETECTOR_OPPORTUNITIES = 3
+MAX_OPPORTUNITY_CHARS = 400
 
 
 def _horizon(features, t):
@@ -170,23 +186,42 @@ def _action_tag(detector_results, plan):
     return 'move'
 
 
+def runtime_contexts(sensor):
+    """The focused setup contexts that detectors get during play."""
+    return sensor.focused_setup_contexts(centered_disco=True)
+
+
+def runtime_context(focused, action):
+    """One action's detector context during play: unsupported unless the action opens a focused route.
+
+    Detector validation uses this same function, so a promoted detector was tested on what it will receive.
+    """
+    return focused['contexts'].get(repr(action),
+                                   {'supported': False, 'reason': 'No currently clearable local color target.',
+                                    'opportunities': [], 'beforeOpportunities': []})
+
+
+def with_post_fall(sensor, action, context):
+    """The context plus ``postFall``, the engine facts after the move's known fall (play, validation, authoring)."""
+    return {**context, plugins.POST_FALL: sensor.post_fall_facts(action)}
+
+
 def _action_evidence(sensor, action, focused, t, detector_set):
     features = sensor.rationale_features(action, grouped_targets=True)
     rockets = sensor.created_rocket_activation_options(action, grouped_targets=True)
     features['createdRocketReach'] = max((r['bestObstacleReach'] for r in rockets), default=0)
-    context = focused['contexts'].get(repr(action),
-                                      {'supported': False, 'reason': 'No currently clearable local color target.',
-                                       'opportunities': [], 'beforeOpportunities': []})
+    context = runtime_context(focused, action)
     detector_results = {}
     contributions = []
     horizon = _horizon(features, t)
     for detector in detector_set:
-        result = detector.detect(features, context, rockets)
+        wants_facts = getattr(detector.detect, 'reads_post_fall', False)
+        result = detector.detect(features, with_post_fall(sensor, action, context) if wants_facts else context, rockets)
         value = detector.value(result, t)
         # Next-turn value is discounted by the move horizon so late-game setups
-        # are not over-rewarded; the approved fall-enabled detector shares it.
-        discount = horizon if detector.id in ('power_up_creation', 'preparation',
-                                              'fall_enabled_rocket') else 1.0
+        # are not over-rewarded; approved detectors report next-turn setups and share it.
+        next_turn = detector.id in ('power_up_creation', 'preparation') or detector.id not in FROZEN_IDS
+        discount = horizon if next_turn else 1.0
         detector_results[detector.id] = result
         contributions.append({'id': detector.weight_key, 'detector': detector.id,
                               'value': value * discount, 'weight': 0.0, 'score': 0.0})
@@ -197,7 +232,13 @@ def _action_evidence(sensor, action, focused, t, detector_set):
 
 
 def _finish_now_comparison(rows, moves_left):
-    """Compare all legal actions against the approximate two-move rocket route."""
+    """Compare all legal actions against the approximate two-move rocket route.
+
+    Returns the best estimated finish, or None when no action has one: naming an
+    arbitrary action with 0 finishes would read as "nothing useful can be done now".
+    ``obstacleFinishes`` is an estimate (it misses some match-damaged items, such as
+    vases); ``goal_effect`` is the measurement.
+    """
     finishes = [row['detectors']['immediate_effect']['signals']['obstacleFinishes']
                 for row in rows]
     if not finishes:
@@ -218,7 +259,7 @@ def _finish_now_comparison(rows, moves_left):
             'reviewFinishNow': finishes[best] > finishes[index] and (
                 moves_left <= 1 or finishes[index] + reach <= 2 * finishes[best]),
         }
-    return {'actionId': best, 'estimatedFinishes': finishes[best]}
+    return {'actionId': best, 'estimatedFinishes': finishes[best]} if finishes[best] else None
 
 
 def collect(environment, parameters, *, detector_set=None):
@@ -229,11 +270,12 @@ def collect(environment, parameters, *, detector_set=None):
     ``detector_set`` defaults to the active ``DETECTORS``; the comparison harness
     passes a subset to isolate the approved-detector arm.
     """
+    detector_surface.require_ready()
     t = parameters['thresholds']
     w = parameters['weights']
     detector_set = DETECTORS if detector_set is None else tuple(detector_set)
     sensor = Match3Features(environment)
-    focused = sensor.focused_setup_contexts(centered_disco=True)
+    focused = runtime_contexts(sensor)
     legal = sensor.legal_actions()
     rows = []
     for action in legal:
@@ -280,6 +322,35 @@ def goal_view(evidence, index):
     return out
 
 
+def _guaranteed_credit(evidence, index):
+    """``(first wave, known cascade)`` goal units that still count; unknown credit counts as 0."""
+    effect = goal_effect(evidence, index)
+    remaining = {goal['type']: goal['remaining'] for goal in effect['activeGoals']}
+    return tuple(sum(min(value, remaining[kind]) for kind, value in (effect[scope]['goalDelta'] or {}).items())
+                 for scope in ('firstWave', 'knownCascade'))
+
+
+def goal_leaders(evidence, limit=MAX_GOAL_LEADERS):
+    """The best guaranteed goal progress over EVERY legal action, shortlisted or not.
+
+    Ordered by direct (first-wave) credit, then known-cascade credit, then id. For
+    diagnostics only: a ranking is never part of a player or blind-arm prompt.
+    """
+    credit = {index: _guaranteed_credit(evidence, index) for index in range(len(evidence['rows']))}
+    ranked = sorted((i for i in credit if any(credit[i])), key=lambda i: (-credit[i][0], -credit[i][1], i))
+    return [{'actionId': index, **goal_view(evidence, index)} for index in ranked[:limit]]
+
+
+def tactics_view(evidence, limit=tactics.MAX_TACTICS):
+    """``{'TACTICS': {...}}``: what a bounded number of moves open, keep, break and risk, or nothing.
+
+    In scan order, with the ids of consequential moves that were left out. Each entry repeats the
+    move's guaranteed goal credit, so a chance is never shown without it.
+    """
+    found = tactics.view(evidence, goal_view, limit)
+    return {'TACTICS': found} if found else {}
+
+
 def _compact_plan(plan):
     """Measured reach only; the rule-like comparisons stay in the on-demand ``rocketPlan``."""
     out = {'now': plan['immediateRocketReach'] if plan['createsRocketNow'] else None,
@@ -287,28 +358,79 @@ def _compact_plan(plan):
     return {k: v for k, v in out.items() if v is not None}
 
 
-def all_actions_view(evidence):
-    """COMPACT index of EVERY legal action: id, coordinates, tag, shortlist flag.
+def _generic_detectors(row):
+    """Results of approved detectors without dedicated fields that reported something for this action."""
+    return {name: result for name, result in row['detectors'].items()
+            if name not in FROZEN_IDS and name not in DEDICATED_DETECTORS and result.get('opportunities')}
 
-    This is the reachability surface: the model may choose any id here. Rocket
-    routes appear as distinct-target counts only; details are on demand. Scores
-    are not leaked.
+
+def _finding_count(result):
+    return result['signals'].get('newOpportunities', len(result['opportunities']))
+
+
+def detector_findings(row):
+    """``{'detectorFindings': {id: count}}``, or nothing when no generic approved detector fired."""
+    counts = {name: _finding_count(result) for name, result in _generic_detectors(row).items()}
+    return {'detectorFindings': counts} if counts else {}
+
+
+def detector_glossary(evidence):
+    """``{'DETECTORS': {id: meaning}}`` for the ``detectorFindings`` on this board, or nothing."""
+    fired = dict.fromkeys(name for row in evidence['rows'] for name in _generic_detectors(row))
+    return {'DETECTORS': {name: 'detectorFindings counts its next-turn setups; request the action for details. '
+                                + detector_surface.APPLICABILITY.get(name, '')[:200] for name in fired}} if fired else {}
+
+
+def _bounded_opportunity(item):
+    """The opportunity as reported, or only its position and short scalar fields when it is too long."""
+    if len(json.dumps(item, default=str)) <= MAX_OPPORTUNITY_CHARS:
+        return item
+    out = {'truncated': True}
+    for key in ('position', *item):
+        value = item.get(key)
+        if key == 'position' or isinstance(value, (bool, int, float)) or (isinstance(value, str) and len(value) <= 60):
+            trial = {**out, key: value}
+            if len(json.dumps(trial, default=str)) <= MAX_OPPORTUNITY_CHARS:
+                out = trial
+    return out
+
+
+def approved_detector_view(row):
+    """Bounded evidence of every generic approved detector that fired, for ``action_detail``."""
+    return [{'id': name, 'appliesWhen': detector_surface.APPLICABILITY.get(name, '')[:200],
+             'count': _finding_count(result),
+             'opportunities': [_bounded_opportunity(o) for o in result['opportunities'][:MAX_DETECTOR_OPPORTUNITIES]],
+             'uncertainty': result.get('uncertainty')}
+            for name, result in _generic_detectors(row).items()]
+
+
+def all_actions_view(evidence):
+    """COMPACT facts of EVERY legal action, in the engine's scan order.
+
+    This is the reachability surface: the model may choose any id here and compares
+    all of them on the same measurements. Nothing shows a score, a rank or whether an
+    action is in the internal candidate order. The goal credit is always present;
+    ``contacts``, ``finishes``, ``creates`` and ``rocket`` are left out when there is none.
     """
-    shortlist = set(evidence['candidateOrder'])
     view = []
     for index, row in enumerate(evidence['rows']):
-        item = {'actionId': index, 'action': row['action'], 'tag': row['tag']}
-        if index in shortlist:
-            item['shortlisted'] = True
+        imm = row['detectors']['immediate_effect']['signals']
+        item = {'actionId': index, 'action': row['action'], 'tag': row['tag'], **goal_view(evidence, index),
+                'cleared': imm['immediateClearCount']}
+        for key, value in (('contacts', imm['obstacleContacts']), ('finishes', imm['obstacleFinishes']),
+                           ('creates', row['detectors']['power_up_creation']['signals']['createdSpecials'])):
+            if value:
+                item[key] = value
         plan = _compact_plan(row['rocketPlan'])
         if plan:
             item['rocket'] = plan
+        item.update(detector_findings(row))
         view.append(item)
     return view
 
 
 def shortlist_view(evidence):
-    """Compact one-line evidence for the shortlisted ids (initial context)."""
+    """Compact evidence in score order, for training tools. Never part of a player or blind-arm prompt."""
     view = []
     for index in evidence['candidateOrder']:
         row = evidence['rows'][index]
@@ -326,11 +448,13 @@ def action_detail(evidence, index):
     row = evidence['rows'][index]
     d = row['detectors']
     fall = d.get('fall_enabled_rocket', {})
+    approved = approved_detector_view(row)
     return {
         'actionId': index,
         'action': row['action'],
         'tag': row['tag'],
         'goalEffect': goal_effect(evidence, index),
+        'tactics': evidence['_sensor'].tactical_evidence(row['action']),
         'immediate': d['immediate_effect']['signals'],
         'immediateCells': d['immediate_effect']['coordinates'],
         'createsSpecials': d['power_up_creation']['signals']['createdSpecials'],
@@ -341,6 +465,7 @@ def action_detail(evidence, index):
         'rocketPlan': row['rocketPlan'],
         'fallEnabledRocket': fall.get('opportunities', []),
         'preparation': d['preparation'].get('opportunities', []),
+        **({'approvedDetectors': approved} if approved else {}),
         'uncertainty': [d[name]['uncertainty'] for name in
                         ('immediate_effect', 'power_up_creation', 'preparation')
                         if d.get(name, {}).get('uncertainty')],
@@ -357,6 +482,13 @@ def action_details(evidence, ids, *, limit):
         else:
             rejected.append(value)
     return out, rejected
+
+
+def player_details(evidence, ids, *, limit):
+    """``action_details`` as the player gets them: without verdicts or comparisons with a "best" action."""
+    details, rejected = action_details(evidence, ids, limit=limit)
+    return [{**detail, 'rocketPlan': {k: v for k, v in detail['rocketPlan'].items() if k not in VERDICT_KEYS}}
+            for detail in details], rejected
 
 
 def candidate_view(evidence):

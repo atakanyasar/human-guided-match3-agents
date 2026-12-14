@@ -4,6 +4,13 @@ from pathlib import Path
 
 REFERENCE=Path(__file__).resolve().parents[1]/'levels/reference'
 COLORS={'red':0,'yellow':1,'green':2,'purple':3,'blue':4}
+# Levels the engine builds itself; every other playable level is a reference file with a "runtime" section.
+BUILTIN_LEVELS=('pilot','curtain-garden','candy-46-royal')
+
+
+def playable_levels():
+    """Every level id Match3 accepts. A new reference level appears here without another edit."""
+    return BUILTIN_LEVELS+tuple(p.stem for p in sorted(REFERENCE.glob('*.json')) if read_reference(p.stem) is not None)
 
 
 def read_reference(level_id):

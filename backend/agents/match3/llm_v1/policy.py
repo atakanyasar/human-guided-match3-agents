@@ -41,6 +41,7 @@ RULES_DIGEST = (
 
 
 def load_parameters():
+    detectors.require_ready()  # selecting this agent with a broken approved detector fails here, not at import
     return _load_parameters(Path(__file__).with_name('parameters.json'))
 
 

@@ -64,6 +64,7 @@ class VisibleFall(unittest.TestCase):
         self.assertEqual(imported('goal_effects'), {'visible_fall'})
         self.assertEqual(imported('color_setup'), {'visible_fall'})
         self.assertEqual(imported('known_gravity'), {'visible_fall', 'pattern_sensors'})
+        self.assertEqual(imported('tactical'), {'visible_fall', 'first_wave', 'pattern_sensors'})
         self.assertEqual(imported('pattern_sensors'), {'goal_targets'}, 'the frozen projection stays separate')
         self.assertFalse([m for m in imported('helpers') if m.startswith(('llm_', 'human_', 'prior_', 'planning_'))])
 

@@ -24,11 +24,25 @@ def _approved_detectors():
 
 # Evaluation runs the frozen set plus any reviewed, manifest-approved plugins.
 # Raw proposals are never included here.
-DETECTORS = _FROZEN + _approved_detectors()
+# A broken approved plugin must not stop the other agents from importing: the
+# error is kept and raised when THIS agent is used (``require_ready``).
+LOAD_ERROR = None
+try:
+    DETECTORS = _FROZEN + _approved_detectors()
+except Exception as _exc:  # noqa: BLE001 — any failure here only disables this agent
+    DETECTORS, LOAD_ERROR = _FROZEN, _exc
+
+
+def require_ready():
+    """Fail closed: never run this agent without an approved detector that its manifest lists."""
+    if LOAD_ERROR is not None:
+        raise ValueError('llm-v1 is disabled: its approved detectors could not be loaded '
+                         f'({type(LOAD_ERROR).__name__}: {LOAD_ERROR})') from LOAD_ERROR
 
 
 def fingerprint():
     """Stable identity of the active detector surface for provenance records."""
+    require_ready()
     body = ';'.join(f"{d.id}:{d.weight_key}" for d in DETECTORS)
     body += '|approved:' + plugins.manifest_fingerprint()
     return hashlib.sha256(body.encode()).hexdigest()[:16]

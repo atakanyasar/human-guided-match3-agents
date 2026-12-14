@@ -16,7 +16,13 @@ exact evidence packet and prompt, and parses the reply:
 * ``decision_contexts`` -- the real structural contexts of the reviewed move,
   the logged move and the reviewed alternatives on the replayed board.
 * ``build_prompt`` / ``parse_response`` -- reuse ``detector_codegen``'s source
-  requirements and ``parse_generation``; the caller applies the AST gate.
+  requirements and ``parse_generation``; the caller applies the AST gate
+  (``gated_source_fields``: the allowlist gate for model-written code).
+
+Both prompts also carry ``ENGINE_SOURCE`` (the fixed read-only excerpts of
+``llm_v2_engine_source``; a reply cannot ask for more), the ``postFall`` engine
+facts in every context, and ``REUSABLE_HELPERS`` (helper functions of approved
+detectors, as text to copy). The author may add its own pure helper functions.
 
 Independently of any reviewer request, the same stage makes ONE episode-level
 call per completed learning episode (``pick_episode_steps`` / ``episode_evidence``
@@ -33,6 +39,7 @@ Generated source is NEVER executed or imported here or in the learning run, and
 never promoted automatically. ``llm_v2_training.py --stage-authored`` is the
 explicit, reviewed handoff into the normal ``--validate`` / ``--promote`` flow.
 """
+import ast
 import copy
 import hashlib
 import json
@@ -47,8 +54,9 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
 
 from agents.match3.helpers import Match3Features  # noqa: E402
 from agents.match3.llm_v2 import plugins, tools  # noqa: E402
-from agents.match3.llm_common import detector_codegen as codegen  # noqa: E402
+from agents.match3.llm_common import detector_codegen as codegen, detector_gate as codegen_gate  # noqa: E402
 from agents.match3.llm_common.model import ModelError  # noqa: E402
+import llm_v2_engine_source as engine_source  # noqa: E402
 import llm_v2_paired as paired  # noqa: E402
 # Input rules shared with the review prompts and validators (re-exported under their historical names).
 from llm_v2_tool_spec import (MIN_SPEC_CHARS, SPEC_FIELDS, SUPPORTED_INPUTS, UNSUPPORTED_INPUTS,  # noqa: E402,F401
@@ -61,6 +69,7 @@ RECORD_SCHEMA = 1
 PACKET_MARKER = '\n\nTOOL_AUTHOR_PACKET\n'
 MAX_ALTERNATIVE_CONTEXTS = 2
 MAX_FIXTURES = 8
+MAX_REUSABLE_HELPERS = 12
 
 # Episode-level inference (one independent call per completed learning episode).
 EPISODE_KIND = 'episode'
@@ -82,17 +91,49 @@ RETRY_ON_RESUME = (None, 'calling', 'author-error', 'skipped-budget', 'skipped-n
 PROJECTION_NOTE = (
     "Contexts with a 'projection' key come from a training-only engine replay for turtle/grouped-column boards. At "
     "play time those boards still report supported=false, so a detector may read the same keys but must not depend "
-    "on 'projection'. An unsupported context may name its 'missingInput'."
+    "on 'projection'. An unsupported context may name its 'missingInput'. During play a detector runs only for "
+    "actions that open a focused setup (a formation one tile short that visible gravity or the move can complete), and "
+    "'opportunities' then lists those setups only; every other action gets supported=false. A measurement that must "
+    "fire for other actions has to use 'postFall'; without it, it stays silent during play."
+)
+
+POST_FALL_CONTRACT = (
+    "context['postFall'] holds engine-measured facts after this move's known fall. During play it is there for EVERY "
+    "legal action (only a detector whose source names 'postFall' gets it), on every board, also when "
+    "context['supported'] is false; it has its OWN 'supported' (false with 'missingInput' for a random target, random "
+    "conversions or a closed curtain). Keys: 'movesAfter' (int), 'goals' [{'type','remaining'}] still open, 'obstacles' "
+    "{type: {'goal': bool, 'cells': [[row, col, layers]]}}, 'specials' [{'type','at','from','source'}] with source "
+    "'kept'|'move'|'cascade'. A rocket or bomb that this move made also has 'activations': one entry per way to fire it "
+    "NEXT turn, by a tap or one legal swap: {'action','firesAt' [row,col],'certainty','goalUnits' {goal type: units}, "
+    "'hits' [{'type','goal','removed','damaged'}]}. These are engine results with covers, layers and chained specials "
+    "included. Unknown refills can still change the board first. A detector over postFall checks "
+    "context['postFall']['supported'] and may then return findings although context['supported'] is false. Give such "
+    "a finding its own 'type' (for example 'created-rocket-fire'), never the type of a setup opportunity, and at most "
+    "6 findings."
+)
+CODE_RULES = (
+    "Extra rules for this run (a static allowlist rejects everything else):\n"
+    "- The module holds only function definitions and constants with immutable literal values.\n"
+    "- You are encouraged to split the logic into small, reusable, pure top-level helper functions over plain data, "
+    "each with a one-line docstring. REUSABLE_HELPERS lists reviewed ones; copy what you use, since nothing can be "
+    "imported.\n"
+    f"- Builtins: {', '.join(sorted(codegen_gate.SAFE_BUILTINS))}. No other builtin name may be used, not even as a "
+    "variable or parameter name (for example type, id, input).\n"
+    f"- Methods: {', '.join(sorted(codegen_gate.SAFE_METHODS))}. No other attribute access, no str.format.\n"
+    "- No classes, decorators, yield, with, raise, global, match statements or annotations other than plain builtin "
+    f"types. At most {codegen_gate.MAX_AUTHORED_CHARS} characters. Every loop must be bounded.\n"
+    f"- {POST_FALL_CONTRACT}\n\n"
 )
 
 TASK = (
     "You are the Tool Author for an offline Match-3 learning run. A Strategy Reviewer found a capability the "
     "decision model's tools lack and specified it as TOOL_SPEC. Implement it as ONE pure detector over the "
-    "structural setup context, grounded in the exact decision evidence in the packet. Do not invent inputs: if "
+    "structural setup context, grounded in the exact decision evidence in the packet. ENGINE_SOURCE holds read-only "
+    "excerpts of the real rules; you have no file access. Do not invent inputs: if "
     "the capability needs anything the context contract does not contain (for example an engine trace of chained "
-    "activations, refill colours, goals or moves left), do NOT approximate it; return only "
+    "activations or refill colours), do NOT approximate it; return only "
     '{"unsupported": "<one sentence>", "missingInputs": ["<input>", ...]}.\n\n'
-    + codegen.SOURCE_REQUIREMENTS +
+    + codegen.SOURCE_REQUIREMENTS + CODE_RULES +
     "FIXTURES: return at least one POSITIVE fixture (expectCount >= 1: the capability must fire) and at least one "
     "NEAR-NEGATIVE fixture (expectCount 0: a structurally similar context in which it must NOT fire). Each fixture "
     'is {"name": "<snake_case>", "role": "positive|near-negative", "contextRef": "<id from CONTEXTS>" OR '
@@ -191,12 +232,24 @@ def decision_contexts(env, report):
         wanted.append((f'alternative-{number}', 'reviewed alternative move', action))
     out = []
     for context_id, role, action in wanted:
-        try:
-            context = _json_safe(sensor.known_gravity_context(action))
-        except ValueError as exc:
-            context = {'supported': False, 'reason': f'context failed: {exc}', 'opportunities': []}
-        out.append({'id': context_id, 'role': role, 'action': action, 'context': context})
+        out.append({'id': context_id, 'role': role, 'action': action, 'context': _context(sensor, action)})
     return out, _json_safe(tools.board_summary(sensor))
+
+
+def helper_functions(source):
+    """Top-level helper functions of gated detector source: name, purpose (docstring line) and text."""
+    return [{'name': node.name, 'purpose': (ast.get_docstring(node) or '').split('\n')[0][:200],
+             'source': ast.get_source_segment(source, node)}
+            for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name != 'detect']
+
+
+def reusable_helpers():
+    """Helpers of the approved detectors, which a human reviewed. Text to copy; nothing is imported."""
+    out = []
+    for entry in plugins.load_manifest()['plugins']:
+        source = (plugins.APPROVED_DIR / f'{entry["module"]}.py').read_text(encoding='utf8')
+        out += [{'from': entry['name'], **helper} for helper in helper_functions(source)]
+    return out[:MAX_REUSABLE_HELPERS]
 
 
 def build_prompt(*, name, candidate, proposal, final, decision, contexts, board, existing_tools, supported_inputs):
@@ -221,6 +274,8 @@ def build_prompt(*, name, candidate, proposal, final, decision, contexts, board,
                            'notProvided': [{'input': n, 'why': w} for n, _, w in UNSUPPORTED_INPUTS]},
         'CONTEXTS': contexts,
         'EXISTING_TOOLS': existing_tools,
+        'ENGINE_SOURCE': engine_source.packet(),
+        'REUSABLE_HELPERS': reusable_helpers(),
         'FIXTURE_REQUEST': {'positive': '>= 1 (expectCount >= 1)', 'nearNegative': '>= 1 (expectCount 0)',
                             'contextIds': [c['id'] for c in contexts], 'max': MAX_FIXTURES},
     }
@@ -302,7 +357,8 @@ EPISODE_TASK = (
     "several boards, not a restatement of an existing tool, a one-off observation or a strategy lesson. Most "
     "episodes need no new tool; saying so is a good answer. Never invent inputs. If the measurement needs anything "
     "the context does not contain (CONTEXT_SCHEMA.notProvided, e.g. an engine trace of chained activations, refill "
-    "colours, goals or moves left), answer unsupported instead of approximating it.\n\n"
+    "colours), answer unsupported instead of approximating it. ENGINE_SOURCE holds read-only excerpts of the real "
+    "rules, to check what a measurement must do; you have no file access.\n\n"
     "Return a SINGLE JSON object and nothing else, in exactly one of these forms:\n"
     '1. {"decision": "no-tool", "reason": "<why the catalog already covers this episode>", '
     '"consideredGaps": [{"gap": "<short>", "why": "<covered by / not material / not reusable>"}]}\n'
@@ -316,7 +372,7 @@ EPISODE_TASK = (
     '"source": "<python source defining detect(context)>", "fixtures": [...]}\n\n'
     "For a tool: every evidenceRef must name a step and a contextRef from the packet; at least one POSITIVE fixture "
     "must use a contextRef from CONTEXTS (grounded in this episode).\n"
-    + codegen.SOURCE_REQUIREMENTS +
+    + codegen.SOURCE_REQUIREMENTS + CODE_RULES +
     "FIXTURES: at least one POSITIVE fixture (expectCount >= 1) and at least one NEAR-NEGATIVE fixture (expectCount "
     '0: a structurally similar context where it must NOT fire). Each fixture is {"name": "<snake_case>", "role": '
     '"positive|near-negative", "contextRef": "<id from CONTEXTS>" OR "context": {<complete context dict>}, '
@@ -379,8 +435,9 @@ def _bounded(value, chars=MAX_OBSERVED_CHARS):
 
 
 def _context(sensor, action):
+    """The context an authored detector gets for one action: setup context plus ``postFall``."""
     try:
-        return _json_safe(sensor.known_gravity_context(action))
+        return _json_safe(tools.with_post_fall(sensor, action, sensor.known_gravity_context(action)))
     except ValueError as exc:
         return {'supported': False, 'reason': f'context failed: {exc}', 'opportunities': []}
 
@@ -508,6 +565,8 @@ def build_episode_prompt(*, episode, steps, contexts, catalog, existing_tools, r
         'EXISTING_TOOLS': existing_tools,
         'CONTEXT_SCHEMA': {'contract': codegen.CONTEXT_CONTRACT, 'projectionNote': PROJECTION_NOTE,
                            'inputs': sorted(SUPPORTED_INPUTS), 'notProvided': [{'input': n, 'why': w} for n, _, w in UNSUPPORTED_INPUTS]},
+        'ENGINE_SOURCE': engine_source.packet(),
+        'REUSABLE_HELPERS': reusable_helpers(),
         'REVIEWER_HINTS': reviewer_hints,
         'FIXTURE_REQUEST': {'positive': '>= 1 (expectCount >= 1, contextRef from CONTEXTS)',
                             'nearNegative': '>= 1 (expectCount 0)', 'max': MAX_FIXTURES},
@@ -588,6 +647,8 @@ def parse_episode_response(raw, steps, contexts, *, existing_names=()):
     fixtures = _fixtures(obj.get('fixtures'), contexts)
     if not any(f['role'] == 'positive' and f['contextRef'] for f in fixtures):
         raise ValueError('At least one positive fixture must use a contextRef from this episode.')
+    if not plugins.authored_gate(parsed['source']) and plugins.reads_post_fall(parsed['source']):
+        inputs = [*inputs, plugins.POST_FALL]  # recorded even when the reply did not list it
     parsed.update(decision='tool', inputs=sorted(set(inputs)), missingMeasurement=missing_measurement[:600],
                   evidenceRefs=refs, fixtures=fixtures)
     return parsed
@@ -613,15 +674,29 @@ def handoff(record_path, name):
                      '--reviewer <name> --yes']}
 
 
-def runtime_dependency(fixtures):
-    """Flag a tool whose fixtures rely on the training-only projection (``PROJECTION_NOTE``)."""
+def gated_source_fields(source):
+    """``(record fields, gate reasons)`` of authored source. It is parsed, never imported or executed."""
+    reasons = plugins.authored_gate(source)
+    return {'source': {'file': 'generated_source.txt', 'chars': len(source)},
+            'sourceFingerprint': plugins.source_fingerprint(source),
+            'gate': {'passed': not reasons, 'reasons': reasons},
+            'helpers': [] if reasons else [{k: h[k] for k in ('name', 'purpose')} for h in helper_functions(source)],
+            'readsPostFall': not reasons and plugins.reads_post_fall(source)}, reasons
+
+
+def runtime_dependency(fixtures, *, reads_post_fall=False):
+    """Flag a tool whose fixtures rely on the training-only projection (``PROJECTION_NOTE``).
+
+    ``postFall`` works on those boards during play, so a tool that reads it is not flagged;
+    ``--validate`` still shows whether it fires on play-time contexts.
+    """
     names = [f['name'] for f in fixtures if (f.get('context') or {}).get('projection')]
-    if not names:
+    if not names or reads_post_fall:
         return {}
     return {'runtimeDependency': {
         'sensor': 'Match3Features.known_gravity_context', 'fixtures': names,
-        'note': 'llm-v2 feeds structural_setup_context to its detectors, and that is unsupported on '
-                'turtle/grouped-column boards. Promotion alone will not make this tool fire there; that needs a '
+        'note': 'llm-v2 feeds focused_setup_contexts (a filtered structural_setup_context) to its detectors, and '
+                'that is unsupported on turtle/grouped-column boards. Promotion alone will not make this tool fire there; that needs a '
                 'separate reviewed wiring change with a POLICY_ID increment.'}}
 
 
@@ -685,7 +760,7 @@ def run_episode_author(directory, record, *, record_path, author, steps, context
                                      for m in parsed['missingInputs']],
                       answer={'evidenceRefs': parsed['evidenceRefs']})
     source = parsed['source']
-    reasons = plugins.ast_gate(source)
+    fields, reasons = gated_source_fields(source)
     spec = normalize_tool_spec({'inputs': parsed['inputs'], 'output': parsed['description'],
                                 'whyToolsLack': parsed['missingMeasurement']})
     (directory / 'generated_source.txt').write_text(source, encoding='utf8')
@@ -695,11 +770,9 @@ def run_episode_author(directory, record, *, record_path, author, steps, context
                   specFingerprint=spec_fingerprint(parsed['description'], spec),
                   answer={'inputs': parsed['inputs'], 'missingMeasurement': parsed['missingMeasurement'],
                           'evidenceRefs': parsed['evidenceRefs']},
-                  source={'file': 'generated_source.txt', 'chars': len(source)},
-                  sourceFingerprint=plugins.source_fingerprint(source),
-                  gate={'passed': not reasons, 'reasons': reasons},
                   fixtures=[{k: f.get(k) for k in ('name', 'role', 'expectCount', 'contextRef')}
-                            for f in parsed['fixtures']], **runtime_dependency(parsed['fixtures']))
+                            for f in parsed['fixtures']],
+                  **fields, **runtime_dependency(parsed['fixtures'], reads_post_fall=fields['readsPostFall']))
     if reasons:
         return finish('gate-rejected', 'Generated source REJECTED by the AST gate: ' + '; '.join(reasons))
     return finish('authored', 'Gated source and fixtures saved for human review; not executed or promoted.',

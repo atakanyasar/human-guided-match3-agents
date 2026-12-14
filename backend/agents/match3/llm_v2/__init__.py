@@ -17,8 +17,9 @@ What is new versus v1:
   well-positioned rocket versus creating an equally useful one immediately** —
   with explicit comparison dimensions (time to payoff, legal rocket shifting,
   distinct targets, combination needs, immediate alternatives).
-* **Every legal action is reachable** by the model, not only a bounded
-  shortlist: existing evidence scores merely order the shortlist.
+* **Every legal action is reachable** by the model, which owns the decision: it
+  sees the same facts for all of them in scan order. Evidence scores serve the
+  fallback ranking and training only and are never in a prompt.
 * Memory is a *case* store (replay provenance, state, action, rationale,
   alternatives, expectation, outcome) plus a *versioned strategy* store that
   references cases tagged supporting / counterexample / uncertain.

@@ -66,7 +66,7 @@ class EvidenceModel(Model):
     """Claims exactly what the compact evidence of its action states."""
 
     def reply(self, prompt_text):
-        row = prompt_module.read_payload(prompt_text)['SHORTLIST'][0]
+        row = prompt_module.read_payload(prompt_text)['ACTIONS'][0]
         now = row.get('goalNow', row.get('goalNowAtLeast'))
         relation = 'exactly' if 'goalNow' in row else 'atLeast'
         known = now if isinstance(now, dict) else {}

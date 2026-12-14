@@ -1,0 +1,83 @@
+{
+  "name": "created_special_fire_value",
+  "sourceFingerprint": "sha256:1b747acb5d4f0bf5c3165740035d6ce1",
+  "passed": true,
+  "gate": [],
+  "fixtures": [
+    {
+      "name": "rocket_falls_above_goal_dense_row",
+      "passed": true,
+      "reported": 1,
+      "error": null
+    },
+    {
+      "name": "created_bomb_hits_ivy_and_stone",
+      "passed": true,
+      "reported": 1,
+      "error": null
+    },
+    {
+      "name": "rocket_with_zero_prefall_reach_pays_after_fall",
+      "passed": true,
+      "reported": 1,
+      "error": null
+    },
+    {
+      "name": "vertical_rocket_shifted_one_column",
+      "passed": true,
+      "reported": 1,
+      "error": null
+    },
+    {
+      "name": "created_propeller_has_random_target",
+      "passed": true,
+      "reported": 0,
+      "error": null
+    },
+    {
+      "name": "kept_bomb_is_not_created_by_move",
+      "passed": true,
+      "reported": 0,
+      "error": null
+    },
+    {
+      "name": "crate_finish_creates_no_special",
+      "passed": true,
+      "reported": 0,
+      "error": null
+    },
+    {
+      "name": "random_combo_post_fall_unsupported",
+      "passed": true,
+      "reported": 0,
+      "error": null
+    }
+  ],
+  "samples": {
+    "contexts": 81,
+    "supported": 81,
+    "opportunities": 18,
+    "opportunitiesByLevel": {
+      "pilot": 3,
+      "royal-kingdom-69": 9,
+      "royal-kingdom-48": 3,
+      "royal-kingdom-64": 3
+    },
+    "violations": []
+  },
+  "runtimeSamples": {
+    "contexts": 81,
+    "supported": 81,
+    "opportunities": 18,
+    "opportunitiesByLevel": {
+      "pilot": 3,
+      "royal-kingdom-69": 9,
+      "royal-kingdom-48": 3,
+      "royal-kingdom-64": 3
+    },
+    "violations": [],
+    "toolsVersion": "tools-v2.10"
+  },
+  "validatedUtc": "20261214T103359Z",
+  "note": "Fixtures + structural invariants on real contexts. runtimeSamples uses the contexts detectors get during play. Promotion requires passed=true for this exact sourceFingerprint and at least one play-time opportunity (or --allow-inactive)."
+}

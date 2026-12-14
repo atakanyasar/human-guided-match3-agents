@@ -1,6 +1,6 @@
 # LLM strategy agent · v2
 
-A selectable Match-3 agent (`llm-v2`, policy `llm-strategy-v2.7`) in which a
+A selectable Match-3 agent (`llm-v2`, policy `llm-strategy-v2.12`) in which a
 model chooses one move from structured evidence produced by executable Python
 tools. It weighs **named conditional strategies** (trigger, preferred action over
 an alternative, benefit, boundary) against that evidence to finish the level
@@ -31,14 +31,18 @@ module was loaded. Version-neutral code it uses:
 | Module | Role |
 | --- | --- |
 | `llm_common/model.py` | `CodexModel` / `ClaudeModel` / `ModelError`; text-only CLI runs (no tools, no MCP). |
-| `llm_common/detector_gate.py` | `ast_gate` static lint and `source_fingerprint` (a lint, not a sandbox). |
+| `llm_common/detector_gate.py` | `ast_gate` static lint, the stricter `authored_gate` allowlist for model-written code, and `source_fingerprint` (static checks, not a sandbox). |
 | `llm_common/detector_codegen.py` | Training-only detector-authoring prompt and parser. |
 | `llm_common/decision_memo.py` | Process-local decision memo keyed by state + config. |
 | `llm_common/detectors.py` | `Detector` record, frozen six detectors, plugin adapter/value helpers. |
-| `helpers.py`, `pattern_sensors.py`, `visible_fall.py`, `goal_effects.py`, `color_setup.py`, `known_gravity.py`, `goal_targets.py`, `local_setup.py`, `config.py`, `explanations.py` | Shared engine sensors and configuration. |
+| `llm_common/atomic_io.py` | Atomic text writes for memories, manifests and run records. |
+| `helpers.py`, `pattern_sensors.py`, `visible_fall.py`, `goal_effects.py`, `tactical.py`, `post_fall.py`, `color_setup.py`, `known_gravity.py`, `goal_targets.py`, `local_setup.py`, `config.py`, `explanations.py` | Shared engine sensors and configuration. |
 | `scripts/llm_v2_states.py` | Exact pre-move state restoration (engine + `episode_state` only). |
 | `scripts/llm_v2_tool_spec.py` | `toolSpec` input rules shared by every reviewer and the Tool Author, and the `missing-sensors.json` records. |
+| `scripts/llm_v2_engine_source.py` | The fixed list of read-only engine excerpts shown to the Tool Author. |
+| `scripts/llm_v2_author_replay.py` | Replays one saved episode Tool Author run into a new directory. |
 | `scripts/llm_v2_strategy_generator.py` | The Strategy Generator role: prompt section, validation and provenance, used inside the existing review and synthesis calls. |
+| `scripts/llm_v2_run.py` | Run state shared by learning, ingestion and discovery: `run.json`, locks, call budgets, code identity, parent-memory copy. |
 | `scripts/llm_v2_paired.py` | Paired blind review arms shared by training, learning and discovery: neutral payload, memory isolation, blinding checks, per-arm persistence/resume, reviewer section and validation. |
 
 The server's v1 endpoint still uses v1's `policy`; both endpoints now take the
@@ -52,7 +56,8 @@ The CLI scripts accept an explicit Claude model.
 | File | Role |
 | --- | --- |
 | `policy.py` | `recommend_llm_v2` (snapshot path), `decide` + `run_decision` (bounded retrieval loop), `recommendation_for_decision`, `board_fingerprint`, `summarize_outcome`. |
-| `tools.py` | Engine state → JSON evidence on a private copy; per-action `rocketPlan`; compact `all_actions_view` / `shortlist_view`; on-demand `action_details`. |
+| `tools.py` | Engine state → JSON evidence on a private copy; per-action `rocketPlan`; compact `all_actions_view`; on-demand `player_details`. Internal only: `shortlist_view`, `action_details`. |
+| `tactics.py` | Which moves get a `TACTICS` entry (scan order, never a score), the omitted ids, the compact form and legend. |
 | `prompt.py` | Compact prompt, retrieval-request parsing, strict choice validation. |
 | `claims.py` | Checks a decision's `goalClaims` and goal statements against the engine-measured effect of the chosen move; shared goal prompt text. |
 | `cases.py` + `cases.json` | Append-only, deduplicated case store with provenance; bounded `list_refs` / `fetch`; `append_or_get`; `for_state`. |
@@ -67,25 +72,45 @@ The CLI scripts accept an explicit Claude model.
 
 ### Compact initial context
 
-The first prompt contains: rules digest, goals/moves, the best finish now,
-applicable strategy summaries (with the structured `rule` when one is stored)
-whose case refs carry only `{id, tag, one-line summary}`, a one-line `SHORTLIST`
-(contacts, finishes, creations, rocket reach — no scores), an `ACTIONS` index of
-**every** legal action (id, coordinates, tag, `rocket.now` / `rocket.prep`
-distinct reach) and a `RETRIEVAL` budget. Full per-action evidence and full case
-bodies are not sent.
+The first prompt contains, in this order: rules digest, goals/moves, the same facts for
+**every** legal action (`ACTIONS`: id, coordinates, tag, goal credit, cleared tiles,
+contacts, finishes, creations, `rocket.now` / `rocket.prep` distinct reach), what a
+bounded number of moves open, keep, break and risk (`TACTICS`), applicable strategy
+summaries (with the structured `rule` when one is stored) whose case refs carry only
+`{id, tag, one-line summary}`, and a `RETRIEVAL` budget. Full per-action evidence and full case bodies are not sent.
+
+### The player owns the decision (since policy v2.11 / tools-v2.10)
+
+No player or blind-arm prompt highlights, ranks or recommends a move:
+
+* `ACTIONS` is in the engine's scan order. `BEST_GOAL_PROGRESS`, `BEST_FINISH_NOW`,
+  `SHORTLIST` and the `shortlisted` flag are gone. A missing `contacts`, `finishes`,
+  `creates` or `rocket` means none; the goal credit is always present.
+* Requested details (`tools.player_details`) leave out the `rocketPlan` fields that
+  judge a move or compare it with a "best" one (`tools.VERDICT_KEYS`).
+* Facts come before memory, in the payload and in the task (since policy v2.12; both
+  blind arms use the same steps): compare all moves from the facts, request a missing
+  action fact that could change the choice, use the strategies that apply if the choice
+  is still uncertain or tied, then pick any move that is still tied and say so. There is
+  no programmatic draw. A gain or a cost needs a fact that shows it. The strategies are
+  already in the first prompt, so using them needs no extra call.
+* A fact that nothing measures can be named in `missingMeasurement`.
+
+Strategy texts are learned advice and may still prefer a kind of move. The evidence
+score, the candidate order and `bestFinishNow` are unchanged. They serve the fallback
+ranking, training and diagnostics.
 
 ### Named conditional strategies (since policy v2.4 / tools-v2.5)
 
 The task text is short and names no tactic. It asks the model to finish all goals
-within the moves left: check the trigger and boundary of each strategy, find the
-best action for every strategy that applies and the best one that follows none,
-compare them, and cite only the ids that decided the choice. It asks for details
-only when a missing fact could change the choice.
+within the moves left: compare the moves of all `ACTIONS` from the facts, use the
+strategies whose trigger and boundary fit when the facts do not settle the choice, and
+cite only the ids that decided it. It asks for details when a missing fact could change
+the choice.
 
-* The compact views carry measured rocket reach only. The rule-like
-  comparisons (`prepareVsImmediate`, `finishNowComparison`) are still in the
-  on-demand `rocketPlan`.
+* The compact views carry measured rocket reach only. Since tools-v2.10 the rule-like
+  comparisons (`prepareVsImmediate`, `finishNowComparison`) are not in the on-demand
+  `rocketPlan` either.
 * The two hand-written rocket examples in `cases.json` (source `strategy-doc`)
   are no longer offered to the model. They and the shipped `strategies.json` are
   unchanged, because learned memories and archived runs refer to their ids and
@@ -173,13 +198,46 @@ raw answers, also when no correction was left:
 
 A failed browser request still returns only the error message.
 
+### Tactical evidence (since policy v2.10 / tools-v2.9)
+
+`TACTICS` has at most 8 moves and a fixed legend, in actionId order. The moves are taken
+in turn from four kinds, each in scan order, so no kind hides another: combining two
+specials, creating a special, opening an XX.XX light-ball shape (or breaking a ready one),
+and using a special. No score or goal credit affects the coverage. `omitted` names the
+other moves of these kinds and the moves that cannot be measured, with a note that this
+says nothing about their value.
+
+An entry repeats the guaranteed credit (`goalNow` / `goalNowAtLeast`) and adds what applies:
+`creates`, `keeps`, `uses`, `atRisk`, `opens`, `breaks`, `random` and `blastOnly`.
+The terms keep four certainties apart:
+
+* guaranteed: the goal keys, the same numbers that claims are checked against;
+* known: specials and `ready` shapes, from visible tiles;
+* refill or a later tile: `refill` and `needsTile` shapes, never promised. A shape
+  that cannot pay off within the moves left is not shown;
+* expected: `random`, the complete distribution over a propeller's targets. A goal
+  claim cannot be proven from it.
+
+`blastOnly` covers putting off a goal such as stone: in how many outcomes it stays open
+and what could visibly hit it next. The full evidence of any action is in its details
+(`tactics`). Both blind review arms get the same block. See
+[`tactical_evidence`](AGENT_API.md#what-a-move-opens-keeps-breaks-and-risks-tactical_evidence).
+
+The cheap form costs one engine step per legal action; only the selected moves are run per
+target. It runs when a prompt is built, so a snapshot does not pay for it. The added time
+has not been measured.
+
 ### Goal claims are verified before a move is committed (since policy v2.3)
 
 `Match3Features.goal_effect` (see [AGENT_API.md](AGENT_API.md)) measures the goal
-credit of a move with the engine. The shortlist shows it compactly: `goalNow`
-(exact first wave), `goalNowAtLeast` (random target) and `goalCascadeAtLeast`
-(guaranteed total after the known fall). The details of any legal action include
-the full `goalEffect`.
+credit of a move with the engine. Every `ACTIONS` entry shows it compactly: `goalNow`
+(exact first wave, `{}` for none), `goalNowAtLeast` (random target) and
+`goalCascadeAtLeast` (guaranteed total after the known fall). The details of any legal
+action include the full `goalEffect`.
+
+`contacts` and `finishes` stay estimates: they do not see a vase or magic orb hit by
+a match. The task text says that goal evidence overrides them. The credit is
+measured when the prompt is built, so a snapshot does not pay for it.
 
 A decision that says it makes goal progress must state it as data:
 
@@ -298,14 +356,25 @@ python3 scripts/llm_v2_training.py --promote fall_enabled_rocket --weight-key fa
 ```
 
 `--validate` reads and AST-gates the **whole proposal file before importing it**,
-requires `GENERATED_SOURCE` to be structurally identical to the executed
-`detect`, runs the fixtures and structural invariants (purity, shape, bounds,
+requires `GENERATED_SOURCE` to pass the stricter `authored_gate` and to be
+structurally identical to the executed `detect`, helper functions and constants, runs the fixtures and structural invariants (purity, shape, bounds,
 not-pre-existing, adjacent follow-up, distinct reach = identity count ≤ cell
 reach) on real contexts from four levels, and writes
 `proposals/<name>_validation.json` pinned to the source fingerprint. `--promote`
 refuses without a passing record for the exact current fingerprint, freezes
 `GENERATED_SOURCE` into `approved/`, and records validation summary and reviewer
 in the manifest; the loader re-verifies fingerprint and gate before import.
+
+Since policy v2.8 / tools-v2.7, validation also runs the detector on the contexts
+it gets **during play** (`runtimeSamples`). These are filtered: most actions have
+none. `--promote` refuses an older record without them, and a detector that never
+fired there unless `--allow-inactive` is given. Every approved detector now reaches
+the model. `fall_enabled_rocket` keeps its `rocketPlan` fields; any other one adds
+`detectorFindings` (a count per action), a `DETECTORS` glossary and, for requested
+actions, `approvedDetectors` (at most 3 opportunities of 400 characters). With the
+shipped manifest the prompt is unchanged. If an approved plugin cannot be loaded,
+only its own LLM agent is disabled, with an error when it is selected.
+
 Until promotion, play/evaluation do not run this detector and the comparison
 reports the detector arm as unavailable. The `prepare_rocket_vs_immediate`
 strategy names it as `detectorRef`, which is informational only.
@@ -338,8 +407,8 @@ training, paired), so there are no circular imports.
    (`--model`/`--effort`; in learning runs the `--decision-model`) with the same
    neutral task text, board grid, every legal action with factual measurements,
    goals and hint-free on-demand details (`NEUTRAL_TASK`; `HINT_KEYS` such as
-   `prepareVsImmediate`, `considerFinishNow`, scores and the shortlist are
-   stripped). Only `STRATEGY_MEMORY` differs: `no-memory` gets none; `memory`
+   `prepareVsImmediate`, `finishNowComparison`, scores and the internal candidate
+   order are stripped). Only `STRATEGY_MEMORY` differs: `no-memory` gets none; `memory`
    gets the active memory with every case of this decision (same board, same
    episode or game-log step) and of the same episode or game log excluded, and
    strategies linked to a case of this decision excluded (`isolation` in the
@@ -539,7 +608,7 @@ recorded in `run.json` with status, timing and errors, plus `events.jsonl`:
    draw from the least-exposed decision type, weighting steps by
    `0.5 + score + informativeness`. Steps without a signal qualify only when
    informative. **Prior exposure** follows the parent-memory provenance chain
-   (`prior_exposure`: run → its `parentMemory` run → …, at most 12 runs, cycles
+   (`prior_exposure`: run → its `parentMemory` run → …, the whole chain, cycles
    stop). It counts the decision types already trained (pre-typing runs are
    classified from route/signals), strategies targeted, retained tool
    proposals and pending changes. Boards trained earlier in the chain, or
@@ -643,13 +712,14 @@ recorded in `run.json` with status, timing and errors, plus `events.jsonl`:
    does not provide are recorded as `missingInputs` and the spec becomes
    `skipped-unsupported-input`. Those inputs are an engine trace of chained
    activations, refill colours, random/colour-dependent effects, goals or
-   moves left, obstacle layers, multi-move lookahead and rollouts. When the
+   moves left, obstacle layers (both are available for the board after the
+   fall, as `postFall`), multi-move lookahead and rollouts. When the
    inputs map to no context field at all (`removedCells`, `tileMovements`,
-   `knownBoard`, `specials`, `opportunities`, `knownCascadeWaves`), the spec
+   `knownBoard`, `specials`, `opportunities`, `knownCascadeWaves`, `postFall`), the spec
    becomes `skipped-missing-input`. The spec's fingerprint (summary +
    toolSpec, name excluded) must not have been authored already in this run
    or its parent chain (`skipped-duplicate-spec`). The reviewed move's
-   structural context must be supported (`skipped-unsupported-context`). The
+   structural context or its `postFall` facts must be supported (`skipped-unsupported-context`). The
    Tool Author must also be enabled (`--no-tool-author` → `skipped-disabled`),
    and both the `author` call pool and the series cap need a call left
    (`skipped-budget`).
@@ -667,7 +737,7 @@ recorded in `run.json` with status, timing and errors, plus `events.jsonl`:
    `{"unsupported", "missingInputs"}` instead (`declined-unsupported`). A
    reply is parsed with `detector_codegen.parse_generation` plus a fixture
    check (`invalid-response` on failure). The source is screened by the
-   existing AST gate (`gate-rejected` or `authored`). A failed call is
+   `authored_gate` (`gate-rejected` or `authored`). A failed call is
    recorded as `author-error` and does not fail the run. The directory keeps
    `prompt.txt` (its hash and size are also in the record), `contexts.json`,
    `raw-response.txt`, `generated_source.txt`, `fixtures.json` and the record.
@@ -681,6 +751,35 @@ recorded in `run.json` with status, timing and errors, plus `events.jsonl`:
    with the authored `FIXTURES` and `PROVENANCE`. Without `--yes` it is a dry
    run, and it never overwrites. The normal `--validate` and `--promote`
    follow.
+
+   **What the author can read.** Both author prompts contain `ENGINE_SOURCE`:
+   the excerpts that `scripts/llm_v2_engine_source.py` lists by id (match,
+   creation, blast, damage, move and fall rules, plus a few helpers), at most
+   12,000 characters each and 32,000 together. The model has no tools and no way
+   to request a file; only a change to that reviewed list adds an excerpt.
+   Every context also has `postFall` (`Match3Features.post_fall_facts`, see
+   `docs/AGENT_API.md`): goals, moves left, obstacle layers and specials after the
+   known fall, and what a created rocket/TNT hits next turn from its landing cell
+   or after one legal swap.
+
+   **What the author can write.** One `detect(context)` plus pure helper
+   functions over plain data. `authored_gate` allows only listed syntax, builtins
+   and methods, functions and immutable constants at the top level, and 12,000
+   characters. It is a static check, not a sandbox, and it does not bound run time.
+   Helper names are recorded (`helpers`) and copied to `PROVENANCE`. Helpers of
+   approved detectors are shown to later authors as text (`REUSABLE_HELPERS`);
+   generated code never imports anything. A detector whose source names `postFall` also
+   runs during play for moves that open no focused setup, once it is promoted.
+
+   **Replaying one author run.** The result goes to a new directory below
+   `output/llm-v2-training/author-replays/`; the saved run is only read.
+
+   ```sh
+   RECORD=output/llm-v2-learning/<run>/tool-authoring/episode-<id>/record.json
+   python3 scripts/llm_v2_author_replay.py --record $RECORD                # offline: saved reply, new prompt and gate
+   python3 scripts/llm_v2_author_replay.py --record $RECORD --prompt-only  # only write the new prompt
+   python3 scripts/llm_v2_author_replay.py --record $RECORD --call         # ONE paid call
+   ```
 
    **Episode Tool Author (unconditional, once per completed episode).** After
    the reviewer-requested records, the same stage makes ONE independent call
@@ -757,8 +856,9 @@ recorded in `run.json` with status, timing and errors, plus `events.jsonl`:
    (`propeller-random-target`): `Match3.target()` draws the remote cell with the
    game RNG, so the settled board is not known from the visible state. Light-ball
    effects (`light-ball-effect`) and closed curtains also stay unsupported.
-   The player still uses `structural_setup_context`. A tool whose fixtures come
-   from the projection therefore carries a `runtimeDependency` note: it will not
+   The player uses `focused_setup_contexts`, a filtered `structural_setup_context`
+   that is unsupported on those boards. A tool that does not read `postFall` and whose
+   fixtures come from the projection therefore carries a `runtimeDependency` note: it will not
    fire on those boards until the new sensor is wired into play, which is a
    separate reviewed change with a `POLICY_ID` increment.
 6. **validate** — each edit is first classified against the parent:
@@ -849,7 +949,11 @@ calls (`calling`), `author-error`, `skipped-budget` and `skipped-no-model`, so a
 completed call is never repeated. Each call's pool, model, effort, duration, cost and error is in
 `run.json`. A per-run lock prevents concurrent writers; `--resume` skips done
 stages and finished case reviews (errored cases are retried) and may raise
-budgets. Browse runs at **`/learning.html`** (stage progress, per-step reasons,
+budgets. An unfinished run or series refuses to resume when the engine, agent,
+tools, parameters or `llm_v2_*.py` scripts changed since it started; the error
+names what changed. `--allow-code-change` (learning, ingestion and discovery)
+continues anyway and records it in `identityOverrides`. Runs created before this
+check resume with a note. Browse runs at **`/learning.html`** (stage progress, per-step reasons,
 decision types and selection modes, exploration draws, prior exposure chain,
 held-out coverage, reviews, candidate novelty checks and downgrades, Tool Author
 records (the episode call's status in the panel header; the episode record's
@@ -966,7 +1070,7 @@ off; `--author-model`, `--author-effort` and `--author-timeout` configure it).
      same episode are excluded (they would reveal this move's outcome), and so
      is any strategy linked to a stored case of this very decision.
 
-   The V2 prompt explains how to use strategies and the tools add
+   The V2 prompt explains how to use strategies and the internal tools hold
    rule verdicts, so both arms use one **shared neutral prompt**
    (`NEUTRAL_TASK`) and hint-free views: a compact board grid and every legal
    action with measurements only. `prepareVsImmediate`, `considerFinishNow` /
@@ -1080,7 +1184,11 @@ python3 scripts/llm_v2_learn.py --play --rounds 3 --parent-memory output/llm-v2-
   discovery used). Running, failed and fake discovery runs are refused, and the
   discovery directory is never written to.
 * **select** checks each case again: episode hash, replayed board, human move and
-  arm-record hashes. A case that fails is `not-ingested` with the reason.
+  arm-record hashes. A case that fails is `not-ingested` with the reason. A case is
+  `already-reviewed` when this memory chain already ingested the same recorded
+  decision (`episode:step`), or the same move and reason on the same board. A board
+  that was reviewed only in self-play does not block a human reason. Self-play
+  selection and held-out states still exclude every reviewed board.
 * **review** rebuilds the normal review report. The saved synthesis answers the
   review contract, so no model is called. The case keeps the human's reason, the
   episode and step, and `discoveryRun`/`discoveryCase`.
@@ -1123,7 +1231,7 @@ python3 scripts/llm_v2_compare.py --fake --count 4
 python3 scripts/llm_v2_compare.py --episode <id> --steps 0 1 2 --model claude-haiku-4-5-20251001
 ```
 
-Arms share the decisions, model, shortlist and retrieval budget:
+Arms share the decisions, model, scan-ordered action facts and retrieval budget:
 `tools_memory` (no strategies/cases, no fall detector), `plus_strategy`
 (+ strategies and case retrieval), `plus_detector` (+ the **approved** fall
 detector; omitted and listed under `unavailableArms` while unpromoted — a staged
@@ -1131,7 +1239,7 @@ proposal is never imported). Per arm it separates true model decisions from
 evidence fallbacks; agreement with the recorded action, corrections and
 regressions count only decisions where both compared arms are true model
 decisions. Each non-base arm records an `inputDiff` (strategies and case refs
-added, detector evidence on the shortlist, which rocket-plan fields changed for
+added, detector evidence on the internal candidate order, which rocket-plan fields changed for
 the chosen action) and whether its choice changed. Latency is split into
 collect/model/overhead/total. No rollouts are run. Offline, an arm-aware fake
 model exercises the pipeline; its numbers say nothing about real models.

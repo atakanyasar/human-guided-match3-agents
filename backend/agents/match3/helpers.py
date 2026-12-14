@@ -378,6 +378,36 @@ class Match3Features:
         if key not in self._cache:self._cache[key]=measure(self._environment,action)
         return deepcopy(self._cache[key])
 
+    def tactical_evidence(self, action, *, full=True):
+        """Additive sensor: what one legal action opens, keeps, breaks and uses.
+
+        Specials and XX.XX light-ball shapes before/after the settled known fall, the
+        complete credit distribution over ONE random propeller target, and the visible
+        means left for goals that only blasts damage. One engine step per possible
+        target on private copies; no sampled refills, no follow-up turns.
+        ``full=False`` costs one step and leaves the last two out. See tactical.py.
+        """
+        from .tactical import measure
+        action=self._environment.normalize_action(action)
+        if action not in self._actions:raise ValueError('Expected a legal action.')
+        key=('tactical',bool(full),repr(action))
+        if key not in self._cache:self._cache[key]=measure(self._environment,action,full=full)
+        return deepcopy(self._cache[key])
+
+    def post_fall_facts(self, action):
+        """Additive sensor: goals, obstacles and specials after one legal action's known fall.
+
+        For each rocket/TNT the action made, also the engine-measured result of firing it
+        next turn by a tap or one legal swap. One engine step, plus one per way to fire;
+        no sampled refills. Used by detectors that read ``postFall``. See post_fall.py.
+        """
+        from .post_fall import measure
+        action=self._environment.normalize_action(action)
+        if action not in self._actions:raise ValueError('Expected a legal action.')
+        key=('post-fall',repr(action))
+        if key not in self._cache:self._cache[key]=measure(self._environment,action)
+        return deepcopy(self._cache[key])
+
     def created_rocket_activation_options(self, action, *, grouped_targets=False):
         """Additive sensor: tap/one-swap footprints of newly created rockets.
 

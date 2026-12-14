@@ -3,7 +3,7 @@
 
 Each decision is produced by ``llm_v2.policy.decide``: it runs the read-only
 tools, builds the COMPACT prompt (named conditional strategies with case-ref
-one-liners, one-line shortlist, index of every legal action), lets the model
+one-liners, the same facts for every legal action in scan order), lets the model
 request full action evidence / case bodies for at most ``retrieval_rounds`` bounded rounds (one CLI call per round, then a final
 decision call), validates that the chosen move is a legal action (any legal id)
 and returns a full record. No rollouts are run. The

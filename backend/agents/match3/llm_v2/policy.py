@@ -13,8 +13,9 @@ stores and full reachability of every legal action:
     ``evidence-fallback``. NEVER calls the model and NEVER simulates.
 
 ``decide`` (explicit invocation path)
-    Builds a COMPACT prompt (strategy summaries with case-ref one-liners, a
-    one-line shortlist, an index of every legal action), then runs a bounded
+    Builds a COMPACT prompt (strategy summaries with case-ref one-liners and the
+    same facts for every legal action in scan order; the evidence score, its ranking
+    and any "best" action stay internal), then runs a bounded
     retrieval loop: the model may request full evidence for specific action ids
     and full bodies of offered cases for at most ``retrieval_rounds`` rounds of
     ``retrieval_items`` items, then must choose ANY legal action id. Its goal
@@ -40,7 +41,7 @@ from . import claims, tools, detectors, verifiers
 from . import prompt as prompt_module
 from . import memory as memory_module
 
-POLICY_ID = 'llm-strategy-v2.7'
+POLICY_ID = 'llm-strategy-v2.12'
 # Hand-written examples that seeded the stores. They stay in the files (learned
 # memories and old runs reference them) but are not offered to the model.
 SEED_CASE_SOURCES = ('strategy-doc',)
@@ -54,15 +55,16 @@ DESCRIPTION = ('LLM weighs named conditional strategies against read-only, '
 RULES_DIGEST = (
     'Match-3. Match 3+ to clear tiles; 4-line makes a rocket, 2x2 a propeller, '
     'T/L a TNT, 5-line a disco ball. Specials are colourless. Swapping/tapping a '
-    'special activates it; swapping two specials combines them (disco+special is '
-    'strongest). A direct blast damages obstacles on covered cells; matches damage '
+    'special activates it; swapping two specials combines them. '
+    'A direct blast damages obstacles on covered cells; matches damage '
     'adjacent obstacles. Finish obstacle layers to score obstacle goals. Visible '
     'gravity (tiles falling into cleared cells) is known; the colours that refill '
-    'from the top are UNKNOWN, as are random propeller targets.'
+    'from the top are UNKNOWN, as is the target a propeller draws.'
 )
 
 
 def load_parameters():
+    detectors.require_ready()  # selecting this agent with a broken approved detector fails here, not at import
     return _load_parameters(Path(__file__).with_name('parameters.json'))
 
 
@@ -307,7 +309,7 @@ def run_decision(evidence, strategies, offered_case_ids, case_store, strategy_id
     verification, retrieval trace and timings.
     """
     render = render or _default_render
-    details_fn = details or tools.action_details
+    details_fn = details or tools.player_details
     t = parameters['thresholds']
     rounds = int(t['retrieval_rounds'])
     items = int(t['retrieval_items'])

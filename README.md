@@ -225,6 +225,9 @@ columns, 34 lanterns, four falling turtles and 30 playable moves. See
 **Double Passage** (`double-passage`) is an original 32-move level with vases, ivy and
 crates. See [layout and agent comparison commands](docs/DOUBLE_PASSAGE.md).
 
+**Locked Aqueduct** (`locked-aqueduct`) is an original 25-move level meant to be harder: crate
+gates, ivy-sealed vases and a stone. See [layout, routes and tuning](docs/LOCKED_AQUEDUCT.md).
+
 Live gameplay defaults to `latest` (currently Human V3.4). The alias is
 resolved centrally by `LATEST_AGENT` in the registry. Saved games retain their
 board/RNG when their suggestion agent is upgraded; the configuration change is

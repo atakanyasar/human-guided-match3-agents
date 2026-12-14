@@ -90,7 +90,7 @@ class GenericPrompts(unittest.TestCase):
         built = policy.build_prompt(env)
         payload = prompt_module.read_payload(built['prompt'])
         self.assertNotIn('BEST_IMMEDIATE_ROCKET_REACH', payload)
-        for row in payload['ACTIONS'] + payload['SHORTLIST']:
+        for row in payload['ACTIONS']:
             self.assertLessEqual(set(row.get('rocket') or {}), {'now', 'prep'})
         seeds = {c['id'] for c in CaseStore.load().cases() if c['provenance']['source'] in policy.SEED_CASE_SOURCES}
         self.assertTrue(seeds, 'the shipped examples stay in the store')

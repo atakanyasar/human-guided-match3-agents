@@ -195,9 +195,15 @@ def stage_source(run):
                                                 'parentMemory': parent}
 
 
-def _training_rows(run, source, reviewed):
-    """One row per archived case: ``training`` when verified, else the reason it was left out."""
+def _training_rows(run, source, learned):
+    """One row per archived case: ``training`` when verified, else the reason it was left out.
+
+    ``learned`` is ``prior_exposure(...)['humanEvidence']``. A case is a duplicate when its
+    recorded decision, or the same move and reason on the same board, was ingested before.
+    A board that earlier runs reviewed only in self-play does not block a human reason.
+    """
     settings = run.data['settings']
+    decisions, lessons = set(learned['decisions']), set(learned['fingerprints'])
     if not source['discovery']:
         return []
     root, episodes_dir = learn._abs(source['discovery']['run']), learn._abs(source['discovery']['episodesDir'])
@@ -217,9 +223,9 @@ def _training_rows(run, source, reviewed):
                           'episode': entry['episode'], 'step': entry['step'],
                           'episodesDir': source['discovery']['episodesDir']}}
         rows.append(row)
-        if entry['boardFingerprint'] in reviewed:
+        if f'{entry["episode"]}:{entry["step"]}' in decisions:
             row.update(status='already-reviewed', reason='An earlier run of this memory chain already learned from '
-                                                         'this exact board.')
+                                                         'this recorded human decision.')
             continue
         if entry.get('level') in settings['ingest'].get('excludedLevels', ()):
             row.update(status='not-ingested', reason=f'{entry["level"]} is excluded from training by default '
@@ -230,12 +236,18 @@ def _training_rows(run, source, reviewed):
         except ValueError as exc:
             row.update(status='not-ingested', reason=f'Archived case not used: {exc}.')
             continue
+        lesson = explore.human_fingerprint(entry['boardFingerprint'], target.recorded, record['human']['rationale'])
+        if lesson in lessons:
+            row.update(status='already-reviewed', reason='The same human move and reason on this board was already '
+                                                         'ingested.')
+            continue
+        lessons.add(lesson)
         row.update(_profile(target, learn._setting(run, 'riskMoves')))
         row.update(status='training', selectionMode='human-discovery', score=3, primarySignal='human-reason',
                    proposalKind=record['synthesis']['proposal']['kind'],
                    reason=f'Archived discovery case {entry["id"]} ({record["synthesis"]["recommendation"]}).',
                    signals=[{'kind': 'human-reason', 'severity': 3, 'evidence': {'recordedAction': target.recorded},
-                             'detail': f'Recorded human reason: "{record["human"]["rationale"]}"'}])
+                             'detail': f'{explore.HUMAN_REASON}{record["human"]["rationale"]}"'}])
     return rows
 
 
@@ -289,9 +301,9 @@ def stage_select(run):
     source = learn._read_json(run.path('source.json'))
     exposure = explore.prior_exposure(settings['parentMemory'], root=ROOT)
     carried = explore.pending_edits(settings['parentMemory'], root=ROOT)
-    learned = set(exposure['reviewedBoards'])  # a board that is only a stored CASE can still carry a new rule
-    reviewed = learned | learn._parent_case_boards(run.path('memory', 'v000'))
-    rows = _training_rows(run, source, learned)
+    # Held-out states must be new boards; a human case only has to be new human evidence.
+    reviewed = set(exposure['reviewedBoards']) | learn._parent_case_boards(run.path('memory', 'v000'))
+    rows = _training_rows(run, source, exposure['humanEvidence'])
     train = [r for r in rows if r['status'] == 'training']
     if not train and not carried:
         raise learn.RunError('Nothing to ingest: no verified new archived case and no pending edit in the parent '
@@ -477,6 +489,8 @@ def build_parser():
     source.add_argument('--retry-pending', metavar='RUN', help='Register the edits that an older learning run left '
                                                                'pending; that run is only read.')
     source.add_argument('--resume', metavar='RUN', help='Continue an ingest run (also after --plan).')
+    parser.add_argument('--allow-code-change', action='store_true',
+                        help='Resume although code, tools or parameters changed since the run started (recorded).')
     parser.add_argument('--case', action='append', metavar='ID', help='Only this archived case (h01, ...; repeatable).')
     parser.add_argument('--parent-memory', help='"baseline", a memory version or a learning run (default: the memory '
                                                 'the discovery run used).')
@@ -560,7 +574,8 @@ def main(argv=None, models=None):
             parser.error(str(exc))
         run = create_run(args, settings)
     try:
-        learn.run_pipeline(run, models, stop_before='validate' if args.plan else None)
+        learn.run_pipeline(run, models, stop_before='validate' if args.plan else None,
+                           allow_code_change=args.allow_code_change)
     except (learn.RunError, ModelError, ValueError, OSError, KeyboardInterrupt) as exc:
         print(f'Run {run.root.name} stopped: {exc}\nResume with: python3 scripts/llm_v2_ingest.py --resume '
               f'{learn._rel(run.root)}', file=sys.stderr)

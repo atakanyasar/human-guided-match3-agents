@@ -17,11 +17,29 @@ from datetime import datetime, timezone
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 from match3 import Match3
+from level_loader import playable_levels
 from agents.match3.registry import agent_options, create_agent, recommend_agent
 from agents.match3.config import load_parameters, parameter_hash
 
-LEVELS = ('royal-kingdom-48', 'candy-46-royal', 'pilot', 'curtain-garden', 'royal-kingdom-69', 'royal-kingdom-64',
-          'double-passage')
+LEVELS = playable_levels()
+# This runner never calls a model: these agents play their deterministic evidence ranking here.
+FALLBACK_LABELS = {'llm-v1': 'llm-v1-fallback', 'llm-v2': 'llm-v2-fallback'}
+FALLBACK_NOTE = ('LLM agents are evaluated WITHOUT model calls or learned memory: their rows measure the deterministic '
+                 'evidence fallback, not the live agent. Play the live agent with scripts/play_llm_v2.py.')
+
+
+def display_label(agent_id):
+    """Row label of a registered agent; ``policyAgent`` always keeps the registry id."""
+    return FALLBACK_LABELS.get(agent_id, agent_id)
+
+
+def decision_sources(rows):
+    """How the moves were chosen, e.g. ``evidence-fallback``; older rows only recorded the first move."""
+    found = set()
+    for row in rows:
+        config = row.get('agentConfig') or {}
+        found.update(row.get('decisionSources') or [config.get('decisionSource') or 'policy'])
+    return '+'.join(sorted(found)) or None
 
 
 def run_episode(agent_id, level, seed, move_limit=100, parameters=None):
@@ -31,7 +49,7 @@ def run_episode(agent_id, level, seed, move_limit=100, parameters=None):
     env.moves=move_limit
     agent = create_agent(agent_id) if parameters is None else lambda state: recommend_agent(agent_id,state,parameters)
     start = time.perf_counter(); decision_seconds = 0; simulations = 0; actions = []
-    initial_moves = env.observe()['moves']; identity = None
+    initial_moves = env.observe()['moves']; identity = None; sources = set()
     while not env.outcome()['terminated']:
         if len(actions) >= initial_moves:
             raise ValueError('Environment exceeded initial move budget.')
@@ -40,6 +58,7 @@ def run_episode(agent_id, level, seed, move_limit=100, parameters=None):
         if identity is None:
             identity = {k:v for k,v in recommendation.items()
                         if k not in ('ranking', 'preferredAction', 'simulationCalls')}
+        sources.add(recommendation.get('decisionSource') or 'policy')
         action = recommendation['preferredAction']
         if action not in env.legal_actions():raise ValueError('Agent selected an illegal action.')
         simulations += recommendation.get('simulationCalls', 0)
@@ -54,6 +73,7 @@ def run_episode(agent_id, level, seed, move_limit=100, parameters=None):
                 goalProgress=sum(g['cleared'] for g in goals)/total if total else 1.0,
                 seconds=time.perf_counter()-start, decisionSeconds=decision_seconds,
                 simulationCalls=simulations, actions=actions, agentConfig=identity,
+                decisionSources=sorted(sources),
                 environment=env.metadata)
 
 
@@ -86,7 +106,8 @@ def summarize(rows):
         completed = [r for r in selected if r['status'] in ('won','lost')]
         wins = [r for r in completed if r['won']]
         avg = lambda key: statistics.mean(r[key] for r in completed) if completed else None
-        groups.append(dict(agent=agent, level=level, attempted=len(selected), completed=len(completed),
+        groups.append(dict(agent=agent, level=level, decisionSource=decision_sources(completed),
+                           attempted=len(selected), completed=len(completed),
                            errors=sum(r['status']=='error' for r in selected),
                            timeouts=sum(r['status']=='timeout' for r in selected), wins=len(wins),
                            winRateCompleted=len(wins)/len(completed) if completed else None,
@@ -142,7 +163,7 @@ def main():
     for value in args.variant:
         try:
             label,agent,path=value.split('=',2)
-            if not label or agent not in {a['id'] for a in agent_options()} or label in args.agents or any(v['label']==label for v in variants):raise ValueError('Invalid or duplicate variant label/agent.')
+            if not label or agent not in {a['id'] for a in agent_options()} or label in args.agents or label in map(display_label,args.agents) or any(v['label']==label for v in variants):raise ValueError('Invalid or duplicate variant label/agent.')
             parameters=load_parameters(path)
             variants.append(dict(label=label,agent=agent,path=str(Path(path).resolve()),parameters=parameters,parameterHash=parameter_hash(parameters)))
         except (ValueError,OSError) as exc:parser.error(str(exc))
@@ -158,13 +179,16 @@ def main():
     except ValueError as exc:parser.error(str(exc))
     output = args.output or ROOT/'output/evaluations'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True,exist_ok=False)
+    entries=[dict(agent=a,label=display_label(a),parameters=None) for a in args.agents]+variants
+    fallback = [v['label'] for v in entries if v['agent'] in FALLBACK_LABELS]
+    if fallback:print('NOTE (' + ', '.join(fallback) + '): ' + FALLBACK_NOTE,file=sys.stderr,flush=True)
     manifest = dict(schemaVersion=1, startedAt=datetime.now(timezone.utc).isoformat(), split='custom' if args.seed_prefix else args.split,
-                    seedPrefix=args.seed_prefix,workers=args.workers,seeds=selected_seeds, agents=args.agents+[v['label'] for v in variants], variants=variants, levels=args.levels,
+                    seedPrefix=args.seed_prefix,workers=args.workers,seeds=selected_seeds, agents=[v['label'] for v in entries], variants=variants, levels=args.levels,
                     moveLimit=args.move_limit, timeoutSeconds=args.timeout, provenance=provenance(),
                     budgetNote='Natural agent budgets; planning uses extra simulations. Not an equal-compute comparison.')
+    if fallback:manifest['evidenceFallback'] = dict(agents=fallback, note=FALLBACK_NOTE)
     (output/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     rows = []
-    entries=[dict(agent=a,label=a,parameters=None) for a in args.agents]+variants
     with (output/'episodes.jsonl').open('w') as stream, ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures=[pool.submit(bounded_episode,v['agent'],level,seed,args.timeout,args.move_limit,v['parameters'],v['label'])
                  for level in args.levels for seed in selected_seeds for v in entries]
