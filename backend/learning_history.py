@@ -90,6 +90,7 @@ def _review_summary(record):
     return {'step': record.get('step'), 'status': record.get('status'), 'signals': record.get('signals'),
             'reviewMode': record.get('reviewMode') or 'logged-blind', 'paired': _paired_summary(record, report),
             'recordedRationale': (report.get('reveal') or {}).get('recordedRationale'),
+            'counterfactual': record.get('counterfactual'),
             'decisionType': record.get('decisionType'), 'selectionMode': record.get('selectionMode'),
             'humanNote': record.get('humanNote'), 'reviewModel': record.get('reviewModel'),
             'reviewSource': record.get('reviewSource'), 'error': record.get('error'),
@@ -165,5 +166,6 @@ def read_run(run_id, root=None):
             'selection': selection, 'reviews': reviews, 'candidates': _read(path / 'candidates.json'),
             'validation': _read(path / 'validation.json'), 'memory': memory,
             'detectorProposals': proposals, 'toolAuthoring': _tool_authoring(path), 'events': events,
+            'toolActivation': (run or {}).get('toolActivation'),
             'missingSensors': (_read(path / 'missing-sensors.json') or {}).get('sensors') or [],
             'series': series(series_info.get('id'), root) if series_info else None}

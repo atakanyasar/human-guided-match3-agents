@@ -17,6 +17,8 @@ under ``output/llm-v2-learning/<run>/``:
   validate /  ``llm_v2_learn`` unchanged: new strategies and refinements of existing
   activate    ones are registered after the structural, provenance and duplicate
               checks. A refinement whose base text has changed is not applied.
+              An archived tool draft goes through the same automatic validation
+              and activation as in a learning run (``llm_v2_activation``).
 
 ``llm_v2_discover.py`` runs this by itself after a normal finished discovery
 (``register_discovery``); use the command for older or ``--research-only`` runs,
@@ -48,6 +50,7 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
 
 from agents.match3.llm_common.model import DEFAULT_MODEL, ModelError  # noqa: E402
 from agents.match3.llm_v2 import memory as memory_module, policy, tools  # noqa: E402
+import llm_v2_activation as tool_activation  # noqa: E402
 import llm_v2_explore as explore  # noqa: E402
 import llm_v2_learn as learn  # noqa: E402
 import llm_v2_paired as paired  # noqa: E402
@@ -473,6 +476,7 @@ def settings_from_args(args):
         'humanNotes': {}, 'rollouts': args.rollouts, 'alternatives': args.alternatives,
         'behavioralValidation': not args.no_behavioral_validation, 'maxPromptGrowth': args.max_prompt_growth,
         'registerStrategies': True, 'registerRefinements': True, 'compareRegistered': args.compare_registered,
+        'toolActivation': {'enabled': not args.no_tool_activation, 'timeoutSeconds': args.tool_activation_timeout},
         'fake': args.fake, 'exploreSeed': args.seed, 'riskMoves': args.risk_moves,
         'heldOutLog': learn._rel(learn._abs(args.held_out_log)) if args.held_out_log else None,
         'minFocusedHeldOut': args.min_focused_held_out, 'pairedRollouts': args.paired_rollouts,
@@ -519,6 +523,11 @@ def build_parser():
     parser.add_argument('--min-focused-held-out', type=int, default=defaults['minFocusedHeldOut'])
     parser.add_argument('--paired-rollouts', type=int, default=defaults['pairedRollouts'])
     parser.add_argument('--min-paired-effect', type=float, default=defaults['minPairedEffect'])
+    parser.add_argument('--no-tool-activation', action='store_true',
+                        help='Only reference the archived Tool Author draft. By default a draft that passes the '
+                             'automatic validation becomes active for games that use this run\'s memory.')
+    parser.add_argument('--tool-activation-timeout', type=int, default=tool_activation.TIMEOUT,
+                        help=f'Seconds per validation process ({tool_activation.TIMEOUT}).')
     parser.add_argument('--fake', action='store_true', help='Offline fake comparison model (never adopts a rule).')
     return parser
 
@@ -540,9 +549,12 @@ def register_discovery(root, *, parent=None):
                                       'registered', *(['--parent-memory', str(parent)] if parent else [])])
     settings = settings_from_args(args)
     # The discovery run already decided which levels it may learn from.
-    chosen = open_discovery(root)[1]['settings'].get('excludedLevels')
+    discovery = open_discovery(root)[1]['settings']
+    chosen = discovery.get('excludedLevels')
     if chosen is not None:
         settings['ingest']['excludedLevels'] = chosen
+    # It also decided whether its tool draft may become active; a run made before that choice existed did not.
+    settings['toolActivation'] = discovery.get('toolActivation') or {**settings['toolActivation'], 'enabled': False}
     return learn.run_pipeline(create_run(args, settings))
 
 
@@ -561,7 +573,8 @@ def main(argv=None, models=None):
     else:
         if args.retry_pending and (args.case or args.parent_memory):
             parser.error('--retry-pending uses that run as its parent memory and takes no --case or --parent-memory.')
-        if min(args.held_out, args.timeout, args.rollouts, args.min_focused_held_out, args.paired_rollouts) < 1 \
+        if min(args.held_out, args.timeout, args.rollouts, args.min_focused_held_out, args.paired_rollouts,
+               args.tool_activation_timeout) < 1 \
                 or min(args.alternatives, args.risk_moves, args.min_paired_effect,
                        args.max_validation_calls or 0) < 0 or args.max_prompt_growth < 1:
             parser.error('Counts must be positive (alternatives, risk moves, effect and call limits non-negative; '

@@ -11,6 +11,11 @@ cases by id, each tagged ``supporting``, ``counterexample`` or ``uncertain``.
 An optional ``provenance`` says whether it came from a human or from self-play.
 An optional ``verifier`` names the read-only check of its mechanics
 (``verifiers.py``); an entry without one is a hypothesis and is labelled so.
+An optional ``sequence`` (``SEQUENCE_FIELDS``) keeps the order of a conditional
+plan: the opportunity seen, what blocks it, the preparatory move, the conditional
+continuation, the eventual payoff and the opportunity cost against the competing
+move. A strategy with a sequence is ``provisional``: stored without proof of the
+later links, which tools check one at a time where they can measure them.
 
 The initial prompt receives compact summaries (``applicable`` /
 ``compact_summaries``); the full case bodies are looked up on demand through the
@@ -28,6 +33,9 @@ SEED_PATH = Path(__file__).with_name('strategies.json')
 CASE_TAGS = ('supporting', 'counterexample', 'uncertain')
 RULE_FIELDS = ('trigger', 'preference', 'alternative', 'benefit', 'boundary')
 MAX_RULE_CHARS = 240
+# Order of a conditional plan; any subset of at least two steps may be stated.
+SEQUENCE_FIELDS = ('opportunity', 'blocker', 'preparation', 'continuation', 'payoff', 'opportunityCost')
+MIN_SEQUENCE_STEPS = 2
 
 
 def clean_rule(value):
@@ -43,6 +51,21 @@ def rule_text(rule):
     rule = clean_rule(rule)
     return '' if rule is None else (f'When {rule["trigger"]}, prefer {rule["preference"]} over {rule["alternative"]}: '
                                     f'{rule["benefit"]}. Not when {rule["boundary"]}.')
+
+
+def clean_sequence(value):
+    """The bounded ordered plan (``SEQUENCE_FIELDS``), or None with fewer than two stated steps."""
+    if not isinstance(value, dict):
+        return None
+    out = {k: value[k].strip()[:MAX_RULE_CHARS] for k in SEQUENCE_FIELDS
+           if isinstance(value.get(k), str) and value[k].strip()}
+    return out if len(out) >= MIN_SEQUENCE_STEPS else None
+
+
+def sequence_text(sequence):
+    """One-line form of a sequence (duplicate checks); empty without one."""
+    sequence = clean_sequence(sequence)
+    return '' if sequence is None else ' '.join(f'{k}: {v}.' for k, v in sequence.items())
 
 
 def _canonical(value):
@@ -83,6 +106,9 @@ class StrategyStore:
         # Only the form is checked: an id that this version does not know loads and shows as unverified.
         if 'verifier' in entry and not (isinstance(entry['verifier'], str) and entry['verifier'].isidentifier()):
             raise ValueError('A strategy verifier must be an identifier (leave it out when there is none).')
+        if 'sequence' in entry and clean_sequence(entry['sequence']) != entry['sequence']:
+            raise ValueError(f'A strategy sequence needs at least {MIN_SEQUENCE_STEPS} of {SEQUENCE_FIELDS}, '
+                             f'each non-empty and at most {MAX_RULE_CHARS} chars.')
         return entry
 
     def _add(self, entry):
@@ -101,7 +127,7 @@ class StrategyStore:
 
     def revise(self, identity, *, rationale, date, summary=None, applicability=None,
                expected_benefit=None, detector_ref=None, add_case_refs=None, rule=None, provenance=None,
-               verifier=None):
+               verifier=None, sequence=None):
         """Create the next version of an existing strategy, retaining the change log.
 
         The previous version's fields carry over unless overridden. The change
@@ -110,7 +136,8 @@ class StrategyStore:
         change when given. A new ``summary`` without a ``rule`` drops the earlier
         structured rule, which would otherwise contradict the new text (the prior
         version keeps it). It also drops the ``verifier`` unless one is given: a
-        check of the old mechanics must not vouch for the new text.
+        check of the old mechanics must not vouch for the new text, and the old
+        ``sequence`` unless a new one is given.
         """
         current = self._by_id.get(identity)
         if current is None:
@@ -125,10 +152,13 @@ class StrategyStore:
             updated['summary'] = summary
             updated.pop('rule', None)
             updated.pop('verifier', None)
+            updated.pop('sequence', None)
         if rule is not None:
             updated['rule'] = rule
         if verifier is not None:
             updated['verifier'] = verifier
+        if sequence is not None:
+            updated['sequence'] = sequence
         if applicability is not None:
             updated['applicability'] = applicability
         if expected_benefit is not None:
@@ -214,6 +244,7 @@ class StrategyStore:
             out.append({
                 'id': entry['id'], 'version': entry['version'], 'name': entry['name'],
                 'summary': entry['summary'], **({'rule': entry['rule']} if entry.get('rule') else {}),
+                **({'sequence': entry['sequence'], 'certainty': 'provisional'} if entry.get('sequence') else {}),
                 'expectedBenefit': entry['expectedBenefit'],
                 'detectorRef': entry.get('detectorRef'),
                 'caseRefs': [{'id': r['id'], 'tag': r['tag']} for r in entry['caseRefs']],

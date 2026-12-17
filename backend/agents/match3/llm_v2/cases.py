@@ -154,6 +154,11 @@ class CaseStore:
         value = self._by_id.get(identity)
         return json.loads(json.dumps(value)) if value is not None else None
 
+    def source(self, identity):
+        """The provenance source of a case (e.g. ``human-episode``) without copying it; None when unknown."""
+        value = self._by_id.get(identity)
+        return value['provenance'].get('source') if value is not None else None
+
     def list_refs(self, ids=None, *, limit=None):
         """Bounded compact references (id + one-line summary) for the prompt/tools."""
         chosen = list(self._by_id.values()) if ids is None else [

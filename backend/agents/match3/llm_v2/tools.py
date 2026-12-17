@@ -19,18 +19,20 @@ uncertainty notes. Nothing here samples a transition or runs a rollout.
 Promoted v2 detectors (``detectors.DETECTORS``) run here. ``fall_enabled_rocket``
 feeds the ``rocketPlan``; every other approved detector reaches the model without
 further wiring: a count per action (``detectorFindings``) and its bounded
-opportunities on demand (``approvedDetectors``).
+opportunities on demand (``approvedDetectors``). Automatically activated tools of the
+memory in use (``activated.py``) arrive through the same fields, but carry no weight.
 """
 import hashlib
 import json
 
 from ..helpers import Match3Features, HELPER_API_VERSION
 from . import detectors as detector_surface
-from . import plugins, tactics
+from . import pace, plugins, tactics
 from .detectors import DETECTORS, FROZEN_IDS
 from .verifiers import VERIFIERS
 
-TOOLS_VERSION = 'tools-v2.10'
+# v2.11: conditional tool findings on their action in the initial view; v2.12: PACE (remaining work per move).
+TOOLS_VERSION = 'tools-v2.12'
 MAX_GOAL_LEADERS = 4
 # ``rocketPlan`` fields that judge an action or compare it with a "best" one. The fallback
 # ranking and training use them; the player and the blind arms never see them.
@@ -41,6 +43,20 @@ VERDICT_KEYS = frozenset({'finishNowComparison', 'prepareVsImmediate', 'bestImme
 DEDICATED_DETECTORS = ('fall_enabled_rocket',)
 MAX_DETECTOR_OPPORTUNITIES = 3
 MAX_OPPORTUNITY_CHARS = 400
+# Conditional findings of detectors and activated tools (Tool Author ``CONDITIONAL_GUIDANCE``): shown on their own
+# action in the initial prompt, apart from the measured fields, in scan order and bounded.
+CONDITIONAL_FIELDS = ('condition', 'missing', 'probability', 'probabilityBasis')
+UNKNOWN_BASIS = 'unknown'
+MAX_CONDITIONAL_PER_ACTION = 2
+MAX_CONDITIONAL_TOTAL = 40
+MAX_CONDITIONAL_TEXT = 160
+CONDITIONAL_LEGEND = (
+    "`conditional` on an action lists tool findings that hold only if `condition` is met; `missing` is what must "
+    "still arrive (for example a colour at a cell). They are not measured facts like the other fields. `probability` "
+    "is the chance of that one condition, with `probabilityBasis` naming the mechanic or assumption behind it; null "
+    "means unknown, which is neither zero nor a guarantee. No value is the chance that a whole plan works. "
+    "`conditionalMore` counts further findings: request the action for them."
+)
 
 
 def _horizon(features, t):
@@ -217,6 +233,9 @@ def _action_evidence(sensor, action, focused, t, detector_set):
     for detector in detector_set:
         wants_facts = getattr(detector.detect, 'reads_post_fall', False)
         result = detector.detect(features, with_post_fall(sensor, action, context) if wants_facts else context, rockets)
+        if detector.weight_key is None:  # an automatically activated tool: facts only, never part of the score
+            detector_results[detector.id] = result
+            continue
         value = detector.value(result, t)
         # Next-turn value is discounted by the move horizon so late-game setups
         # are not over-rewarded; approved detectors report next-turn setups and share it.
@@ -262,18 +281,21 @@ def _finish_now_comparison(rows, moves_left):
     return {'actionId': best, 'estimatedFinishes': finishes[best]} if finishes[best] else None
 
 
-def collect(environment, parameters, *, detector_set=None):
+def collect(environment, parameters, *, detector_set=None, active_tools=None):
     """Build full evidence: board summary, per-action detector results and plans.
 
     Returns every legal action's evidence (recording, fallback ranking, full
     reachability) and a bounded candidate order for the compact shortlist.
     ``detector_set`` defaults to the active ``DETECTORS``; the comparison harness
-    passes a subset to isolate the approved-detector arm.
+    passes a subset to isolate the approved-detector arm. ``active_tools``
+    (``activated.ActiveTools`` of the memory in use) adds facts and changes no score.
     """
     detector_surface.require_ready()
     t = parameters['thresholds']
     w = parameters['weights']
     detector_set = DETECTORS if detector_set is None else tuple(detector_set)
+    if active_tools:
+        detector_set += active_tools.detectors
     sensor = Match3Features(environment)
     focused = runtime_contexts(sensor)
     legal = sensor.legal_actions()
@@ -292,9 +314,10 @@ def collect(environment, parameters, *, detector_set=None):
     finish_now = _finish_now_comparison(rows, board['movesLeft'])
     limit = int(t['candidate_limit'])
     ranked = sorted(range(len(rows)), key=lambda i: rows[i]['score'], reverse=True)
-    return {'board': board, 'rows': rows, 'candidateOrder': ranked[:limit],
+    return {'board': board, 'pace': pace.measure(environment), 'rows': rows, 'candidateOrder': ranked[:limit],
             'bestImmediateRocketReach': len(best_ids), 'bestFinishNow': finish_now,
             'detectorIds': [d.id for d in detector_set],
+            **({'activeTools': active_tools.describe()} if active_tools else {}),
             'setupStatistics': focused['statistics'], 'helperApiVersion': HELPER_API_VERSION,
             'tieBreakSeed': sensor.tie_break_seed(), '_legalActions': legal, '_sensor': sensor}
 
@@ -341,6 +364,15 @@ def goal_leaders(evidence, limit=MAX_GOAL_LEADERS):
     return [{'actionId': index, **goal_view(evidence, index)} for index in ranked[:limit]]
 
 
+def pace_view(evidence):
+    """``{'PACE': {...}}``: remaining goal work and the work per move it needs (``pace.py``), or nothing.
+
+    Board-level, identical for every action and both prompts; no move is named or rated.
+    """
+    found = evidence.get('pace')
+    return {'PACE': {**found, 'legend': pace.LEGEND}} if found and found.get('goals') else {}
+
+
 def tactics_view(evidence, limit=tactics.MAX_TACTICS):
     """``{'TACTICS': {...}}``: what a bounded number of moves open, keep, break and risk, or nothing.
 
@@ -374,11 +406,26 @@ def detector_findings(row):
     return {'detectorFindings': counts} if counts else {}
 
 
+def _applies_when(name, result):
+    """An activated tool brings its own text; a globally approved one has it in the manifest."""
+    return str(result.get('appliesWhen') or detector_surface.APPLICABILITY.get(name, ''))[:200]
+
+
 def detector_glossary(evidence):
     """``{'DETECTORS': {id: meaning}}`` for the ``detectorFindings`` on this board, or nothing."""
-    fired = dict.fromkeys(name for row in evidence['rows'] for name in _generic_detectors(row))
+    fired = {name: result for row in evidence['rows'] for name, result in _generic_detectors(row).items()}
     return {'DETECTORS': {name: 'detectorFindings counts its next-turn setups; request the action for details. '
-                                + detector_surface.APPLICABILITY.get(name, '')[:200] for name in fired}} if fired else {}
+                                + _applies_when(name, result) for name, result in fired.items()}} if fired else {}
+
+
+def active_tools_record(evidence):
+    """``{'activeTools': {...}}`` with the tools in use and their failed calls; nothing when none is active."""
+    if 'activeTools' not in evidence:
+        return {}
+    errors = [{'tool': name, 'actionId': index, 'error': result['error']}
+              for index, row in enumerate(evidence['rows'])
+              for name, result in row['detectors'].items() if result.get('error')]
+    return {'activeTools': {**evidence['activeTools'], 'errorCount': len(errors), 'errors': errors[:5]}}
 
 
 def _bounded_opportunity(item):
@@ -395,9 +442,70 @@ def _bounded_opportunity(item):
     return out
 
 
+def _short(value):
+    return str(value).strip()[:MAX_CONDITIONAL_TEXT]
+
+
+def _conditional_summary(name, item):
+    """One conditional finding as the player sees it: the tool, what fired and its stated condition. Nothing else.
+
+    A probability is kept only as a number from 0 to 1 with a stated basis; otherwise it is
+    shown as unknown (null), never invented or dropped to zero.
+    """
+    out = {'tool': name}
+    if isinstance(item.get('type'), str):
+        out['type'] = item['type'][:60]
+    position = item.get('position')
+    if isinstance(position, (list, tuple)) and len(position) == 2 and all(type(v) is int for v in position):
+        out['position'] = list(position)
+    if isinstance(item.get('condition'), str) and item['condition'].strip():
+        out['condition'] = _short(item['condition'])
+    missing = item.get('missing')
+    if missing is not None:
+        text = json.dumps(missing, default=str, separators=(',', ':'))
+        out['missing'] = missing if len(text) <= MAX_CONDITIONAL_TEXT else _short(text)
+    probability, basis = item.get('probability'), str(item.get('probabilityBasis') or '').strip()
+    justified = (type(probability) in (int, float) and 0 <= probability <= 1 and basis
+                 and basis.lower() != UNKNOWN_BASIS)
+    out['probability'] = probability if justified else None
+    out['probabilityBasis'] = _short(basis) if justified else UNKNOWN_BASIS
+    return out
+
+
+def conditional_summaries(evidence, *, total=MAX_CONDITIONAL_TOTAL, skip=()):
+    """``{actionId: {'conditional': [...], 'conditionalMore': n?}}`` for every action with a conditional finding.
+
+    Any action, shortlisted or not, in scan order; at most ``MAX_CONDITIONAL_PER_ACTION``
+    per action and ``total`` per prompt (the rest is counted in ``conditionalMore``).
+    Nothing is sorted by probability or by any other value. ``skip``: blocked action ids,
+    which neither appear nor use the budget.
+    """
+    out, shown, skip = {}, 0, set(skip)
+    for index, row in enumerate(evidence['rows']):
+        if index in skip:
+            continue
+        found = [(name, o) for name, result in _generic_detectors(row).items()
+                 for o in result['opportunities'] if isinstance(o, dict) and any(k in o for k in CONDITIONAL_FIELDS)]
+        if not found:
+            continue
+        keep = max(0, min(MAX_CONDITIONAL_PER_ACTION, total - shown))
+        entry = {'conditional': [_conditional_summary(name, o) for name, o in found[:keep]]} if keep else {}
+        if len(found) > keep:
+            entry['conditionalMore'] = len(found) - keep
+        shown += keep
+        out[index] = entry
+    return out
+
+
+def conditional_legend(actions):
+    """``{'CONDITIONAL': legend}`` when an action in ``actions`` (prompt entries) has a conditional field."""
+    return {'CONDITIONAL': CONDITIONAL_LEGEND} if any(
+        'conditional' in a or 'conditionalMore' in a for a in actions) else {}
+
+
 def approved_detector_view(row):
     """Bounded evidence of every generic approved detector that fired, for ``action_detail``."""
-    return [{'id': name, 'appliesWhen': detector_surface.APPLICABILITY.get(name, '')[:200],
+    return [{'id': name, 'appliesWhen': _applies_when(name, result),
              'count': _finding_count(result),
              'opportunities': [_bounded_opportunity(o) for o in result['opportunities'][:MAX_DETECTOR_OPPORTUNITIES]],
              'uncertainty': result.get('uncertainty')}
@@ -411,8 +519,9 @@ def all_actions_view(evidence):
     all of them on the same measurements. Nothing shows a score, a rank or whether an
     action is in the internal candidate order. The goal credit is always present;
     ``contacts``, ``finishes``, ``creates`` and ``rocket`` are left out when there is none.
+    Conditional tool findings (``conditional_summaries``) follow on their own action.
     """
-    view = []
+    view, conditional = [], conditional_summaries(evidence)
     for index, row in enumerate(evidence['rows']):
         imm = row['detectors']['immediate_effect']['signals']
         item = {'actionId': index, 'action': row['action'], 'tag': row['tag'], **goal_view(evidence, index),
@@ -425,6 +534,7 @@ def all_actions_view(evidence):
         if plan:
             item['rocket'] = plan
         item.update(detector_findings(row))
+        item.update(conditional.get(index, {}))
         view.append(item)
     return view
 
@@ -496,7 +606,11 @@ def candidate_view(evidence):
     return [action_detail(evidence, index) for index in evidence['candidateOrder']]
 
 
-def fingerprint():
-    """Stable identity of the tool surface (version, helper API, detectors, strategy verifiers)."""
+def fingerprint(active_tools=None):
+    """Stable identity of the tool surface (version, helper API, detectors, strategy verifiers).
+
+    With automatically activated tools it is ``<surface>+<set fingerprint>``; the first part stays comparable.
+    """
     body = '|'.join([TOOLS_VERSION, str(HELPER_API_VERSION)] + [d.id for d in DETECTORS] + sorted(VERIFIERS))
-    return hashlib.sha256(body.encode()).hexdigest()[:16]
+    surface = hashlib.sha256(body.encode()).hexdigest()[:16]
+    return f'{surface}+{active_tools.fingerprint}' if active_tools else surface

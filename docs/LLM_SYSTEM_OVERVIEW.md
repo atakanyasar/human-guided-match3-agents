@@ -333,8 +333,9 @@ adopted. One seed gives direction only. Claims need more seeds and levels.
 
 ## Verified state today
 
-The current version is policy v2.12 with tools v2.10. The Player compares moves from the facts first and
-uses learned strategies when the facts do not settle the choice. Its prompts are shorter and no longer centred on
+The current version is policy v2.18 with tools v2.12 (v2.18: human-first strategy flow: rules written from human reasoning and their human cases are offered first, each is tested and linked to concrete actions in `strategyChecks` before the comparison, and a blind decision also loses rules learned from that decision; v2.17: progress judged against the PACE of remaining goal work over about 3 moves, certainty no longer a preference; v2.16: payoff or setup first, then wide clears near goals over a small non-urgent hit; v2.15: conditional tool findings on their action in the initial prompt; v2.14: optional versioned prompt overlays of a memory). The Player first tests learned strategies, human reasoning first, on the
+actual actions. It then compares moves from the facts, treats unmeasured effects as uncertain rather than zero, and
+weighs preparation against immediate gain when moves allow. Its prompts are shorter and no longer centred on
 rockets. They show the same facts for every legal move in board order, including sure goal progress, and
 never rank or recommend one: the Player decides. For some
 moves they also show what the move opens, keeps or breaks, and the chances when a target is random. It checks the Player's goal claims against the game engine before a move is made and shows the

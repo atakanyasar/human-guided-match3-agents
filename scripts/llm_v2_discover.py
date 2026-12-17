@@ -44,7 +44,7 @@ decision model already sees, with and without strategy memory:
           reply validation, AST gate, artifacts and handoff) over restored human
           boards. Each decision has a stable ref (``<episode prefix>-s<step>``),
           so equal step numbers of different episodes stay apart. The same set
-          of decisions is not sent twice. Code is never executed or staged here.
+          of decisions is not sent twice. This stage never executes or stages code.
   report  ``report.md`` (human-readable per-case comparison), ``comparison.json``
           and ``candidates.json`` (learning-compatible candidate records with a
           deterministic novelty check). Tool requests are also written to
@@ -59,7 +59,9 @@ memory this run read. ``registration.json`` names it. Registered strategies are
 hypotheses, not measured results; refinements of existing strategies too.
 ``--research-only`` skips this, e.g. for historical comparisons; offline fake runs
 and runs created before registration existed are never registered automatically.
-No detector is drafted. Authored code reaches ``llm_v2/proposals`` only through the explicit
+A saved tool draft is validated in a separate process and, when sound, activated for
+the registered memory only (``llm_v2_activation``; ``--no-tool-activation`` turns it
+off). It never reaches ``llm_v2/proposals`` or the approved manifest without the explicit
 ``llm_v2_training.py --stage-authored`` handoff. Budgets are per pool
 (``decision``, ``synthesis``, ``author``) and persisted; ``--resume`` reuses
 every finished call and retries only transport failures, interrupted or
@@ -87,11 +89,12 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
         sys.path.insert(0, str(_path))
 
 from match3 import canonical_action  # noqa: E402
-from agents.match3.llm_v2 import policy, verifiers  # noqa: E402
+from agents.match3.llm_v2 import activated, overlays, policy, verifiers  # noqa: E402
 from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
 from agents.match3.llm_v2 import prompt as prompt_module  # noqa: E402
-from agents.match3.llm_v2.strategies import RULE_FIELDS  # noqa: E402
+from agents.match3.llm_v2.strategies import RULE_FIELDS, clean_sequence  # noqa: E402
 from agents.match3.llm_common.model import ClaudeModel, ModelError, DEFAULT_MODEL, DEFAULT_EFFORT  # noqa: E402
+import llm_v2_activation as tool_activation  # noqa: E402
 import llm_v2_explore as explore  # noqa: E402
 import llm_v2_learn as learn  # noqa: E402
 import llm_v2_paired as paired  # noqa: E402
@@ -142,22 +145,34 @@ SYNTHESIS_TASK = (
     "human move, the human reason or the outcome. HUMAN is now revealed (the outcome is not given).\n"
     "Decide what each arm captured of the human's reason, what the human reason adds beyond both, and recommend "
     "exactly ONE: `keep-example` (store as an example only: already captured, or too specific to generalise; "
-    "proposal kind keep or link), `propose-rule` (a decision rule the memory lacks; proposal kind refine or "
+    "proposal kind keep or link), `propose-rule` (a decision rule the memory lacks, including a conditional one "
+    "that is not proven; proposal kind refine or "
     "propose-strategy, with revisedSummary <= 600 chars) or `request-tool` (the decision depends on a fact no "
     "current tool in AVAILABLE_TOOLS measures; proposal kind propose-detector with \"name\": \"<new snake_case "
     "identifier>\" and " + tool_spec.TOOL_SPEC_FORMAT + "; DETECTOR_CONTEXT_INPUTS lists what a detector can and "
     "cannot read). Keep OBSERVED facts (values present in BOARD, ACTIONS or DETAILS, with coordinates) separate from INFERENCES "
     "(your interpretation, e.g. of the human's intent). Give the coordinates the rule is about, one concrete "
-    "legal alternative actionId (not the human's) and why it is worse or equal, and a BOUNDARY: a near-negative, "
+    "legal alternative actionId (not the human's) and how it compares (it may gain more now but give up the plan), "
+    "and a BOUNDARY: a near-negative, "
     "similar board where the rule must NOT fire. Add to the proposal \"novelty\": {\"decision\": "
     "\"no-change|case-only|new-condition|new-strategy|new-tool|restatement\", \"closestExisting\": \"...\", "
-    "\"newClaim\": \"<= 240 chars\", \"evidence\": \"...\"}. `verdict` compares the HUMAN move (recorded) with "
+    "\"newClaim\": \"<= 240 chars\", \"evidence\": \"...\", \"novelElement\": \"<part>: <what memory lacks, or "
+    "empty>\"}. `verdict` compares the HUMAN move (recorded) with "
     "the `memory` arm move (agent). A new or refined strategy is stored as a hypothesis for later games, never as a "
     "proven rule; a tool request waits for human review.\n"
+    "HUMAN SEQUENCE. Before judging, reconstruct the human's plan in order in \"humanSequence\": the opportunity "
+    "they saw, the blocker in its way, the preparatory action (this move), the conditional continuation, the "
+    "eventual payoff, and the opportunity cost against the strongest competing action; leave out steps the reason "
+    "does not imply. In \"links\" say for each step-to-step link whether the packet measures it (`measured`, with the "
+    "field), shows it false (`contradicted`), or not (`unmeasured`, with what would measure it). A link that needs a "
+    "refill, a random target or a later turn is unmeasured, not false. Unmeasured links do not make the plan "
+    "case-only: when it adds a trigger, condition, preparation or payoff that ACTIVE_MEMORY lacks, recommend "
+    "propose-rule even if a strategy overlaps it; keep-example is for plans memory already states in full.\n"
     + paired.EXPLORATION_GUIDANCE + "\n"
     "Here the overlooked move is usually the HUMAN move as seen from the arms: ground it against the concrete "
-    "alternative it beat (`rule.alternative`), with `rule.when` as the trigger and `rule.boundary` as the "
-    "near-negative; when these cannot be grounded, recommend keep-example.\n"
+    "competing alternative (`rule.alternative`), with `rule.when` as the trigger and `rule.boundary` as the "
+    "near-negative; when these cannot be grounded on the board, recommend keep-example. A payoff that is only "
+    "conditional does not count as ungrounded.\n"
     + generator.GENERATOR_TASK + "\n"
     "Here the reasoning to generalise is the one in HUMAN. `rule` stays the grounded statement about THIS board; "
     "\"strategyGenerator\" is the general strategy.\n"
@@ -165,6 +180,9 @@ SYNTHESIS_TASK = (
     '{"arms": {"no-memory": {"captured": "yes|partial|no", "explanation": "..."}, '
     '"memory": {"captured": "yes|partial|no", "explanation": "...", "memoryEffect": "helped|hurt|none|unclear"}}, '
     '"humanReasonAdds": "...", '
+    '"humanSequence": {"opportunity": "...", "blocker": "...", "preparation": "...", "continuation": "...", '
+    '"payoff": "...", "opportunityCost": "...", "links": [{"from": "<step>", "to": "<step>", '
+    '"status": "measured|unmeasured|contradicted", "source": "<packet field>", "need": "<if unmeasured>"}]}, '
     '"observedFacts": [{"fact": "...", "source": "<packet field>", "coordinates": [[r, c], ...]}], '
     '"inferences": [{"claim": "...", "basis": "..."}], '
     '"recommendation": "keep-example|propose-rule|request-tool", '
@@ -405,7 +423,8 @@ def case_context(run, entry):
         raise learn.RunError(f'{entry["id"]}: restored board differs from the selected board.')
     episode = states.read_episode(entry['episode'], episodes_dir)
     decision = episode['decisions'][entry['step']]
-    ctx = paired.case_context(target, texts=human_texts(decision), identifiers=[entry['episode']])
+    ctx = paired.case_context(target, texts=human_texts(decision), identifiers=[entry['episode']],
+                              active_tools=activated.load(memory_spec(settings)))
     ctx['decision'] = decision
     return ctx
 
@@ -437,6 +456,30 @@ def _text(value, name, limit=600):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f'{name} must be a non-empty string.')
     return value.strip()[:limit]
+
+
+LINK_STATUSES = ('measured', 'unmeasured', 'contradicted')
+MAX_LINKS = 6
+
+
+def clean_human_sequence(value):
+    """The optional ordered human plan with per-link measurement status, or None. Never raises.
+
+    Steps follow ``SEQUENCE_FIELDS`` (at least two); a malformed link is dropped, so
+    an older or partial reply keeps its meaning. ``unmeasured`` is not ``false``.
+    """
+    steps = clean_sequence(value)
+    if steps is None:
+        return None
+    links, raw = [], value.get('links')
+    for link in raw[:MAX_LINKS] if isinstance(raw, list) else []:
+        if not isinstance(link, dict) or link.get('status') not in LINK_STATUSES:
+            continue
+        links.append({'from': str(link.get('from') or '')[:40], 'to': str(link.get('to') or '')[:40],
+                      'status': link['status'], 'source': str(link.get('source') or '')[:120],
+                      **({'need': str(link['need'])[:300]} if link['status'] == 'unmeasured'
+                         and isinstance(link.get('need'), str) and link['need'].strip() else {})})
+    return {**steps, 'links': links}
 
 
 def validate_synthesis(choice, *, height, width, legal_ids, human_id, strategy_ids):
@@ -503,9 +546,10 @@ def validate_synthesis(choice, *, height, width, legal_ids, human_id, strategy_i
                 'alternative': {'actionId': alternative['actionId'],
                                 'whyNot': _text(alternative.get('whyNot'), 'rule.alternative.whyNot')},
                 'boundary': _text(rule.get('boundary'), 'rule.boundary')}
+    sequence = clean_human_sequence(choice.get('humanSequence'))
     return {**review, 'arms': out_arms, 'humanReasonAdds': _text(choice.get('humanReasonAdds'), 'humanReasonAdds'),
             'observedFacts': out_facts, 'inferences': out_inferences, 'recommendation': recommendation,
-            'rule': out_rule}
+            'rule': out_rule, **({'humanSequence': sequence} if sequence else {})}
 
 
 def human_reveal(decision, evidence):
@@ -550,19 +594,20 @@ def synthesis_packet(entry, ctx, arm_records, strategy_store):
                            'matchesHuman': {a: answers[a]['matchesHuman'] for a in ARMS}},
             'HUMAN': human, 'DETAILS': details,
             'ACTIVE_MEMORY': [{'id': s['id'], 'version': s['version'], 'summary': s['summary'],
-                               **({'rule': s['rule']} if s.get('rule') else {})}
+                               **({'rule': s['rule']} if s.get('rule') else {}),
+                               **({'sequence': s['sequence']} if s.get('sequence') else {})}
                               for s in strategy_store.strategies()],
             'verifierChecks': verifiers.review_view(evidence, strategy_store.strategies(), detail_ids),
-            'AVAILABLE_TOOLS': explore.tool_catalog()['tools'],
+            'AVAILABLE_TOOLS': explore.tool_catalog(ctx['activeTools'])['tools'],
             'DETECTOR_CONTEXT_INPUTS': {'provided': sorted(tool_spec.SUPPORTED_INPUTS),
                                         'notProvided': [u[0] for u in tool_spec.UNSUPPORTED_INPUTS]}}
 
 
-def annotate(synthesis_record, strategy_store, known_tools, earlier):
+def annotate(synthesis_record, strategy_store, known_tools, earlier, active_tools=None):
     """Deterministic checks layered on the synthesis (novelty, tool inputs); no adoption."""
     validated = synthesis_record['synthesis']
     proposal = validated['proposal']
-    novelty = explore.assess_novelty(proposal, strategy_store, explore.tool_catalog(),
+    novelty = explore.assess_novelty(proposal, strategy_store, explore.tool_catalog(active_tools),
                                      pending_tools=known_tools, earlier=earlier)
     rejected = {a['actionId'] for a in synthesis_record['human']['rejectedAlternatives']}
     out = {'novelty': novelty,
@@ -573,6 +618,12 @@ def annotate(synthesis_record, strategy_store, known_tools, earlier):
         out['toolInputs'] = {'supported': supported, 'missing': missing,
                              'specFingerprint': tool_spec.spec_fingerprint(proposal.get('summary'), spec)}
     return out
+
+
+def synthesis_prompt(packet):
+    """The synthesis task (with the selected overlay's Reviewer/Strategy Generator notes) and its packet."""
+    return SYNTHESIS_TASK + training.review_notes() + '\n\n' + json.dumps({'SYNTHESIS': packet},
+                                                                          separators=(',', ':'), default=str)
 
 
 def run_synthesis(run, entry, ctx, model, strategy_store, retry_invalid):
@@ -590,7 +641,7 @@ def run_synthesis(run, entry, ctx, model, strategy_store, retry_invalid):
             raise learn.RunError(f'{entry["id"]}: arm {arm} has no persisted answer; synthesis refused.')
         arm_records[arm], arm_hashes[arm] = record, learn._sha(arm_path)
     packet = synthesis_packet(entry, ctx, arm_records, strategy_store)
-    text = SYNTHESIS_TASK + '\n\n' + json.dumps({'SYNTHESIS': packet}, separators=(',', ':'), default=str)
+    text = synthesis_prompt(packet)
     record = {'case': entry['id'], 'startedUtc': _utc(), 'modelConfig': model.config(), 'prompt': text,
               'promptSha256': _sha_text(text), 'armRecordSha256': arm_hashes, 'human': packet['HUMAN'],
               'comparison': packet['COMPARISON']}
@@ -704,9 +755,15 @@ def measurement_requests(run, cases):
         for arm in ARMS:
             choice = (learn._read_json(_arm_path(run, entry, arm)) or {}).get('choice') or {}
             out.append(tool_spec.measurement_request(choice.get('missingMeasurement'), f'blind-arm:{arm}', **where))
-        synthesis = (learn._read_json(_synthesis_path(run, entry)) or {}).get('synthesis') or {}
+        record = learn._read_json(_synthesis_path(run, entry)) or {}
+        synthesis = record.get('synthesis') or {}
         out.append(tool_spec.measurement_request((synthesis.get(generator.KEY) or {}).get('missingMeasurement'),
                                                  'strategy-generator', **where))
+        for link in (synthesis.get('humanSequence') or {}).get('links') or []:  # one unmeasured link, not the plan
+            if link['status'] == 'unmeasured' and len(link.get('need') or '') >= 8:
+                out.append(tool_spec.measurement_request(
+                    {'need': link['need'], 'why': f'Unmeasured link {link["from"]} -> {link["to"]} of the human plan.',
+                     'actionId': (record.get('human') or {}).get('actionId')}, 'synthesis-link', **where))
     return [request for request in out if request]
 
 
@@ -728,6 +785,9 @@ def synthesis_hints(run, cases, shown=()):
                 'humanReasonAdds': synthesis['humanReasonAdds'][:300]}
         if proposal.get('toolSpec'):
             hint.update(name=proposal.get('name'), toolSpec=proposal['toolSpec'])
+        links = (synthesis.get('humanSequence') or {}).get('links')
+        if links:  # which links of the human plan the packet measured and which it did not
+            hint['planLinks'] = [{k: link[k] for k in ('from', 'to', 'status', 'need') if link.get(k)} for link in links]
         hints.append(hint)
     if len(hints) > MAX_HINTS:
         hints.sort(key=lambda h: (h['ref'] not in shown, h['recommendation'] != 'request-tool'))
@@ -759,6 +819,26 @@ def _author_record(run, selection, author, directory, fingerprint):
     if author.remaining() < 1:
         budget = run.data['budgets']['author']
         return skip('skipped-budget', f'Author call pool exhausted ({budget["used"]}/{budget["limit"]}).')
+    picks, steps, contexts, measurements = author_inputs(run, cases)
+    record['episode']['shownDecisions'] = len(picks)
+    # Tools requested by this run's syntheses are hints, not existing tools: the author may implement one.
+    active_tools = activated.load(memory_spec(run.data['settings']))
+    existing = learn._existing_tools({}, [], active_tools)
+    return tool_author.run_episode_author(
+        directory, record, record_path=learn._rel(directory / 'record.json'), author=author, steps=steps,
+        contexts=contexts, episode={**record['episode'], 'fingerprint': fingerprint},
+        catalog=explore.tool_catalog(active_tools), existing_tools=existing,
+        existing_names={t['name'].split(':', 1)[-1] for t in existing},
+        hints=synthesis_hints(run, cases, {entry['ref'] for entry, _ in picks})
+        + tool_spec.measurement_hints(measurements), event=run.event)
+
+
+def author_inputs(run, cases):
+    """The episode Tool Author's evidence for ``cases`` only: ``(picks, steps, contexts, measurements)``.
+
+    Shared by this run's author stage and the prompt improver's measurement handoff,
+    which passes development cases only.
+    """
     entries = [{**c, 'case': c['id'], 'ref': tool_author.case_ref(c['episode'], c['step']),
                 'decisionType': c['reasonType'], 'decisionFeatures': c.get('reasonTypes')} for c in cases]
     measurements = measurement_requests(run, cases)
@@ -771,7 +851,6 @@ def _author_record(run, selection, author, directory, fingerprint):
             synthesis = (learn._read_json(_synthesis_path(run, entry)) or {}).get('synthesis') or {}
             entry['score'] = int(synthesis.get('recommendation') == 'request-tool')
     picks = tool_author.pick_episode_steps(entries)
-    record['episode']['shownDecisions'] = len(picks)
     restored = []
     for entry, why in picks:
         ctx = case_context(run, entry)  # re-verifies the episode hash and the board
@@ -780,15 +859,7 @@ def _author_record(run, selection, author, directory, fingerprint):
                          'humanAction': ctx['decision']['action'], 'reason': ctx['decision'].get('rationale'),
                          'arms': {a: r['choice'] for a, r in arms.items() if r.get('choice')}})
     steps, contexts = tool_author.human_case_evidence(restored)
-    # Tools requested by this run's syntheses are hints, not existing tools: the author may implement one.
-    existing = learn._existing_tools({}, [])
-    return tool_author.run_episode_author(
-        directory, record, record_path=learn._rel(directory / 'record.json'), author=author, steps=steps,
-        contexts=contexts, episode={**record['episode'], 'fingerprint': fingerprint},
-        catalog=explore.tool_catalog(), existing_tools=existing,
-        existing_names={t['name'].split(':', 1)[-1] for t in existing},
-        hints=synthesis_hints(run, cases, {entry['ref'] for entry, _ in picks})
-        + tool_spec.measurement_hints(measurements), event=run.event)
+    return picks, steps, contexts, measurements
 
 
 def stage_author(run, models):
@@ -864,6 +935,8 @@ def candidate_for(entry, synthesis_record, annotations):
                  'reviewSource': 'discovery-synthesis', 'novelty': annotations['novelty'],
                  'rule': s['rule'], 'adopted': False, 'provenance': {'origin': 'human', 'reason': 'stated'},
                  **({'strategyGenerator': s['strategyGenerator']} if s.get('strategyGenerator') else {}),
+                 **({'humanSequence': s['humanSequence']} if s.get('humanSequence') else {}),
+                 **({'provisional': True} if annotations['novelty'].get('provisional') else {}),
                  'evidence': {'verdict': s['verdict'], 'applicability': s['applicability'],
                               'decisionImpact': s['decisionImpact'], 'exceptions': s['exceptions'],
                               'recordedAction': synthesis_record['human']['action']}}
@@ -1023,7 +1096,8 @@ def stage_report(run):
         arms = {a: learn._read_json(_arm_path(run, entry, a)) or {} for a in ARMS}
         synthesis = learn._read_json(_synthesis_path(run, entry))
         if synthesis and synthesis.get('status') == 'synthesized':
-            annotations = annotate(synthesis, strategy_store, known_tools, earlier)
+            annotations = annotate(synthesis, strategy_store, known_tools, earlier,
+                                   activated.load(memory_spec(settings)))
             synthesis['annotations'] = annotations
             learn._write_json(_synthesis_path(run, entry), synthesis)
             candidate = candidate_for(entry, synthesis, annotations)
@@ -1180,7 +1254,8 @@ def make_models(settings):
 
 def run_pipeline(run, models=None, *, allow_code_change=False):
     models = models or make_models(run.data['settings'])
-    with learn.run_lock(run):
+    # Every role uses the prompt overlay of the memory this run reads (none for the baseline).
+    with learn.run_lock(run), overlays.use(overlays.load(memory_spec(run.data['settings']))):
         # A finished run is only rendered again (a disabled author stage stays pending for ever).
         if not all(run.done(s) for s in ('select', 'cases', *(['author'] if author_configured(run) else []))):
             run.check_identity(allow=allow_code_change)
@@ -1222,11 +1297,35 @@ def ingest_command(run):
     return f'python3 scripts/llm_v2_ingest.py --discovery {learn._rel(run.root)}'
 
 
+def authored_draft(run):
+    """The saved Tool Author draft that may be activated automatically, or None."""
+    if not (run.data['settings'].get('toolActivation') or {}).get('enabled'):  # also runs made before the setting
+        return None
+    return next(iter(tool_activation.authored_records(run.root)), None)
+
+
+def _activate_draft(run, draft, parent):
+    """Activate a draft without an ingest run (nothing to register, or the strategies are registered already)."""
+    try:
+        result = tool_activation.derive_run(
+            [draft], parent or memory_spec(run.data['settings']), runs_root=learn.RUNS_ROOT, event=run.event,
+            timeout=run.data['settings']['toolActivation']['timeoutSeconds'])
+    except (learn.RunError, ValueError, OSError) as exc:
+        return {'toolActivation': {'status': 'failed', 'reason': str(exc) or type(exc).__name__}}
+    if result['run'] is None:
+        return {'toolSource': learn._sha(draft), 'toolActivation': {
+            'status': 'ran', 'activated': [], 'decisions': result['decisions']}}
+    derived = result['run']
+    return {'status': 'done', 'run': learn._rel(derived.root), 'activeMemory': derived.data['summary']['memoryPath'],
+            'toolSource': learn._sha(draft), 'toolActivation': derived.data['toolActivation']}
+
+
 def register(run):
     """Register this finished run's strategies in a new versioned memory; returns the registration record.
 
     Uses only the saved syntheses. The result goes to its own file, because an ingest run pins the hash of
-    ``run.json``. A failure is recorded and never changes the finished discovery run.
+    ``run.json``. A failure is recorded and never changes the finished discovery run. A saved tool draft is
+    validated and, when sound, activated for the same memory (``llm_v2_activation``).
     """
     settings = run.data['settings']
     if 'registration' not in settings:
@@ -1241,17 +1340,26 @@ def register(run):
             used[entry['id']] = record
     if settings.get('fake') or any((r.get('modelConfig') or {}).get('adapter') == 'fake' for r in used.values()):
         return {'status': 'skipped', 'reason': 'Offline fake answers are never registered.'}
-    if not any(r['synthesis']['proposal']['kind'] in learn.EDIT_KINDS for r in used.values()):
-        return {'status': 'skipped', 'reason': 'No synthesis proposed a strategy or a strategy example.'}
+    edits = any(r['synthesis']['proposal']['kind'] in learn.EDIT_KINDS for r in used.values())
+    draft = authored_draft(run)
+    nothing = 'No synthesis proposed a strategy or a strategy example.'
+    if not edits and draft is None:
+        return {'status': 'skipped', 'reason': nothing}
     source = _sha_text(json.dumps({case: _sha_text(r.get('rawText') or '') for case, r in used.items()},
                                   sort_keys=True))
     earlier = learn._read_json(run.path(REGISTRATION_FILE)) or {}
-    if earlier.get('status') == 'done' and earlier.get('source') == source:
+    registered = earlier.get('status') == 'done' and earlier.get('source') == source
+    if (registered or not edits) and (draft is None or earlier.get('toolSource') == learn._sha(draft)):
         return earlier
-    import llm_v2_ingest  # it imports this pipeline's shared modules; needed only here
     record = {'createdUtc': _utc(), 'source': source,
               'note': 'Registered strategies are hypotheses: structural, provenance and duplicate checks only.'}
     parent = earlier.get('run')  # a resume that added syntheses continues the memory registered before
+    if registered or not edits:  # only the tool draft is new
+        record = {**(earlier if registered else {**record, 'status': 'skipped', 'run': parent, 'reason': nothing}),
+                  **_activate_draft(run, draft, parent)}
+        learn._write_json(run.path(REGISTRATION_FILE), record)
+        return record
+    import llm_v2_ingest  # it imports this pipeline's shared modules; needed only here
     try:
         result = llm_v2_ingest.register_discovery(run.root, parent=parent)
         activation = result.data['activation']
@@ -1260,6 +1368,8 @@ def register(run):
                       registeredStrategies=activation.get('registeredStrategies') or [],
                       candidates=[{k: c.get(k) for k in ('id', 'kind', 'strategy', 'status', 'mechanics', 'reason')}
                                   for c in candidates])
+        if draft is not None:  # the ingest run processed the archived draft in its last stage
+            record.update(toolSource=learn._sha(draft), toolActivation=result.data.get('toolActivation'))
     except (learn.RunError, ModelError, ValueError, OSError, KeyError, TypeError) as exc:
         record.update(status='failed', run=parent, reason=f'{exc or type(exc).__name__} Retry with: '
                                                           f'{ingest_command(run)}')
@@ -1268,10 +1378,14 @@ def register(run):
 
 
 def registration_line(record):
+    tool = record.get('toolActivation') or {}
+    notes = [f'{d["name"]}: {d["outcome"]}' + (f' ({d["reason"]})' if d['outcome'] == 'refused' else '')
+             for d in tool.get('decisions') or []] or ([f'{tool["status"]}: {tool.get("reason")}'] if tool else [])
+    tool_note = f' Tool draft {"; ".join(notes)}.' if notes else ''
     if record['status'] != 'done':
-        return f'Registration {record["status"]}: {record["reason"]}'
-    names = ', '.join(record['registeredStrategies']) or 'no new or refined strategy'
-    return (f'Registered as hypotheses: {names}. Active memory: {record["activeMemory"]}. Play with it: '
+        return f'Registration {record["status"]}: {record["reason"]}{tool_note}'
+    names = ', '.join(record.get('registeredStrategies') or []) or 'no new or refined strategy'
+    return (f'Registered as hypotheses: {names}.{tool_note} Active memory: {record["activeMemory"]}. Play with it: '
             f'python3 scripts/play_llm_v2.py --memory {record["run"]}')
 
 
@@ -1299,6 +1413,7 @@ def settings_from_args(args, parameters):
             'retryInvalid': False,
             'registration': {'enabled': not args.research_only},
             'toolAuthor': {'enabled': not args.no_tool_author, 'episode': True},
+            'toolActivation': {'enabled': not args.no_tool_activation, 'timeoutSeconds': args.tool_activation_timeout},
             'models': {'decision': learn._model_spec(args.model, args.effort, args.timeout),
                        'synthesis': learn._model_spec(args.synthesis_model, args.synthesis_effort,
                                                       args.synthesis_timeout),
@@ -1336,8 +1451,17 @@ def build_parser():
     p.add_argument('--max-author-calls', type=int,
                    help=f'Tool Author call pool (default {AUTHOR_DEFAULT_CALLS}: one independent call per run).')
     p.add_argument('--no-tool-author', action='store_true', help='Record the author stage as disabled; no call.')
+    p.add_argument('--no-tool-activation', action='store_true',
+                   help='Only save the authored draft; by default registration also validates and activates it.')
+    p.add_argument('--tool-activation-timeout', type=int, default=tool_activation.TIMEOUT,
+                   help=f'Seconds per validation process ({tool_activation.TIMEOUT}).')
     p.add_argument('--research-only', action='store_true',
                    help='Do not register the new strategies in a versioned memory afterwards (also on --resume).')
+    p.add_argument('--improve-prompts', action='store_true',
+                   help='After registration, run the prompt-overlay improvement (llm_v2_prompt_improve.py) on this '
+                        'run; makes further model calls. Off by default.')
+    p.add_argument('--improve-iterations', type=int, default=3, choices=(1, 2, 3),
+                   help='Improvement iterations with --improve-prompts (default 3).')
     p.add_argument('--run-name')
     p.add_argument('--fake', action='store_true', help='Offline deterministic models (pipeline check only).')
     p.add_argument('--list-pool', action='store_true', help='Print the eligible pool and reason types; no calls.')
@@ -1412,7 +1536,7 @@ def main(argv=None, models=None):
                 parser.error(f'At most {MAX_CASES} explicit cases.')
         elif args.max_cases is not None and not 1 <= args.max_cases <= MAX_CASES:
             parser.error(f'--max-cases must be between 1 and {MAX_CASES}.')
-        if min(args.timeout, args.synthesis_timeout, args.author_timeout) < 1 or any(
+        if min(args.timeout, args.synthesis_timeout, args.author_timeout, args.tool_activation_timeout) < 1 or any(
                 v is not None and v < 0 for v in (args.max_decision_calls, args.max_synthesis_calls,
                                                   args.max_author_calls)):
             parser.error('Timeouts must be positive and budgets non-negative.')
@@ -1436,6 +1560,11 @@ def main(argv=None, models=None):
     print(f'Report: {learn._rel(run.root / "report.md")}')
     print(json.dumps(run.data['summary'], indent=2))
     print(registration_line(register(run)))
+    if args.improve_prompts and run.data['settings'].get('fake'):
+        print('Prompt improvement skipped: offline fake answers carry no evidence.')
+    elif args.improve_prompts:  # opt-in: prompt-overlay improvement over these human decisions (paid calls)
+        import llm_v2_prompt_improve as improve
+        improve.main(['--discovery', str(run.root), '--iterations', str(args.improve_iterations)])
     return run
 
 

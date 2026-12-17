@@ -117,6 +117,22 @@ def for_choice(evidence, strategies, index):
     return out
 
 
+def for_checks(evidence, strategies, checks):
+    """The Player's ``strategyChecks``, each with ``mechanics``: the engine status of the rule's verifier for
+    the action it links (``unverified`` when nothing checks the rule, None when it links no action).
+
+    ``strategies`` maps id -> strategy entry. Like every status here it covers mechanics only: a
+    ``holds`` fit on a ``contradicted`` action is a wrong link, not a wrong preference.
+    """
+    out = []
+    for item in checks:
+        identity = known((strategies.get(item['id']) or {}).get('verifier'))
+        index = item.get('actionId')
+        mechanics = UNVERIFIED if not identity else None if index is None else check(evidence, identity, index)['status']
+        out.append({**item, 'mechanics': mechanics})
+    return out
+
+
 def review_view(evidence, strategies, indexes):
     """What the training reviewer sees: each verifier's result for the compared actions, and who declares it."""
     return {'verifiers': [{**item, 'actions': [{'actionId': index, 'action': evidence['rows'][index]['action'],

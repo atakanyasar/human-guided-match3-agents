@@ -69,10 +69,10 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from match3 import Match3, canonical_action  # noqa: E402
 from agents.match3.helpers import Match3Features  # noqa: E402
 from agents.match3.llm_v2 import claims, detectors as detector_surface, policy, tools, plugins  # noqa: E402
-from agents.match3.llm_v2 import prompt as prompt_module, verifiers  # noqa: E402
+from agents.match3.llm_v2 import overlays, prompt as prompt_module, verifiers  # noqa: E402
 from agents.match3.llm_v2 import cases as cases_module  # noqa: E402
 from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
-from agents.match3.llm_v2.strategies import StrategyStore, CASE_TAGS  # noqa: E402
+from agents.match3.llm_v2.strategies import StrategyStore, CASE_TAGS, clean_sequence  # noqa: E402
 from agents.match3.llm_common import detector_codegen as codegen  # noqa: E402  (version-neutral authoring)
 from agents.match3.llm_common.model import ClaudeModel, ModelError, DEFAULT_MODEL  # noqa: E402
 import llm_v2_paired as paired  # noqa: E402
@@ -271,16 +271,22 @@ def _sample_contexts(limit=400, *, post_fall=False):
         for seed in range(3):
             env = Match3(level)
             env.reset(f'training-sample:{level}:{seed}')
-            sensor = Match3Features(env)
-            focused = tools.runtime_contexts(sensor)
-            for action in sensor.legal_actions():
-                pair = sensor.structural_setup_context(action), tools.runtime_context(focused, action)
-                if post_fall:
-                    pair = tuple(tools.with_post_fall(sensor, action, context) for context in pair)
-                samples.append((level, *pair))
+            for sample in _action_contexts(env, level, post_fall=post_fall):
+                samples.append(sample)
                 if len(samples) >= limit:
                     return samples
     return samples
+
+
+def _action_contexts(env, label, *, post_fall=False):
+    """``(label, structural context, play-time context)`` of every legal action on one board."""
+    sensor = Match3Features(env)
+    focused = tools.runtime_contexts(sensor)
+    for action in sensor.legal_actions():
+        pair = sensor.structural_setup_context(action), tools.runtime_context(focused, action)
+        if post_fall:
+            pair = tuple(tools.with_post_fall(sensor, action, context) for context in pair)
+        yield (label, *pair)
 
 
 def _shape_errors(result):
@@ -356,12 +362,10 @@ def _check_contexts(detect, samples):
     return out
 
 
-def validate(name, *, sample_limit=400, write=True):
-    module, generated = gated_proposal(name)
-    detect = module.detect
-    fingerprint = plugins.source_fingerprint(generated)
-    fixtures = []
-    for fixture in getattr(module, 'FIXTURES', []) or []:
+def _check_fixtures(detect, fixtures):
+    """Run every fixture on its own copy; passed means no error, valid shape and the exact expected count."""
+    out = []
+    for fixture in fixtures:
         snapshot = json.dumps(fixture['context'], sort_keys=True)
         try:
             result = detect(json.loads(snapshot))
@@ -369,14 +373,29 @@ def validate(name, *, sample_limit=400, write=True):
         except Exception as exc:  # noqa: BLE001
             result, error = [], repr(exc)
         ok = error is None and not _shape_errors(result) and len(result) == fixture['expectCount']
-        if ok and 'expectDistinctReach' in fixture:
+        if ok and result and 'expectDistinctReach' in fixture:
             ok = result[0].get('obstacleReach') == fixture['expectDistinctReach']
-        fixtures.append({'name': fixture['name'], 'passed': bool(ok), 'reported': len(result), 'error': error})
-    contexts = _sample_contexts(sample_limit, post_fall=plugins.reads_post_fall(generated))
+        out.append({'name': fixture['name'], 'passed': bool(ok),
+                    'reported': len(result) if isinstance(result, list) else None, 'error': error})
+    return out
+
+
+def _check_all_contexts(detect, contexts):
+    """``(samples, runtimeSamples)`` of ``_check_contexts`` over ``_sample_contexts``-style triples."""
     samples = _check_contexts(detect, [(level, structural) for level, structural, _ in contexts])
     # During play detect() is called on these contexts only (``detectors.runs_on``).
     runtime = _check_contexts(lambda context: detect(context) if detector_surface.runs_on(context) else [],
                               [(level, played) for level, _, played in contexts])
+    return samples, runtime
+
+
+def validate(name, *, sample_limit=400, write=True):
+    module, generated = gated_proposal(name)
+    detect = module.detect
+    fingerprint = plugins.source_fingerprint(generated)
+    fixtures = _check_fixtures(detect, getattr(module, 'FIXTURES', []) or [])
+    contexts = _sample_contexts(sample_limit, post_fall=plugins.reads_post_fall(generated))
+    samples, runtime = _check_all_contexts(detect, contexts)
     violations = samples['violations'] + runtime['violations']
     passed = all(f['passed'] for f in fixtures) and not violations and bool(fixtures)
     record = {'name': name, 'sourceFingerprint': fingerprint, 'passed': passed,
@@ -853,6 +872,8 @@ def _validate_review(choice, strategy_ids):
             if 'inputFields' not in inputs and isinstance(inputs.get('inputs'), str):
                 inputs['inputs'] = inputs['inputs'][:600]
             value = {k: v for k, v in value.items() if k not in inputs}
+        if key == 'novelty' and isinstance(value, dict):  # an optional field left null must not drop the decision
+            value = {k: v for k, v in value.items() if v is not None}
         if isinstance(value, dict) and all(isinstance(v, (str, list)) for v in value.values()):
             out['proposal'][key] = {**inputs, **{
                 str(k)[:40]: (v[:600] if isinstance(v, str) else [str(i)[:200] for i in v][:8])
@@ -875,13 +896,18 @@ def _validate_review(choice, strategy_ids):
     return out
 
 
+def review_notes():
+    """Reviewer and Strategy Generator notes of the prompt overlay the entry point selected ('' without one)."""
+    return overlays.block('reviewer') + overlays.block('strategy-generator')
+
+
 def second_stage(model, packet, strategy_ids, extra_task=None, validator=None):
     """One review model call over the revealed evidence packet.
 
     ``validator(choice)`` (paired reviews) validates the extra part of the
     answer; its result is kept under ``review['paired']``.
     """
-    task = REVIEW_TASK + '\n' + REVIEW_GROUNDING + ('\n' + extra_task if extra_task else '')
+    task = REVIEW_TASK + '\n' + REVIEW_GROUNDING + ('\n' + extra_task if extra_task else '') + review_notes()
     text = task + '\n\n' + json.dumps({'REVIEW': packet}, separators=(',', ':'), default=str)
     completion = None
     try:
@@ -1249,6 +1275,7 @@ def stage_edit(action, proposed_case, final, derived, case_store, strategy_store
     own_text = action != 'refine' or proposal.get('revisedSummary')
     rule = proposal.get('rule') if own_text else None
     verifier = verifiers.known(proposal.get('verifier')) if own_text else None
+    sequence = clean_sequence(proposal.get('sequence')) if own_text and rule else None  # provisional plan order
     if verifier and proposal.get('verifierAtCase'):
         origin['mechanicsAtCase'] = {'verifier': verifier, 'status': proposal['verifierAtCase']['status']}
     rationale = rationale or f'{action}: reviewed case {case_id} ({final["verdict"]}). {final["decisionImpact"]}'
@@ -1261,6 +1288,7 @@ def stage_edit(action, proposed_case, final, derived, case_store, strategy_store
                   'signals': sorted(set(current.get('signals', [])) | set(derived['applicability']['signals']))}
         strategy_store.revise(strategy, rationale=rationale[:600], date=date, applicability=merged,
                               summary=proposal.get('revisedSummary'), rule=rule, verifier=verifier, provenance=origin,
+                              sequence=sequence,
                               expected_benefit=rule['benefit'] if rule else None,
                               add_case_refs=[{'id': case_id, 'tag': tag}])
     elif action == 'propose-strategy':
@@ -1270,6 +1298,7 @@ def stage_edit(action, proposed_case, final, derived, case_store, strategy_store
         entry = {'id': strategy, 'version': 1,
                  'name': name or proposal.get('strategyName') or strategy.replace('_', ' '),
                  'summary': summary, **({'rule': rule} if rule else {}),
+                 **({'sequence': sequence} if sequence else {}),
                  **({'verifier': verifier} if verifier else {}), 'applicability': applicability,
                  'expectedBenefit': benefit, 'detectorRef': None, 'provenance': origin,
                  'caseRefs': [{'id': case_id, 'tag': 'supporting', 'addedInVersion': 1}],

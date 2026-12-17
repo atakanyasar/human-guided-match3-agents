@@ -39,7 +39,7 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
 from match3 import canonical_action  # noqa: E402
 from agents.match3.llm_v2 import plugins, tools  # noqa: E402
 from agents.match3.llm_v2.detectors import DETECTORS  # noqa: E402
-from agents.match3.llm_v2.strategies import StrategyStore, rule_text  # noqa: E402
+from agents.match3.llm_v2.strategies import StrategyStore, rule_text, sequence_text  # noqa: E402
 import llm_v2_training as training  # noqa: E402
 
 DECISION_TYPES = ('combo', 'finish-vs-rocket', 'endgame-risk', 'rocket-route', 'activate-special', 'setup',
@@ -48,7 +48,10 @@ LEGACY_TYPE = 'legacy-unclassified'
 NOVELTY_DECISIONS = ('no-change', 'case-only', 'new-condition', 'new-strategy', 'new-tool', 'restatement')
 KIND_NOVELTY = {'keep': 'no-change', 'link': 'case-only', 'refine': 'new-condition',
                 'propose-strategy': 'new-strategy', 'propose-detector': 'new-tool'}
-BEHAVIORAL_FIELDS = ('summary', 'rule', 'verifier', 'applicability', 'name', 'expectedBenefit', 'detectorRef')
+BEHAVIORAL_FIELDS = ('summary', 'rule', 'sequence', 'verifier', 'applicability', 'name', 'expectedBenefit',
+                     'detectorRef')
+# Parts of a lesson that can be new even when its wording overlaps an existing strategy.
+NOVEL_PARTS = ('trigger', 'condition', 'opportunity', 'blocker', 'preparation', 'continuation', 'payoff')
 
 # Deterministic duplicate thresholds (documented in docs/LLM_AGENT_V2.md).
 SUMMARY_RATIO = 0.85      # word-sequence similarity of a revised summary to any version
@@ -57,6 +60,8 @@ MIN_ADDED_STEMS = 3       # a refine must add at least this many new content ste
 CLAIM_COVERAGE = 0.7      # share of a new claim's stems already in one memory/tool text
 STRATEGY_RATIO = 0.75     # a "new" strategy this similar to an existing one is a duplicate
 STRATEGY_JACCARD = 0.6
+MIN_NOVEL_STEMS = 2       # a named novel element needs this many stems absent from the strategy it overlaps
+NOVEL_GROUNDING = 0.5     # ... and this share of its stems in the proposal's own rule/sequence/summary
 
 
 def _read(path, default=None):
@@ -512,11 +517,12 @@ _DETECTOR_TEXT = {
 }
 
 
-def tool_catalog():
+def tool_catalog(active_tools=None):
     """Compact description of the read-only evidence that exists.
 
     The entries that compare actions or name a best one serve training and the fallback
     ranking; the decision model does not see them (``tools.VERDICT_KEYS``).
+    ``active_tools`` adds the automatically activated tools of the memory in use.
     """
     manifest = {p['name']: p for p in plugins.load_manifest().get('plugins', [])}
     catalog = [
@@ -551,7 +557,11 @@ def tool_catalog():
     for detector in DETECTORS:
         text = _DETECTOR_TEXT.get(detector.id) or (manifest.get(detector.id) or {}).get('description')
         catalog.append({'name': f'detector:{detector.id}', 'provides': text or 'approved detector (no description)'})
-    return {'toolsVersion': tools.TOOLS_VERSION, 'toolsFingerprint': tools.fingerprint(), 'tools': catalog}
+    if active_tools:
+        running = {detector.id for detector in active_tools.detectors}
+        catalog += [{'name': f'detector:{entry["name"]}', 'provides': entry['description']}
+                    for entry in active_tools.entries if entry['name'] in running]
+    return {'toolsVersion': tools.TOOLS_VERSION, 'toolsFingerprint': tools.fingerprint(active_tools), 'tools': catalog}
 
 
 _STOP = set('a an the and or of to in on for with when than then this that it its is are be by as at from if only '
@@ -592,7 +602,8 @@ def claim_coverage(claim, text):
 def memory_texts(strategy_store):
     out = []
     for entry in strategy_store.strategies():
-        out.append((f'{entry["id"]}@v{entry["version"]}', f'{entry["summary"]} {rule_text(entry.get("rule"))}'))
+        out.append((f'{entry["id"]}@v{entry["version"]}', f'{entry["summary"]} {rule_text(entry.get("rule"))} '
+                                                          f'{sequence_text(entry.get("sequence"))}'.strip()))
         for prior in entry.get('previousVersions', []):
             out.append((f'{entry["id"]}@v{prior["version"]}', prior['summary']))
     return out
@@ -613,7 +624,49 @@ def _sanitize_stated(stated):
     if decision not in NOVELTY_DECISIONS:
         return None
     return {'decision': decision, 'closestExisting': str(stated.get('closestExisting') or '')[:120],
-            'newClaim': str(stated.get('newClaim') or '')[:240], 'evidence': str(stated.get('evidence') or '')[:400]}
+            'newClaim': str(stated.get('newClaim') or '')[:240], 'evidence': str(stated.get('evidence') or '')[:400],
+            'novelElement': str(stated.get('novelElement') or '').strip()[:240]}
+
+
+def _novel_part(text):
+    """``(part, text)`` of a stated novel element ``"<part>: <what memory lacks>"``; part may be omitted."""
+    head, sep, rest = text.partition(':')
+    part = head.strip().lower()
+    return (part, rest.strip()) if sep and part in NOVEL_PARTS else ('', text.strip())
+
+
+def novel_element_check(proposal, stated, strategy_store, closest, earlier=()):
+    """Is the reviewer's named novel element absent from the overlapping strategy and grounded in the proposal?
+
+    Overlap alone does not make a lesson a restatement: a new trigger, condition,
+    preparation or payoff can sit inside familiar wording. The element must add
+    ``MIN_NOVEL_STEMS`` stems that the closest strategy (all its versions, rule and
+    sequence; every strategy when none is named) lacks, and ``NOVEL_GROUNDING`` of its
+    stems must appear in the proposal's own text, so a free-floating claim cannot
+    rescue a retelling. Returns a check dict, or None when no element was named.
+    """
+    element = (stated or {}).get('novelElement') or ''
+    if not element:
+        return None
+    part, text = _novel_part(element)
+    base = closest.split('@')[0] if closest else ''
+    entries = [strategy_store.get(base)] if strategy_store.get(base) else strategy_store.strategies()
+    known = set()
+    for entry in entries:
+        for version in [entry] + list(entry.get('previousVersions', [])):
+            known |= stems(f'{version["summary"]} {rule_text(version.get("rule"))} '
+                           f'{sequence_text(version.get("sequence"))}')
+    for _, prior_text in earlier:
+        known |= stems(prior_text)
+    own = ' '.join([proposal.get('revisedSummary') or proposal.get('summary') or '', rule_text(proposal.get('rule')),
+                    sequence_text(proposal.get('sequence'))])
+    added = sorted(stems(text) - known)
+    grounded = claim_coverage(text, own)
+    novel = len(added) >= MIN_NOVEL_STEMS and grounded >= NOVEL_GROUNDING
+    return {'check': 'novel-element', 'duplicate': False, 'novel': novel, 'part': part or None,
+            'detail': f'Named {part or "element"} adds {len(added)} stems absent from '
+                      f'{base or "every strategy"}: {added[:12]}; {grounded} of it is in the proposal\'s own text '
+                      f'(novel at >= {MIN_NOVEL_STEMS} stems and >= {NOVEL_GROUNDING}).', 'added': added[:24]}
 
 
 def assess_novelty(proposal, strategy_store, catalog, *, pending_tools=(), earlier=()):
@@ -701,16 +754,28 @@ def assess_novelty(proposal, strategy_store, catalog, *, pending_tools=(), earli
     duplicate = any(c['duplicate'] for c in checks)
     expected = KIND_NOVELTY.get(kind)
     behavioral = kind in ('refine', 'propose-strategy')
-    if reviewer == 'restatement' or duplicate:
+    novel = None
+    if behavioral:
+        overlapped = proposal.get('strategy') if kind == 'refine' else closest
+        novel = novel_element_check(proposal, stated, strategy_store, overlapped, earlier)
+        if novel:
+            checks.append(novel)
+    novel_ok = bool(novel and novel['novel'])
+    if reviewer == 'restatement' or (duplicate and not (behavioral and novel_ok)):
         decision = 'duplicate-tool' if kind == 'propose-detector' else 'restatement'
-    elif behavioral and reviewer in ('no-change', 'case-only'):
+    elif behavioral and reviewer in ('no-change', 'case-only') and not novel_ok:
         decision = reviewer
     else:
         decision = expected
-    return {'decision': decision, 'reviewerDecision': reviewer, 'expectedForKind': expected,
-            'source': 'reviewer+deterministic' if reviewer else 'deterministic-only',
-            'newClaim': claim, 'closestExisting': closest, 'reviewerEvidence': (stated or {}).get('evidence'),
-            'checks': checks}
+    out = {'decision': decision, 'reviewerDecision': reviewer, 'expectedForKind': expected,
+           'source': 'reviewer+deterministic' if reviewer else 'deterministic-only',
+           'newClaim': claim, 'closestExisting': closest, 'reviewerEvidence': (stated or {}).get('evidence'),
+           'checks': checks}
+    if behavioral and novel_ok and decision == expected:
+        # Kept as a provisional conditional strategy: it overlaps memory but adds a grounded new element.
+        out.update(novelElement=stated['novelElement'], provisional=True,
+                   overlapAccepted=duplicate or reviewer in ('no-change', 'case-only'))
+    return out
 
 
 def change_class(diff):

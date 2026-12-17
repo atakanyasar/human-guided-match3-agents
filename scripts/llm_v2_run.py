@@ -24,7 +24,7 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
         sys.path.insert(0, str(_path))
 
 from match3 import canonical_action  # noqa: E402
-from agents.match3.llm_v2 import detectors, policy, tools  # noqa: E402
+from agents.match3.llm_v2 import activated, detectors, overlays, policy, tools  # noqa: E402
 from agents.match3.llm_common.model import ModelError  # noqa: E402
 import llm_v2_paired as paired  # noqa: E402
 
@@ -234,10 +234,13 @@ def run_lock(run):
 # --- model budgets -----------------------------------------------------------------
 
 class BudgetedModel:
-    """Counts and bounds model calls per pool; every call is timed and recorded."""
+    """Counts and bounds model calls per pool; every call is timed and recorded.
 
-    def __init__(self, inner, run, pool, role):
-        self.inner, self.run, self.pool, self.role = inner, run, pool, role
+    ``reserve``: calls of the series-wide cap that ``remaining`` leaves for other work.
+    """
+
+    def __init__(self, inner, run, pool, role, reserve=0):
+        self.inner, self.run, self.pool, self.role, self.reserve = inner, run, pool, role, reserve
 
     def config(self):
         return self.inner.config()
@@ -247,7 +250,7 @@ class BudgetedModel:
         budget = self.run.data['budgets'][self.pool]
         left = budget['limit'] - budget['used']
         cap = self.run.data.get('callCap')
-        return left if cap is None else min(left, cap['limit'] - cap['used'])
+        return left if cap is None else min(left, cap['limit'] - cap['used'] - self.reserve)
 
     def decide(self, prompt_text):
         budget = self.run.data['budgets'][self.pool]
@@ -298,7 +301,8 @@ def copy_parent_memory(run, parent_info):
     Only the source stage calls this, before anything reads the copy. The copy is
     built aside and renamed into place, so ``v000`` is complete or absent. An
     incomplete copy of an interrupted earlier attempt is moved out of ``memory/``
-    (never deleted) and made again.
+    (never deleted) and made again. The parent's automatically activated tools
+    (``llm_v2/activated.py``) are copied with it, so the run stays self-contained.
     """
     v0 = run.path('memory', 'v000')
     if v0.exists() and not _is_parent_copy(v0, parent_info):
@@ -319,4 +323,11 @@ def copy_parent_memory(run, parent_info):
             staged.rename(v0)
         finally:
             shutil.rmtree(staged, ignore_errors=True)  # already gone after the rename
+    inherited = activated.inherit(Path(parent_info['strategiesPath']).parent, run.root)
+    if inherited.entries:
+        run.event('tools', f'Inherited activated tools: {", ".join(e["name"] for e in inherited.entries)} '
+                           f'({inherited.fingerprint}).')
+    overlay = overlays.inherit(Path(parent_info['strategiesPath']).parent, run.root)
+    if overlay:
+        run.event('overlay', f'Inherited prompt overlay v{overlay.version} ({overlay.fingerprint}).')
     run.data['activeMemory'] = run.data['activeMemory'] or 'v000'

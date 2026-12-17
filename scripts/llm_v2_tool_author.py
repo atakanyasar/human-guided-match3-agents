@@ -53,7 +53,7 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
         sys.path.insert(0, str(_path))
 
 from agents.match3.helpers import Match3Features  # noqa: E402
-from agents.match3.llm_v2 import plugins, tools  # noqa: E402
+from agents.match3.llm_v2 import activated, overlays, plugins, tools  # noqa: E402
 from agents.match3.llm_common import detector_codegen as codegen, detector_gate as codegen_gate  # noqa: E402
 from agents.match3.llm_common.model import ModelError  # noqa: E402
 import llm_v2_engine_source as engine_source  # noqa: E402
@@ -111,6 +111,22 @@ POST_FALL_CONTRACT = (
     "a finding its own 'type' (for example 'created-rocket-fire'), never the type of a setup opportunity, and at most "
     "6 findings."
 )
+RUNTIME_RULES = (
+    "RUNTIME. detect() is called separately for each legal action, on every turn, so it and its helpers must be efficient. "
+    f"Activation stops any single call after {activated.MAX_LINES:,} traced Python events (each executed line, function "
+    "call and return counts, in every loop pass), and a tool that is stopped is refused. This limits the work done, not "
+    "the length of the source, and it will not be raised. Stay far below it on a full board:\n"
+    "- Read the facts that the engine already measured in the context; do not compute them again.\n"
+    "- Build each index you need more than once (for example a set of cells or a dict by cell) ONE time, before the "
+    "loops, and pass it to the helpers.\n"
+    "- Inside a loop over candidates, inspect only the cells the candidate can change. Never copy or scan the whole "
+    "board per candidate.\n"
+    "- Give every loop a small fixed bound, test cheap conditions first, and use early exits: return, break or continue "
+    "as soon as the answer is known or enough findings exist.\n"
+    "Example, only for a detector that looks for matches after a swap: read the two swapped cells through a small "
+    "override instead of a copied board, and check only the lines and 2x2 squares that touch either swapped cell. Other "
+    "detectors need no match search; apply the same idea to their own cells.\n"
+)
 CODE_RULES = (
     "Extra rules for this run (a static allowlist rejects everything else):\n"
     "- The module holds only function definitions and constants with immutable literal values.\n"
@@ -122,7 +138,34 @@ CODE_RULES = (
     f"- Methods: {', '.join(sorted(codegen_gate.SAFE_METHODS))}. No other attribute access, no str.format.\n"
     "- No classes, decorators, yield, with, raise, global, match statements or annotations other than plain builtin "
     f"types. At most {codegen_gate.MAX_AUTHORED_CHARS} characters. Every loop must be bounded.\n"
-    f"- {POST_FALL_CONTRACT}\n\n"
+    f"- {POST_FALL_CONTRACT}\n"
+    f"{RUNTIME_RULES}\n"
+)
+
+# Conditional findings for links that wait on unknown refills or later moves (checked by llm_v2_activation).
+CONDITIONAL_FIELDS, UNKNOWN_BASIS = tools.CONDITIONAL_FIELDS, tools.UNKNOWN_BASIS  # the player's view reads them
+CONDITIONAL_GUIDANCE = (
+    "CONDITIONAL MEASUREMENT. When a link depends on what cannot be known now (refill colours, a later move), measure "
+    "what is visible and state the rest as a condition instead of dropping it: the visible prerequisites (cells, "
+    "shape, blocker, a follow-up move legal now) and the hypothetical missing piece (which colour at which cell would "
+    "complete it). Such a finding adds 'condition' (one line), 'missing' (for example {\"colour\": 3, \"cell\": [2, "
+    "4]}), 'probability' and 'probabilityBasis'. 'probability' is a number from 0 to 1 only when known mechanics or a "
+    "documented assumption justify it, and 'probabilityBasis' names it, for example 1/k when ENGINE_SOURCE shows "
+    "that one specified refill cell gets a colour drawn uniformly from k colours (say which cell, what k is and that "
+    "cascades are ignored). Otherwise 'probability' is null and 'probabilityBasis' is \"" + UNKNOWN_BASIS + "\": a "
+    "possibility of unknown chance, which is not zero. It is the chance of that one condition, never of the whole plan. "
+    "Keep measured facts (read from the context or postFall, including the engine's own 'certainty') apart: never put "
+    "a conditional value into a measured field such as goalReach or obstacleReach."
+)
+
+# Shared by both author prompts: a tool measures links of a plan, it does not have to prove the plan.
+LINK_GUIDANCE = (
+    "A strategy may be a conditional plan over several moves (opportunity, blocker, preparation, continuation, "
+    "payoff). A tool may measure ONE link of it from the context, for example whether this move removes or exposes "
+    "a blocker or forms the shape a later move can use, and leave the rest unmeasured. It must not need a full "
+    "multi-turn proof or refill colours, and it never reads or guesses a seeded future (count 0 means not found by "
+    "this detector, not impossible); unsupported is only for a link whose own visible inputs the context lacks.\n"
+    + CONDITIONAL_GUIDANCE + "\n\n"
 )
 
 TASK = (
@@ -131,9 +174,10 @@ TASK = (
     "structural setup context, grounded in the exact decision evidence in the packet. ENGINE_SOURCE holds read-only "
     "excerpts of the real rules; you have no file access. Do not invent inputs: if "
     "the capability needs anything the context contract does not contain (for example an engine trace of chained "
-    "activations or refill colours), do NOT approximate it; return only "
+    "activations or refill colours as known facts), do NOT approximate it (a link that only waits on unknown refills "
+    "is a conditional finding, below); return only "
     '{"unsupported": "<one sentence>", "missingInputs": ["<input>", ...]}.\n\n'
-    + codegen.SOURCE_REQUIREMENTS + CODE_RULES +
+    + LINK_GUIDANCE + codegen.SOURCE_REQUIREMENTS + CODE_RULES +
     "FIXTURES: return at least one POSITIVE fixture (expectCount >= 1: the capability must fire) and at least one "
     "NEAR-NEGATIVE fixture (expectCount 0: a structurally similar context in which it must NOT fire). Each fixture "
     'is {"name": "<snake_case>", "role": "positive|near-negative", "contextRef": "<id from CONTEXTS>" OR '
@@ -214,8 +258,11 @@ def _json_safe(value):
     return json.loads(json.dumps(value, default=str))
 
 
-def decision_contexts(env, report):
-    """Structural contexts on the replayed board: reviewed move, logged move, alternatives."""
+def decision_contexts(env, report, *, also=()):
+    """Structural contexts on the replayed board: reviewed move, logged move, alternatives.
+
+    ``also``: actions that go first among the alternatives (counterfactual choices of the Player).
+    """
     sensor = Match3Features(env)
     key = lambda a: json.dumps(a, sort_keys=True)  # noqa: E731
     wanted = []
@@ -228,6 +275,10 @@ def decision_contexts(env, report):
                  .get('pairedArm') else 'the agent\'s logged move')
         wanted.append(('decision' if revealed is None else 'logged', label, blind))
     alternatives = [c['action'] for c in report.get('candidates') or [] if c.get('role') == 'alternative']
+    if also:
+        used = {key(action) for _, _, action in wanted}
+        unique = {key(action): action for action in [*also, *alternatives] if key(action) not in used}
+        alternatives = list(unique.values())
     for number, action in enumerate(alternatives[:MAX_ALTERNATIVE_CONTEXTS], 1):
         wanted.append((f'alternative-{number}', 'reviewed alternative move', action))
     out = []
@@ -279,7 +330,8 @@ def build_prompt(*, name, candidate, proposal, final, decision, contexts, board,
         'FIXTURE_REQUEST': {'positive': '>= 1 (expectCount >= 1)', 'nearNegative': '>= 1 (expectCount 0)',
                             'contextIds': [c['id'] for c in contexts], 'max': MAX_FIXTURES},
     }
-    return TASK + PACKET_MARKER + json.dumps(packet, separators=(',', ':'), default=str)
+    return TASK + overlays.block('tool-author') + PACKET_MARKER + json.dumps(packet, separators=(',', ':'),
+                                                                             default=str)
 
 
 def read_packet(prompt_text):
@@ -357,8 +409,10 @@ EPISODE_TASK = (
     "several boards, not a restatement of an existing tool, a one-off observation or a strategy lesson. Most "
     "episodes need no new tool; saying so is a good answer. Never invent inputs. If the measurement needs anything "
     "the context does not contain (CONTEXT_SCHEMA.notProvided, e.g. an engine trace of chained activations, refill "
-    "colours), answer unsupported instead of approximating it. ENGINE_SOURCE holds read-only excerpts of the real "
+    "colours as known facts), answer unsupported instead of approximating it; a link that only waits on unknown "
+    "refills is a conditional finding (below). ENGINE_SOURCE holds read-only excerpts of the real "
     "rules, to check what a measurement must do; you have no file access.\n\n"
+    + LINK_GUIDANCE +
     "Return a SINGLE JSON object and nothing else, in exactly one of these forms:\n"
     '1. {"decision": "no-tool", "reason": "<why the catalog already covers this episode>", '
     '"consideredGaps": [{"gap": "<short>", "why": "<covered by / not material / not reusable>"}]}\n'
@@ -471,7 +525,8 @@ def episode_evidence(log_dir, picks, *, parameters, env_factory):
             alt_role = 'first shortlisted alternative'
             requested_id = ids.get(_key(entry['requestedAction'])) if entry.get('requestedAction') else None
             if requested_id is not None and requested_id != logged_id:
-                alt_id, alt_role = requested_id, 'action named in a missing-measurement request'
+                alt_id = requested_id
+                alt_role = entry.get('requestedRole') or 'action named in a missing-measurement request'
             refs = []
             for suffix, action_id, role in (('logged', logged_id, 'logged move'), ('alt', alt_id, alt_role)):
                 if action_id is None:
@@ -571,7 +626,13 @@ def build_episode_prompt(*, episode, steps, contexts, catalog, existing_tools, r
         'FIXTURE_REQUEST': {'positive': '>= 1 (expectCount >= 1, contextRef from CONTEXTS)',
                             'nearNegative': '>= 1 (expectCount 0)', 'max': MAX_FIXTURES},
     }
-    return EPISODE_TASK + PACKET_MARKER + json.dumps(packet, separators=(',', ':'), default=str)
+    return episode_prompt_from_packet(packet)
+
+
+def episode_prompt_from_packet(packet):
+    """The episode task, the selected overlay's Tool Author notes and the packet after the fixed marker."""
+    return EPISODE_TASK + overlays.block('tool-author') + PACKET_MARKER + json.dumps(packet, separators=(',', ':'),
+                                                                                     default=str)
 
 
 def _evidence_refs(raw, steps, contexts, *, required):

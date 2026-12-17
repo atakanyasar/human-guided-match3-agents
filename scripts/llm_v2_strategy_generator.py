@@ -33,7 +33,7 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
 
 from agents.match3.llm_v2 import policy, verifiers  # noqa: E402
 from agents.match3.llm_v2.prompt import clean_measurement  # noqa: E402
-from agents.match3.llm_v2.strategies import RULE_FIELDS, clean_rule  # noqa: E402
+from agents.match3.llm_v2.strategies import RULE_FIELDS, clean_rule, clean_sequence  # noqa: E402
 import llm_v2_states as states  # noqa: E402
 
 KEY = 'strategyGenerator'
@@ -51,12 +51,18 @@ GENERATOR_TASK = (
     '"preference": "...", "alternative": "...", "benefit": "...", "boundary": "...", '
     '"observedFacts": ["<packet value and the field it comes from>", ...], "hypothesis": "<what you infer, including '
     'the intent behind a human reason>", "otherExplanations": ["<another reading of the same facts>", ...], '
-    '"missingMeasurement": null}. Each rule field has at most 240 characters. Never list an inference as an observed '
-    'fact. Compare the rule with the existing strategies first: when one of them already says it, use novelty '
-    'restatement and link the case. The rule is stored only with a propose-strategy or a refine that also gives '
-    '"revisedSummary". If a fact that no current tool measures decides whether the rule holds, set '
+    '"sequence": null, "missingMeasurement": null}. Each rule field has at most 240 characters. Never list an '
+    'inference as an observed fact. When the reasoning is a plan over more than one move, keep its order in '
+    '"sequence": {"opportunity": "...", "blocker": "...", "preparation": "...", "continuation": "...", "payoff": '
+    '"...", "opportunityCost": "<what the competing move gains instead>"}, each in general terms; leave out a step '
+    'that is not part of it. A conditional, unproven sequence is still a valid strategy: it is stored as provisional. '
+    'Compare the rule with the existing strategies first: when one of them already says all of it, use novelty '
+    'restatement and link the case; when it adds a trigger, condition, preparation or payoff that they lack, say '
+    'which in novelty.novelElement. The rule is stored only with a propose-strategy or a refine that also gives '
+    '"revisedSummary". If a fact that no current tool measures decides whether one link of the rule holds, set '
     '"missingMeasurement" to {"need": "<what to measure>", "why": "<how it decides the rule>", "actionId": <int or '
-    'null>}; it goes to the Tool Author as a request. `verifierChecks` in the packet lists the engine checks of '
+    'null>}; it goes to the Tool Author as a request for that link, not for proof of the whole plan. '
+    '`verifierChecks` in the packet lists the engine checks of '
     'strategy mechanics with their result for the compared moves. Add "verifier": "<its id>" only when that claim IS '
     'the mechanics of this strategy, otherwise "verifier": null: the strategy is then kept as a hypothesis. Never '
     'describe unverified, conditional or contradicted mechanics as established. Leave "strategyGenerator" out when '
@@ -86,6 +92,7 @@ def parse(value):
                hypothesis=hypothesis.strip()[:600] if isinstance(hypothesis, str) else '',
                otherExplanations=_texts(value.get('otherExplanations')),
                verifier=verifiers.known(value.get('verifier')),
+               sequence=clean_sequence(value.get('sequence')),
                missingMeasurement=clean_measurement(value.get('missingMeasurement')))
     missing = [k for k in RULE_FIELDS if not out.get(k)] + [k for k in ('name', 'observedFacts', 'hypothesis')
                                                             if not out[k]]
@@ -102,6 +109,8 @@ def apply_to_proposal(proposal, generated):
         proposal.update(rule=clean_rule(generated), strategyName=generated['name'])
         if generated['verifier']:
             proposal['verifier'] = generated['verifier']
+        if generated.get('sequence'):  # parts parsed before sequences existed have none
+            proposal['sequence'] = generated['sequence']
     return proposal
 
 
@@ -114,8 +123,13 @@ def link(review, evidence, env):
     generated = review.get(KEY)
     if generated and not generated.get('problem') and review['proposal']['kind'] == 'propose-strategy' \
             and not generated.get('verifier') and not generated.get('missingMeasurement'):
+        sequence = generated.get('sequence') or {}
+        first = next((sequence[k] for k in ('blocker', 'preparation', 'continuation') if sequence.get(k)), None)
+        need = (f'Whether a move achieves the measurable step "{first}" of the strategy (one link, not the whole plan)'
+                if first else
+                f'Whether a move meets "{generated["trigger"]}" and then has the effect "{generated["benefit"]}"')
         generated['missingMeasurement'] = clean_measurement({
-            'need': f'Whether a move meets "{generated["trigger"]}" and then has the effect "{generated["benefit"]}"',
+            'need': need,
             'why': f'No engine check covers the strategy "{generated["name"]}", so it stays an unverified hypothesis.'})
     if generated and generated.get('missingMeasurement'):
         generated['missingMeasurement'] = policy.link_measurement(generated['missingMeasurement'], evidence,

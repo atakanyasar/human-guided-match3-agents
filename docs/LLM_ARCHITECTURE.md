@@ -59,8 +59,8 @@ flowchart LR
 
 | Item | Current value (source) |
 | --- | --- |
-| Policy id | `llm-strategy-v2.12` (`llm_v2/policy.py`) |
-| Tool surface | `tools-v2.10` (`llm_v2/tools.py`) |
+| Policy id | `llm-strategy-v2.18` (`llm_v2/policy.py`) |
+| Tool surface | `tools-v2.12` (`llm_v2/tools.py`) |
 | Strategy mechanics checks | `visible_gravity_disco` (`llm_v2/verifiers.py`); every other strategy is `unverified` |
 | Active detectors | Six frozen detectors plus the approved `fall_enabled_rocket` plugin (`approved_manifest.json`) |
 | Gameplay model | `claude-haiku-4-5-20251001`, effort `low` (`llm_common/model.py`) |
@@ -112,15 +112,20 @@ sequenceDiagram
 **Initial payload** (`prompt.payload`): `RULES`, `GOALS`, `BOARD`, `ACTIONS` (the same facts for every legal action in scan order: id, action, tag,
 goal credit, contacts, creations and compact `rocket` = `now`/`prep`), `TACTICS` (at most 8 moves in
 actionId order: what each opens, keeps, breaks and risks, plus the `omitted` ids; absent when no move
-qualifies), `STRATEGIES` (summary, optional structured `rule`, case refs as `{id, tag, summary[:120]}`;
-hand-written seed examples are not offered), and `RETRIEVAL`. The player owns the decision: scores, the
-candidate order and any "best" action stay internal, also in requested details (`tools.player_details`).
-The task text is generic: compare the moves from the facts, request a missing action fact, use the
-strategies that apply if the choice is still uncertain or tied, cite only what decided the choice, and
-say when moves are tied.
+qualifies), `STRATEGY_CHECKS` (legend), `STRATEGIES` (human reasoning first; summary, `origin`, optional
+structured `rule`, `verification`, case refs as `{id, tag, source, summary}` with a human case in the
+player's own words; hand-written seed examples are not offered), and `RETRIEVAL`. The player owns the
+decision: scores, the candidate order and any "best" action stay internal, also in requested details
+(`tools.player_details`). Since v2.18 the task first tests each strategy (human ones first) on the actual
+actions and links it in `strategyChecks`, then compares the moves against `PACE`, requests a missing
+action fact, cites only what decided the choice, and says when moves are tied. A blind decision also
+loses the strategies learned from its own decision (`policy.derived_strategy_ids`). See
+`LLM_AGENT_V2.md` → *Human-first strategy flow*.
 
-**Recorded with the decision:** `goalSummary` (numbers from the engine only) and an optional
-`missingMeasurement` linked to the board, action and strategy. The request has no effect in the game.
+**Recorded with the decision:** `goalSummary` (numbers from the engine only), `strategyChecks` (each
+with the engine `mechanics` status of the linked action), `strategyOrigins`, `excludedStrategies` and
+an optional `missingMeasurement` linked to the board, action and strategy. The request has no effect in
+the game.
 
 **Failure semantics.** Transport or CLI failures raise `ModelError`. Unparseable output, an illegal id,
 or wrong goal claims use a remaining call of the same budget for a correction. On the last round,
@@ -351,6 +356,12 @@ reused); an invalid, leaking or budget-skipped arm leaves the case unresolved wi
 so it can never be adopted. The module imports no other review script (learn → training → paired;
 discover → learn, training, paired). Runs created earlier keep their logged-decision review.
 
+**Counterfactual choices** (`scripts/llm_v2_counterfactual.py`, opt-in with `llm_v2_learn.py
+--counterfactual`) add a chain of at most two fresh decisions on a few training boards, between the arms
+and the synthesis call: first without the logged move, then also without the next choice. They reuse
+`paired.run_arm` with `paired.restricted_context`; `policy.run_decision(blocked_ids=...)` refuses a blocked
+id. Nothing is played or searched. The same synthesis call compares the moves from engine facts.
+
 **Human-reason discovery** (`scripts/llm_v2_discover.py`) is a separate, bounded experiment on
 recorded human decisions. It reuses this section's run record, lock, budgets and paired arms, and writes to
 `output/llm-v2-learning/discovery/<run>/`. Per case it makes two blind decisions with the same
@@ -452,7 +463,7 @@ stateDiagram-v2
   reviewer-stated new-tool `toolSpec` whose inputs the detector context supports, the `author` stage
   makes one bounded Tool Author call (Opus 5.5 medium by default, `author` budget pool). The stage
   saves the prompt, the reply, the AST-gated source, the fixtures and the fingerprints under
-  `tool-authoring/` in the run. It never imports, executes, stages or promotes code. Duplicate,
+  `tool-authoring/` in the run. This stage never imports, executes, stages or promotes code. Duplicate,
   case-only, missing, invalid or unsupported specs (for example ones that need an engine
   chain-activation trace) are recorded without a call. `llm_v2_training.py --stage-authored RECORD
   --yes` is the explicit handoff into `Staged`. It re-gates the source, checks the fingerprint and
@@ -468,6 +479,12 @@ stateDiagram-v2
   `tool-authoring/episode-<hash>/record.json`. Disabled, no-model, budget, no-evidence and
   duplicate-episode skips are recorded without a call. Runs that predate the episode call record
   `not-configured` and never make the call.
+* **Automatic, isolated activation** is a second path beside the diagram. At the end of a learning or
+  ingest run, `llm_v2_activation.py` validates the authored drafts in a separate process. Sound ones
+  are stored in `<run>/active-tools/` and loaded by `llm_v2/activated.py` only for games and runs that
+  select that run's memory. They add facts and have no weight, so scores and the fallback move do not
+  change. The global manifest, `approved/` and `proposals/` are not written; `--promote` stays the only
+  way into the baseline. Every load checks the gate and the source fingerprint again.
 * Current state: `fall_enabled_rocket` revision 2 is promoted. Its manifest provenance reads
   "reviewed hand-written proposal", fixtures 5/5, 104 contexts, 2 opportunities, and the recorded
   `reviewedBy` is `Codex`, not a named human. It was not model-generated. No `--generate` output is

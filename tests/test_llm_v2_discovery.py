@@ -243,9 +243,10 @@ class EndToEnd(DiscoveryBase):
                 self.assertTrue(prompt.startswith(discover.NEUTRAL_TASK), 'shared neutral task text')
                 for text in self.human_texts():
                     self.assertNotIn(text, prompt, f'{name} arm saw human text')
-                for marker in ('human', 'recorded', 'shortlisted', 'considerFinishNow', 'prepareVsImmediate'):
-                    self.assertNotIn(marker, prompt.lower() if marker == 'human' else prompt)
+                for marker in ('shortlisted', 'considerFinishNow', 'prepareVsImmediate'):
+                    self.assertNotIn(marker, prompt)
                 payloads[name] = prompt_module.read_payload(prompt)
+                self.assertNotIn('HUMAN', payloads[name], 'the current human decision is reserved for synthesis')
             self.assertEqual(payloads['no-memory'].pop('STRATEGY_MEMORY'), [])
             payloads['memory'].pop('STRATEGY_MEMORY')
             self.assertEqual(payloads['no-memory'], payloads['memory'], 'arms differ only in STRATEGY_MEMORY')

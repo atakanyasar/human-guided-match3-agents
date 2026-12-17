@@ -43,12 +43,17 @@ and (if it passes) adopted strategy-memory version:
             transport error stops the stage (resume reuses answered arms); an
             invalid, leaking or budget-skipped arm leaves the case UNRESOLVED
             (no synthesis call, never adopted). Runs created before paired
-            review keep their logged-decision review on resume.
+            review keep their logged-decision review on resume. With
+            ``--counterfactual``, a few boards also get up to two fresh choices
+            with the earlier moves blocked (``llm_v2_counterfactual``), which the
+            same synthesis call compares.
   candidates
             Validated model reviews become versioned candidate edits
             (link / refine / propose-strategy) with linked evidence. Each carries
             a novelty decision (the reviewer's explicit one plus deterministic
-            duplicate checks); restatements are downgraded to case-only links.
+            duplicate checks); restatements are downgraded to case-only links, unless the
+            review names a grounded novel element (``novelty.novelElement``) that the
+            overlapping strategy lacks: that edit stays, as a provisional hypothesis.
             Detector proposals and evidence-derived fallbacks are RETAINED for
             human review, never adopted; generated code is never executed.
   author    Tool Author (``llm_v2_tool_author``), independently configured
@@ -68,7 +73,8 @@ and (if it passes) adopted strategy-memory version:
             budget, duplicate-episode and no-model skips are recorded. Prompt,
             reply, AST-gated source, fixtures and fingerprints go to
             ``tool-authoring/`` (``episode-<hash>/`` for the episode call);
-            nothing is executed or promoted (handoff: ``llm_v2_training.py
+            nothing is executed in this stage, and a run never promotes anything
+            globally (reviewed handoff: ``llm_v2_training.py
             --stage-authored``). Inputs nobody can provide yet become work items
             in ``missing-sensors.json``. Runs created before the episode author never
             make the episode call on resume.
@@ -87,7 +93,11 @@ and (if it passes) adopted strategy-memory version:
             REGISTERED: they are offered in later games as hypotheses, with no
             claim of improved play. What such a strategy says about a board is
             checked separately, per move (``llm_v2/verifiers.py``); without a
-            check it is labelled unverified.
+            check it is labelled unverified. Last, the authored tool drafts are
+            validated in a separate process (``llm_v2_activation``). Sound ones
+            become active, as facts without a weight, for later games and runs
+            that use this run's memory (``active-tools/``); the rest are recorded
+            as refused. ``--no-tool-activation`` keeps drafts as files only.
 
 Runs created before refinements were registered keep their gate on resume: a
 refinement is adopted only when the comparison improved, else rejected or kept
@@ -132,11 +142,13 @@ sys.path.insert(0, str(ROOT / 'backend'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 from match3 import Match3  # noqa: E402
-from agents.match3.llm_v2 import claims, detectors as detector_surface, policy, tools, verifiers  # noqa: E402
+from agents.match3.llm_v2 import activated, claims, detectors as detector_surface, overlays, policy, tools, verifiers  # noqa: E402,E501
 from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
 from agents.match3.llm_v2.cases import CaseStore  # noqa: E402
 from agents.match3.llm_v2.strategies import StrategyStore  # noqa: E402
 from agents.match3.llm_common.model import ClaudeModel, ModelError, DEFAULT_MODEL  # noqa: E402
+import llm_v2_activation as tool_activation  # noqa: E402
+import llm_v2_counterfactual as counterfactual  # noqa: E402
 import llm_v2_explore as explore  # noqa: E402
 import llm_v2_paired as paired  # noqa: E402
 import llm_v2_states as states  # noqa: E402
@@ -179,9 +191,12 @@ LEARNING_TASK = (
     'proposal "novelty": {"decision": "no-change|case-only|new-condition|new-strategy|new-tool|restatement", '
     '"closestExisting": "<strategy id or tool name>", "newClaim": "<the one decision rule or tool capability not '
     'already stated by memory or computed by a tool, <= 240 chars; empty for no-change/case-only/restatement>", '
-    '"evidence": "<packet values that support it>"}. Use kind keep for no-change and link for case-only (the '
+    '"evidence": "<packet values that support it>", "novelElement": "<trigger|condition|preparation|payoff|...>: '
+    '<the part memory lacks, or empty>"}. Use kind keep for no-change and link for case-only (the '
     'case is still stored as evidence). Rewording, reordering or re-emphasising an existing clause is a '
-    'restatement: use link, not refine. A fact or comparison that a tool already computes is not '
+    'restatement: use link, not refine. Overlap is not enough for case-only when the lesson adds a trigger, '
+    'condition, preparation or payoff that memory lacks: refine or propose it, named in novelElement; it is kept '
+    'as a provisional hypothesis. A fact or comparison that a tool already computes is not '
     'new. A propose-detector must name the missing capability and give the toolSpec described above. '
     'It stays a reviewable proposal. `priorExposure` lists decision '
     'types, strategies and tool proposals earlier runs already covered.'
@@ -412,7 +427,8 @@ def profile_log(log_dir, hashes, *, notes=None, risk_moves=3):
         row = by_key.get(_key(record['action']))
         if row is None:
             raise RunError(f'Logged action at step {step} is not legal in the replayed state.')
-        if record.get('toolFingerprint') and record['toolFingerprint'] != tools.fingerprint():
+        # The part after "+" names the activated tools of the memory that was played; only the surface is compared.
+        if record.get('toolFingerprint') and record['toolFingerprint'].split('+')[0] != tools.fingerprint():
             warnings.append(f'step {step}: evidence tools changed since the game was played')
         entry = {'step': step, 'file': path.name, 'sha256': hashes[path.name],
                  'action': record['action'], 'boardFingerprint': policy.board_fingerprint(env),
@@ -607,12 +623,15 @@ def stage_select(run):
                  'steps': rows}
     if held_rows is not None:
         selection['heldOutSteps'] = held_rows
+    if settings.get('counterfactual'):
+        selection['counterfactual'] = counterfactual.choose_boards(train, settings['counterfactual']['maxBoards'])
     _write_json(run.path('selection.json'), selection)
     run.data['stages']['select']['summary'] = {
         'steps': len(rows), 'flagged': sum(1 for e in rows if e['signals']), 'training': selection['training'],
         'trainingTypes': exploration['pickedTypes'], 'heldOut': selection['heldOut'],
         'heldOutSource': selection['heldOutSource'], 'coverageGaps': gaps, 'warnings': len(warnings),
-        **({'selectionCounts': exploration['selectionCounts']} if all_moves else {})}
+        **({'selectionCounts': exploration['selectionCounts']} if all_moves else {}),
+        **({'counterfactual': selection['counterfactual']['steps']} if 'counterfactual' in selection else {})}
 
 
 # --- stage: review -----------------------------------------------------------------
@@ -650,10 +669,15 @@ def _observed_evidence(logged):
                     'happened); a human-preferred move, if any, was not played.'}
 
 
+def _active_tools(run):
+    """Automatically activated tools of this run's memory (``llm_v2/activated.py``); usually none."""
+    return activated.load(run.path('memory', 'v000'))
+
+
 def _paired_arms(run, step, target, logged, note, decider, stores):
     """Both blind arms for one training step, each persisted before any synthesis call."""
     texts = paired.recorded_texts(target, logged=logged, human_note=note)
-    ctx = paired.case_context(target, texts=texts)
+    ctx = paired.case_context(target, texts=texts, active_tools=_active_tools(run))
     paths = arm_paths(run, step)
     arms = paired.run_arms(paths, ctx, decider, *stores, case_label=f'step {step}',
                            event=lambda kind, message: run.event(kind, message, step=step))
@@ -665,6 +689,22 @@ def _paired_arms(run, step, target, logged, note, decider, stores):
     state = 'complete' if all(s == 'answered' for s in statuses) else \
         'stopped' if any(s in ARM_STOP for s in statuses) else 'incomplete'
     return arms, ctx, {'state': state, 'arms': summaries, 'problem': paired.arms_problem(arms) or None}
+
+
+def _explore_alternatives(run, step, ctx, arms, logged, model, stores, *, steps_after):
+    """The counterfactual chain of one board (``llm_v2_counterfactual``), saved before the review call.
+
+    It uses its own call pool. Of a series cap it leaves the calls that the reviews of this
+    step and of the ``steps_after`` unfinished ones need, so exploring never replaces a review.
+    """
+    decider = BudgetedModel(model, run, 'counterfactual', 'counterfactual',
+                            reserve=1 + steps_after * (_arm_calls_per_case() + 1))
+    directory = run.path(counterfactual.DIRECTORY, f'step-{step:03d}')
+    lineage = counterfactual.explore(
+        directory, ctx, decider, *stores, logged=logged, arms=arms, case_label=f'step {step}',
+        alternatives=run.data['settings']['counterfactual']['alternatives'],
+        event=lambda kind, message: run.event(kind, message, step=step))
+    return {**lineage, 'lineage': _rel(directory / counterfactual.LINEAGE)}
 
 
 def stage_review(run, models):
@@ -680,7 +720,7 @@ def stage_review(run, models):
     strategy_store, case_store = memory_module.load(memory_dir)
     exposure = selection.get('priorExposure') or {}
     context = {'activeMemory': explore.memory_history(strategy_store),
-               'availableTools': explore.tool_catalog()['tools'],
+               'availableTools': explore.tool_catalog(_active_tools(run))['tools'],
                'priorExposure': {'runs': exposure.get('depth', 0),
                                  'decisionTypes': exposure.get('decisionTypes', {}),
                                  'strategiesTargeted': exposure.get('strategiesTargeted', {}),
@@ -688,11 +728,14 @@ def stage_review(run, models):
                                  'pendingChanges': [{k: (str(v)[:240] if k == 'revisedSummary' else v)
                                                      for k, v in p.items()}
                                                     for p in (exposure.get('pendingChanges') or [])[-4:]]}}
+    explored = (selection.get('counterfactual') or {}).get('steps') or [] if paired_mode else []
+    reviewed = {step for step in selection['training']
+                if (_read_json(review_path(run, step)) or {}).get('status') in ('reviewed', 'unresolved')}
     failures = []
-    for step in selection['training']:
+    for position, step in enumerate(selection['training']):
         path = review_path(run, step)
         existing = _read_json(path)
-        if existing and existing.get('status') in ('reviewed', 'unresolved'):
+        if step in reviewed:
             run.event('review-skip', f'step {step}: reusing the saved review ({existing["status"]}).', step=step)
             continue
         entry = by_step[step]
@@ -720,6 +763,11 @@ def stage_review(run, models):
                                                            (strategy_store, case_store))
                 blind = None
                 extra_packet['observedEvidence'] = _observed_evidence(logged)
+                if step in explored and record['paired']['state'] == 'complete':
+                    record['counterfactual'] = _explore_alternatives(
+                        run, step, ctx, arms, logged, models.get('arms') or models['decision'],
+                        (strategy_store, case_store),
+                        steps_after=sum(s not in reviewed for s in selection['training'][position + 1:]))
             else:
                 arms = ctx = None
                 blind = _logged_blind(logged, target.env)
@@ -729,14 +777,25 @@ def stage_review(run, models):
             elif paired_mode and record['paired']['state'] == 'incomplete':
                 record.update(status='unresolved', reviewSource='paired-incomplete',
                               error=f'Paired review incomplete, no synthesis call: {record["paired"]["problem"]}')
+            elif (record.get('counterfactual') or {}).get('state') == 'stopped':
+                record.update(status='error', error=f'Counterfactual decision failed: '
+                                                    f'{record["counterfactual"]["stopped"]}')
+                failures.append(step)
             else:
+                section = counterfactual.review_section(record.get('counterfactual'))
+                if section:
+                    extra_packet[counterfactual.KEY] = section
                 run.event('review', f'step {step}: reviewing with {models["review"].config().get("model")} '
                                     f'({", ".join(s["kind"] for s in entry["signals"]) or "no signal"}).', step=step)
                 report = training.review_target(
                     target, review_model=reviewer, blind=blind, rollouts=settings['rollouts'],
                     alternatives=settings['alternatives'], model_review=True, memory=memory_dir,
-                    extra_packet=extra_packet, extra_task=LEARNING_TASK, paired_arms=arms, paired_ctx=ctx)
+                    extra_packet=extra_packet, paired_arms=arms, paired_ctx=ctx,
+                    extra_task=LEARNING_TASK + ('\n' + counterfactual.REVIEW_TASK if section else ''))
                 ok = report['stage2Review'].get('ok')
+                if section and ok:
+                    record['counterfactual']['review'] = counterfactual.parse_review(
+                        report['stage2Review']['rawText'], record['counterfactual'])
                 record.update(status='reviewed' if ok else 'unresolved', report=report,
                               reviewSource=report['proposedCase']['reviewSource'],
                               error=None if ok else report['stage2Review'].get('error'))
@@ -755,7 +814,8 @@ def stage_review(run, models):
     run.data['stages']['review']['summary'] = {
         'reviewed': len(selection['training']), 'reviewBudget': run.data['budgets']['review'],
         'reviewMode': REVIEW_MODE if paired_mode else 'logged-blind',
-        **({'armBudget': run.data['budgets']['arms']} if paired_mode else {})}
+        **({'armBudget': run.data['budgets']['arms']} if paired_mode else {}),
+        **({'counterfactual': {'steps': explored, 'budget': run.data['budgets']['counterfactual']}} if explored else {})}
 
 
 # --- stage: candidates -------------------------------------------------------------
@@ -833,7 +893,7 @@ def stage_candidates(run):
     selection = _read_json(run.path('selection.json'))
     by_step = {e['step']: e for e in selection['steps']}
     strategy_store, _ = memory_module.load(run.path('memory', 'v000'))
-    catalog = explore.tool_catalog()
+    catalog = explore.tool_catalog(_active_tools(run))
     known_tools = list((selection.get('priorExposure') or {}).get('toolProposals') or [])
     known_tools += [{'name': p.stem, 'summary': ''} for p in sorted(training.PROPOSALS_DIR.glob('*.py'))
                     if p.stem != '__init__']
@@ -860,6 +920,7 @@ def stage_candidates(run):
                      'decisionType': by_step.get(step, {}).get('decisionType'),
                      'proposedCaseId': report['proposedCase']['id'],
                      'review': _rel(review_path(run, step)), 'reviewSource': saved['reviewSource'],
+                     **counterfactual.candidate_link(saved),
                      **({k: proposal[k] for k in ('verifier', 'verifierAtCase') if proposal.get(k)}),
                      **({'strategyGenerator': final['strategyGenerator'],
                          'provenance': generator.provenance(report['proposedCase'])}
@@ -927,7 +988,9 @@ def stage_candidates(run):
                                         f'case-only link on {target}.')
         else:
             candidate.update(status='proposed', reason=f'Validated model review proposed a strategy edit '
-                                                       f'(novelty: {decision}).')
+                                                       f'(novelty: {decision}).'
+                             + (f' Overlaps memory but adds {novelty["novelElement"]!r}; kept as a provisional '
+                                'hypothesis.' if novelty.get('provisional') else ''))
             if kind == 'propose-strategy' or (kind == 'refine' and proposal.get('revisedSummary')):  # new text
                 candidate['mechanics'] = proposal.get('verifier') or verifiers.UNVERIFIED
             if kind == 'refine' and proposal.get('revisedSummary'):  # the text this review replaces
@@ -965,8 +1028,8 @@ def _authored_fingerprints(run, selection):
     return known
 
 
-def _existing_tools(selection, candidates):
-    out = [{'name': t['name'], 'provides': t['provides']} for t in explore.tool_catalog()['tools']]
+def _existing_tools(selection, candidates, active_tools=None):
+    out = [{'name': t['name'], 'provides': t['provides']} for t in explore.tool_catalog(active_tools)['tools']]
     out += [{'name': f'verifier:{v["id"]}', 'provides': f'per-action strategy check: {v["claim"]}'}
             for v in verifiers.catalog()]
     out += [{'name': f'staged-proposal:{p.stem[:-len("_proposal")]}', 'provides': 'staged, unvalidated proposal'}
@@ -1007,7 +1070,8 @@ def _author_one(run, candidate, *, settings, selection, candidates, known, autho
     if author is None:
         return finish('skipped-no-model', 'Eligible, but no author model was provided to this run.')
     target = states.from_game_log(_abs(settings['gameLog']), candidate['step'])
-    contexts, board = tool_author.decision_contexts(target.env, report)
+    chosen = [a['action'] for a in counterfactual.answered_alternatives(saved.get('counterfactual'))]
+    contexts, board = tool_author.decision_contexts(target.env, report, **({'also': chosen} if chosen else {}))
     decision = next((c for c in contexts if c['id'] == 'decision'), None)
     record['contexts'] = [{'id': c['id'], 'role': c['role'], 'action': c['action'],
                            'supported': c['context'].get('supported'), 'reason': c['context'].get('reason')}
@@ -1025,7 +1089,7 @@ def _author_one(run, candidate, *, settings, selection, candidates, known, autho
         decision={'signals': saved.get('signals'), 'humanNote': saved.get('humanNote'),
                   'recordedAction': report['reveal']['recordedAction'],
                   'blindAction': report['stage1Blind']['action'], 'blindRationale': report['stage1Blind']['rationale']},
-        contexts=contexts, board=board, existing_tools=_existing_tools(selection, candidates),
+        contexts=contexts, board=board, existing_tools=_existing_tools(selection, candidates, _active_tools(run)),
         supported_inputs=gate['supportedInputs'])
     directory.mkdir(parents=True, exist_ok=True)
     (directory / 'prompt.txt').write_text(prompt, encoding='utf8')
@@ -1093,6 +1157,8 @@ def _reviewer_hints(candidates):
         proposal = ((((saved or {}).get('report') or {}).get('final') or {}).get('proposal')) or {}
         if proposal.get('toolSpec'):
             hint['toolSpec'] = proposal['toolSpec']
+        if (candidate.get('counterfactual') or {}).get('comparisons'):
+            hint['counterfactualComparisons'] = candidate['counterfactual']['comparisons']
         if candidate.get('toolAuthor'):
             hint['toolAuthorOutcome'] = candidate['toolAuthor'].get('outcome')
         hints.append(hint)
@@ -1110,14 +1176,18 @@ def measurement_requests(run, selection):
         for arm, path in arm_paths(run, step).items():
             choice = (_read_json(path) or {}).get('choice') or {}
             out.append(tool_spec.measurement_request(choice.get('missingMeasurement'), f'blind-arm:{arm}', step=step))
-        final = ((_read_json(review_path(run, step)) or {}).get('report') or {}).get('final') or {}
+        review = _read_json(review_path(run, step)) or {}
+        for item in counterfactual.answered_alternatives(review.get('counterfactual')):
+            out.append(tool_spec.measurement_request(item.get('missingMeasurement'),
+                                                     f'counterfactual:{item["alternative"]}', step=step))
+        final = (review.get('report') or {}).get('final') or {}
         out.append(tool_spec.measurement_request((final.get(generator.KEY) or {}).get('missingMeasurement'),
                                                  'strategy-generator', step=step))
     return [request for request in out if request]
 
 
 def _existing_names(selection, candidates, run):
-    names = {t['name'].split(':', 1)[-1] for t in _existing_tools(selection, candidates)}
+    names = {t['name'].split(':', 1)[-1] for t in _existing_tools(selection, candidates, _active_tools(run))}
     for path in run.path('tool-authoring').glob('*/record.json'):
         record = _read_json(path) or {}
         if record.get('outcome') == 'authored':
@@ -1136,8 +1206,14 @@ def _author_episode(run, *, settings, selection, candidates, author, budget_ok, 
     requested = {}
     for item in measurements:
         requested.setdefault(item['step'], item.get('action'))
+    chosen = {}  # what the Player chose without its logged move: the context shown next to the logged one
+    for step in (selection.get('counterfactual') or {}).get('steps') or []:
+        for item in counterfactual.answered_alternatives((_read_json(review_path(run, step)) or {}).get('counterfactual')):
+            chosen.setdefault(step, {'requestedAction': item['action'],
+                                     'requestedRole': 'the Player\'s choice when its logged move was unavailable'})
     steps = [{**e, 'measurementRequested': True, 'requestedAction': requested[e['step']]}
-             if e['step'] in requested else e for e in selection.get('steps') or []]
+             if e['step'] in requested else {**e, **chosen[e['step']]} if e['step'] in chosen else e
+             for e in selection.get('steps') or []]
     record = {'schemaVersion': tool_author.RECORD_SCHEMA, 'kind': tool_author.EPISODE_KIND, 'run': run.root.name,
               'candidate': None, 'step': None, 'name': 'episode', 'createdUtc': _utc(),
               'episodeFingerprint': fingerprint, 'specFingerprint': None,
@@ -1180,14 +1256,14 @@ def _author_episode(run, *, settings, selection, candidates, author, budget_ok, 
     if not evidence:
         return finish('skipped-no-evidence', 'None of the picked steps was found in the log.')
     hints = _reviewer_hints(candidates) + tool_spec.measurement_hints(measurements)
-    existing =_existing_tools(selection, candidates)
+    existing = _existing_tools(selection, candidates, _active_tools(run))
     existing += [{'name': f'authored-this-run:{r.get("name")}', 'provides': (r.get('parsed') or {}).get('description')
                   or ''} for r in (_read_json(p) or {} for p in sorted(run.path('tool-authoring').glob('*/record.json')))
                  if r.get('outcome') == 'authored']
     return tool_author.run_episode_author(
         directory, record, record_path=_rel(directory / 'record.json'), author=author, steps=evidence,
         contexts=contexts, episode={**record['episode'], 'fingerprint': fingerprint},
-        catalog=explore.tool_catalog(), existing_tools=existing,
+        catalog=explore.tool_catalog(_active_tools(run)), existing_tools=existing,
         existing_names=_existing_names(selection, candidates, run), hints=hints, event=run.event)
 
 
@@ -1369,14 +1445,20 @@ def registration_checks(candidate, strategies, entry):
         proposal = {'kind': 'refine', 'strategy': entry['id'], 'revisedSummary': candidate.get('revisedSummary')}
     else:
         origin = (entry.get('provenance') or {}).get('origin')
-        proposal = {'kind': 'propose-strategy', 'strategy': entry['id'], 'summary': entry['summary'],
-                    'rule': entry.get('rule')}
+        proposal = {'kind': 'propose-strategy', 'strategy': entry['id'], 'summary': entry['summary']}
+    proposal.update({k: entry[k] for k in ('rule', 'sequence') if entry.get(k)})
+    element = (candidate.get('novelty') or {}).get('novelElement')
+    if element:  # the novel element the review named and the candidate stage accepted, re-checked here
+        proposal['novelty'] = {'decision': explore.KIND_NOVELTY[proposal['kind']], 'novelElement': element}
     novelty = explore.assess_novelty(proposal, strategies, {'tools': []})
     duplicates = [c['detail'] for c in novelty['checks'] if c['duplicate']]
+    novel = [c['detail'] for c in novelty['checks'] if c.get('novel')]
     return [{'check': 'provenance-recorded', 'passed': origin in ('human', 'self-play') and bool(entry['caseRefs']),
              'detail': f'Origin {origin}; case {", ".join(r["id"] for r in entry["caseRefs"]) or "none"}.'},
-            {'check': 'not-a-duplicate', 'passed': not duplicates,
-             'detail': ' '.join(duplicates) or 'Nothing in this memory already states it.'}]
+            {'check': 'not-a-duplicate', 'passed': not duplicates or bool(novel),
+             'detail': (' '.join(duplicates) + (' Overlap accepted as provisional: ' + ' '.join(novel)
+                                                if duplicates and novel else ''))
+             or 'Nothing in this memory already states it.'}]
 
 
 def structural_checks(candidate, parent, trial, held_fps, held_probe_old, trial_dir, held, settings, edit):
@@ -1882,6 +1964,29 @@ def stage_activate(run):
     run.data['activation'] = decision
     run.data['stages']['activate']['summary'] = {'outcome': decision['outcome'], 'active': decision['active']}
     run.event('activate', f'{decision["outcome"]}: active memory {decision["active"]}. {decision["reason"]}')
+    activate_tools(run)
+
+
+def activate_tools(run):
+    """Validate this run's Tool Author drafts and activate the sound ones for games that use its memory.
+
+    The last action of a run, so none of its own decisions sees a new tool. A refused draft is
+    recorded with its reason and never fails the run. Runs created without the setting do nothing.
+    """
+    setting = run.data['settings'].get('toolActivation')
+    if not setting:
+        return
+    if not setting['enabled']:
+        run.data['toolActivation'] = {'status': 'disabled', 'reason': '--no-tool-activation'}
+        return
+    archived = (_read_json(run.path('archived-tools.json')) or {}).get('records') or []  # ingested discovery drafts
+    records = tool_activation.authored_records(run.root)
+    records += [_abs(r['record']) for r in archived if r.get('outcome') == 'authored']
+    if not records:
+        run.data['toolActivation'] = {'status': 'no-draft', 'reason': 'The Tool Author wrote no tool.'}
+        return
+    audit = tool_activation.activate_run(run.root, records, timeout=setting['timeoutSeconds'], event=run.event)
+    run.data['toolActivation'] = tool_activation.summary(run.root, audit)
 
 
 # --- orchestration -----------------------------------------------------------------
@@ -1911,7 +2016,8 @@ def run_pipeline(run, models=None, *, stop_before=None, allow_code_change=False)
             if run.done(name):
                 run.event('stage-skip', f'{name} already done; reusing its records.', stage=name)
                 continue
-            with run.stage(name):
+            # The run's prompt overlay (inherited with the parent memory in the source stage) for every role.
+            with run.stage(name), overlays.use(overlays.load(run.root)):
                 action()
         counts = {}
         for candidate in (_read_json(run.path('candidates.json')) or {}).get('candidates', []):
@@ -1920,6 +2026,9 @@ def run_pipeline(run, models=None, *, stop_before=None, allow_code_change=False)
                                'activation': run.data.get('activation', {}).get('outcome'),
                                'modelCalls': {k: v['used'] for k, v in run.data['budgets'].items()},
                                'memoryPath': _rel(run.path('memory', run.data['activeMemory']))}
+        active_tools = activated.load(run.root)
+        if active_tools:
+            run.data['summary']['activeTools'] = [d.id for d in active_tools.detectors]
         run.data['status'] = 'completed'
         run.data.pop('currentStage', None)
         run.data['completedUtc'] = _utc()
@@ -1960,7 +2069,10 @@ def settings_from_args(args):
         max_cases = len(_step_files(_abs(args.game_log))) if args.game_log else args.play_decisions
         derived = [pool for pool, value in (('review', args.max_review_calls), ('arms', args.max_arm_calls))
                    if value is None]
+    exploring = args.counterfactual and args.counterfactual_boards * args.counterfactual_alternatives * (1 + rounds)
     return {
+        **({'counterfactual': {'alternatives': args.counterfactual_alternatives,
+                               'maxBoards': args.counterfactual_boards}} if args.counterfactual else {}),
         'gameLog': _rel(_abs(args.game_log)) if args.game_log else None, 'play': play,
         'parentMemory': parent, 'maxCases': max_cases, 'heldOut': args.held_out,
         'allMoves': args.all_moves, 'derivedBudgets': derived,
@@ -1972,6 +2084,7 @@ def settings_from_args(args):
         'minFocusedHeldOut': args.min_focused_held_out, 'pairedRollouts': args.paired_rollouts,
         'minPairedEffect': args.min_paired_effect, 'pendingHeldOut': args.pending_held_out,
         'toolAuthor': {'enabled': not args.no_tool_author, 'episode': True},
+        'toolActivation': {'enabled': not args.no_tool_activation, 'timeoutSeconds': args.tool_activation_timeout},
         'reviewMode': REVIEW_MODE,
         'models': {'decision': _model_spec(args.decision_model, args.decision_effort, args.timeout),
                    'arms': _model_spec(args.decision_model, args.decision_effort, args.timeout),
@@ -1986,7 +2099,9 @@ def settings_from_args(args):
                     'validation': args.max_validation_calls if args.max_validation_calls is not None
                     else 2 * (args.held_out + retry_states) * (1 + rounds),
                     'author': 0 if args.no_tool_author else (AUTHOR_DEFAULT_CALLS if args.max_author_calls is None
-                                                             else args.max_author_calls)},
+                                                             else args.max_author_calls),
+                    **({'counterfactual': exploring if args.max_counterfactual_calls is None
+                        else args.max_counterfactual_calls} if args.counterfactual else {})},
     }
 
 
@@ -2200,6 +2315,20 @@ def build_parser():
                                help='Common refill samples per paired held-out comparison (default 4).')
     explore_group.add_argument('--min-paired-effect', type=float, default=DEFAULTS['minPairedEffect'],
                                help='Mean paired goal delta needed to call a comparison improved (default 0.5).')
+    chain_group = parser.add_argument_group('counterfactual choices (opt-in, llm_v2_counterfactual)')
+    chain_group.add_argument('--counterfactual', action='store_true',
+                             help='On a few training boards, ask the decision model again what it would play if its '
+                                  'logged move did not exist, then if that choice did not exist either. The reviewer '
+                                  'compares the moves.')
+    chain_group.add_argument('--counterfactual-alternatives', type=int, default=counterfactual.MAX_ALTERNATIVES,
+                             help=f'Alternative choices per board (1 to {counterfactual.MAX_ALTERNATIVES}, default '
+                                  f'{counterfactual.MAX_ALTERNATIVES}).')
+    chain_group.add_argument('--counterfactual-boards', type=int, default=counterfactual.DEFAULT_BOARDS,
+                             help=f'Training boards to explore (1 to {counterfactual.MAX_BOARDS}, default '
+                                  f'{counterfactual.DEFAULT_BOARDS}); different decision types first.')
+    chain_group.add_argument('--max-counterfactual-calls', type=int,
+                             help='Call budget (default boards x alternatives x calls per decision; counted in '
+                                  '--max-series-calls).')
     author_group = parser.add_argument_group('Tool Author (one episode call per run + novel, supported toolSpecs)')
     author_group.add_argument('--author-model', default=tool_author.AUTHOR_MODEL,
                               help=f'Tool Author model ({tool_author.AUTHOR_MODEL}).')
@@ -2213,6 +2342,11 @@ def build_parser():
                                    'in --max-series-calls).')
     author_group.add_argument('--no-tool-author', action='store_true',
                               help='Record eligibility and skip provenance only; never call the Tool Author.')
+    author_group.add_argument('--no-tool-activation', action='store_true',
+                              help='Only save authored drafts. By default a draft that passes the automatic validation '
+                                   'becomes active at the end of the run, for games that use this run\'s memory.')
+    author_group.add_argument('--tool-activation-timeout', type=int, default=tool_activation.TIMEOUT,
+                              help=f'Seconds per validation process ({tool_activation.TIMEOUT}).')
     series_group = parser.add_argument_group('multi-round series (opt-in, with --play)')
     series_group.add_argument('--rounds', type=int, help='Play and learn N rounds; each uses the previous active '
                                                          'memory on a new seeded game.')
@@ -2223,7 +2357,8 @@ def build_parser():
 
 
 RESUME_OVERRIDES = {'max_review_calls': 'review', 'max_validation_calls': 'validation', 'max_play_calls': 'play',
-                    'max_author_calls': 'author', 'max_arm_calls': 'arms'}
+                    'max_author_calls': 'author', 'max_arm_calls': 'arms',
+                    'max_counterfactual_calls': 'counterfactual'}
 
 
 def main(argv=None, models=None):
@@ -2234,6 +2369,13 @@ def main(argv=None, models=None):
         return None
     if args.all_moves and (args.resume or args.resume_series):
         parser.error('--all-moves is fixed when a run is created; a resumed run keeps its own selection mode.')
+    if args.counterfactual and (args.resume or args.resume_series):
+        parser.error('--counterfactual is fixed when a run is created; a resumed run keeps its own setting.')
+    if not 1 <= args.counterfactual_alternatives <= counterfactual.MAX_ALTERNATIVES \
+            or not 1 <= args.counterfactual_boards <= counterfactual.MAX_BOARDS \
+            or (args.max_counterfactual_calls or 0) < 0:
+        parser.error(f'--counterfactual-alternatives must be 1 to {counterfactual.MAX_ALTERNATIVES}, '
+                     f'--counterfactual-boards 1 to {counterfactual.MAX_BOARDS} and the call budget non-negative.')
     if args.resume_series:
         try:
             path = series_path(args.resume_series)
@@ -2244,6 +2386,8 @@ def main(argv=None, models=None):
         root = Path(args.resume)
         root = root if root.exists() else RUNS_ROOT / args.resume
         run = Run(root)
+        if run.data['settings'].get('kind') == tool_activation.KIND:
+            parser.error(f'{root} only activates saved tools; repeat its llm_v2_activation.py command instead.')
         for option, pool in RESUME_OVERRIDES.items():
             value = getattr(args, option)
             if value is not None and pool not in run.data['budgets']:
@@ -2256,7 +2400,7 @@ def main(argv=None, models=None):
         run.event('resume', f'Resuming run {run.root.name} (was {run.data["status"]}).')
     else:
         if min(args.max_cases, args.play_decisions, args.timeout, args.review_timeout, args.author_timeout,
-               args.rollouts) < 1 or args.held_out < 0 or args.alternatives < 0 or args.max_prompt_growth < 1 \
+               args.tool_activation_timeout, args.rollouts) < 1 or args.held_out < 0 or args.alternatives < 0 or args.max_prompt_growth < 1 \
                 or any(v is not None and v < 0 for v in (args.max_author_calls, args.max_arm_calls)):
             parser.error('Counts and timeouts must be positive (held-out/alternatives/author calls non-negative, '
                          'growth >= 1).')

@@ -1,6 +1,6 @@
 # LLM strategy agent · v2
 
-A selectable Match-3 agent (`llm-v2`, policy `llm-strategy-v2.12`) in which a
+A selectable Match-3 agent (`llm-v2`, policy `llm-strategy-v2.18`) in which a
 model chooses one move from structured evidence produced by executable Python
 tools. It weighs **named conditional strategies** (trigger, preferred action over
 an alternative, benefit, boundary) against that evidence to finish the level
@@ -40,6 +40,8 @@ module was loaded. Version-neutral code it uses:
 | `scripts/llm_v2_states.py` | Exact pre-move state restoration (engine + `episode_state` only). |
 | `scripts/llm_v2_tool_spec.py` | `toolSpec` input rules shared by every reviewer and the Tool Author, and the `missing-sensors.json` records. |
 | `scripts/llm_v2_engine_source.py` | The fixed list of read-only engine excerpts shown to the Tool Author. |
+| `llm_v2/activated.py`, `scripts/llm_v2_activation.py` | Automatically activated tools of one learning run (facts only), and the service and command that validate and activate saved drafts. |
+| `scripts/llm_v2_counterfactual.py` | Opt-in counterfactual choices of a learning run: the decision model's next choices on one board when its earlier moves are unavailable. |
 | `scripts/llm_v2_author_replay.py` | Replays one saved episode Tool Author run into a new directory. |
 | `scripts/llm_v2_strategy_generator.py` | The Strategy Generator role: prompt section, validation and provenance, used inside the existing review and synthesis calls. |
 | `scripts/llm_v2_run.py` | Run state shared by learning, ingestion and discovery: `run.json`, locks, call budgets, code identity, parent-memory copy. |
@@ -75,9 +77,10 @@ The CLI scripts accept an explicit Claude model.
 The first prompt contains, in this order: rules digest, goals/moves, the same facts for
 **every** legal action (`ACTIONS`: id, coordinates, tag, goal credit, cleared tiles,
 contacts, finishes, creations, `rocket.now` / `rocket.prep` distinct reach), what a
-bounded number of moves open, keep, break and risk (`TACTICS`), applicable strategy
-summaries (with the structured `rule` when one is stored) whose case refs carry only
-`{id, tag, one-line summary}`, and a `RETRIEVAL` budget. Full per-action evidence and full case bodies are not sent.
+bounded number of moves open, keep, break and risk (`TACTICS`), the `STRATEGY_CHECKS`
+legend, applicable strategy summaries, human reasoning first (with `origin`, the structured
+`rule` when one is stored, and `verification`), whose case refs carry only
+`{id, tag, source, one-line summary}`, and a `RETRIEVAL` budget. Full per-action evidence and full case bodies are not sent.
 
 ### The player owns the decision (since policy v2.11 / tools-v2.10)
 
@@ -88,13 +91,142 @@ No player or blind-arm prompt highlights, ranks or recommends a move:
   `creates` or `rocket` means none; the goal credit is always present.
 * Requested details (`tools.player_details`) leave out the `rocketPlan` fields that
   judge a move or compare it with a "best" one (`tools.VERDICT_KEYS`).
-* Facts come before memory, in the payload and in the task (since policy v2.12; both
-  blind arms use the same steps): compare all moves from the facts, request a missing
-  action fact that could change the choice, use the strategies that apply if the choice
-  is still uncertain or tied, then pick any move that is still tied and say so. There is
-  no programmatic draw. A gain or a cost needs a fact that shows it. The strategies are
-  already in the first prompt, so using them needs no extra call.
+* Since policy v2.18 human reasoning comes first (see *Human-first strategy flow*). It
+  replaces the v2.12 order, which used strategies only when the facts still left a tie.
+  There is no programmatic draw. A gain or a cost needs a fact that shows it. The
+  strategies are already in the first prompt, so using them needs no extra call.
 * A fact that nothing measures can be named in `missingMeasurement`.
+
+### Human-first strategy flow (since policy v2.18)
+
+**Audit.** An earlier blind evaluation of ten human decisions
+(`output/state-evaluations/20261215T162353163513Z-last-ten-human-pace`) matched 1 of 10
+human moves and cited no strategy. Its memory was learning run `20261215T092541538312Z`
+`memory/v002`. The audit found five places where human reasoning was reduced, excluded or
+gated out:
+
+1. **Fallback step.** Task step 3 and the payload comment made strategies a fallback that
+   applied only when the facts still left a tie, so the immediate-credit comparison came first.
+2. **Random places.** Strategy places were drawn at random among strategies the verifier did
+   not support. Strategies written from human reasons
+   (`stage_special_for_gravity_combo`, `clear_blocker_in_existing_disco_line`) competed with
+   generic ones such as `finish_distinct_obstacles` v116, and decision 01 did not receive them.
+3. **No origin shown.** `compact_summaries` dropped provenance, so a human tactic looked the
+   same as a self-play guess.
+4. **Case refs reduced to early examples.** Refs were filled in store order up to
+   `case_ref_limit` (4). The first strategy's oldest self-play cases took every place, so no
+   human case was ever offered. Each one-liner also preferred the later `inferred` reading
+   over the player's `original` words.
+5. **Leak.** Blind mode excluded the same-state case, but not a strategy learned from it.
+   Decision 02 was offered `stage_special_for_gravity_combo`, which had been written from
+   that very human step.
+
+**Flow** (`policy.build_prompt` → `strategy_context` → `prompt.payload`, and
+`paired.arm_inputs` for the memory arm):
+
+1. *Isolation.* A blind decision excludes the cases of this board or episode step
+   (`cases.for_state`). It also excludes every strategy learned from them, through
+   `policy.derived_strategy_ids`: a strategy whose case ref or provenance (its own or that
+   of a revision) names the same board, episode step or game-log step. These are removed
+   before places are filled. The decision record and the arm isolation list them as
+   `excludedStrategies`.
+2. *Origin.* `policy.strategy_origin` labels each strategy, with no source ids. The label
+   is `origin: human` (with `basis` `stated`/`inferred`) when the strategy or a revision
+   was written from a human reason, and otherwise its recorded origin or `unrecorded`.
+   `humanCases` counts the visible supporting human cases.
+3. *Places.* The order is human-written first, then supported by a human case, then the
+   rest (`human_tier`). Within a tier, strategies whose mechanics hold on this board come
+   first, and ties are drawn per board. When more apply than `strategy_limit`, human tiers
+   keep all but one place and the remaining places are drawn, so every hypothesis is still
+   offered on some boards.
+4. *Case access.* Case refs are dealt one per strategy, in that order, up to
+   `case_ref_limit`, with each strategy's human cases first. A human case's one-liner is the
+   player's own words (`original`, up to 240 chars), labelled with its `source`. The full
+   body is served on request, as before.
+5. *Link before choosing.* Task step 1 (`prompt.strategy_task`, the same text in both blind
+   arms) tests each strategy on these facts, human ones first. The model records the
+   result in `strategyChecks`, which is the first field of the answer. Each entry has the
+   strategy id, `fit` (`holds|absent|unclear`), the `actionId` its plan prefers, the
+   `alternativeId` it is preferred over, and the visible evidence with each refill- or
+   later-turn step named as conditional. The `STRATEGY_CHECKS` legend (identical in every
+   payload) says that a case summary comes from another board, so only its reasoning
+   carries over, never its coordinates or move. It also says that a check does not choose.
+   Step 2 is the comparison against `PACE`. A fit is advice to weigh, not an order, and
+   `TIE_TASK` is unchanged.
+6. *Record.* `prompt.clean_strategy_checks` bounds the checks; an invalid entry is dropped
+   and never invalidates the decision. `verifiers.for_checks` adds `mechanics`: the
+   engine status of the strategy's verifier for the linked action, or `unverified`, so a
+   verified link stays apart from a conditional or guessed one. `decide` and the arm
+   records keep `strategyChecks` and `strategyOrigins`.
+
+Nothing copies a historical human move into a blind prompt. No board is hardcoded, and
+no probability is added. The game rules are unchanged.
+
+### Opportunity discovery apart from certainty (since policy v2.13)
+
+A human plan can run over several moves: an opportunity, the blocker in its way, the
+preparatory move, a conditional continuation, the eventual payoff, and the opportunity
+cost against the competing move. Discovering such a plan is kept apart from proving it:
+
+* Player and both blind arms (shared `COMPARE_TASK`): unknown or unmeasured is neither a
+  gain nor zero, only uncertain. Since policy v2.17 (replacing the v2.16 payoff-then-coverage
+  order) moves are judged by progress against `PACE` over about 3 moves. A setup's cost and
+  its likely payoff count on the same horizon, preparation and board-opening moves included.
+  One or two hits below pace are not enough on their own, and a worthwhile risk beats a
+  predictably insufficient return. The exceptions are finishing a goal, a time-sensitive goal,
+  or few moves left. No count or fixed weight decides, and certainty is no longer a
+  preference: exact, at-least and conditional goal facts and claim validation are unchanged.
+  Nothing is ranked.
+* `PACE` (since tools-v2.12, `llm_v2/pace.py`, the same block in both payloads, board-level
+  so blocked actions do not affect it) gives, per active goal, `remaining` goal units (exact,
+  from the engine counters) and the obstacle hits still needed under the crediting rules:
+  layers; chain and ivy one hit; a column group one unit and one hit per cell; one opening hit
+  per curtained orb group; one owl per birdhouse hit. These are `hits` when exact, or
+  `hitsAtLeast` when a closed curtain, unseen units or extra visible units hide the exact
+  total. When the board does not show the work, only `remaining` is given. `perMove` is the
+  work divided by the moves left, and `total` is added when every goal's work is known. Its
+  legend asks for absolute hits and the share of remaining work. It names 10 hits or 20% only
+  as an illustration, never a threshold. Chances are used only at their stated probabilities,
+  and whole-plan odds or refills are never invented. Test: `tests/test_llm_v2_pace.py`.
+* Discovery synthesis: optional `humanSequence` (steps of `strategies.SEQUENCE_FIELDS`
+  plus `links` marked `measured`, `contradicted` or `unmeasured` with a `need`). A
+  refill-, random- or later-turn-dependent link is unmeasured, not false. Each unmeasured
+  link with a `need` becomes a `synthesis-link` measurement request for the Tool Author
+  (one link, not the whole plan). Malformed sequences are dropped, never invalidating.
+* Strategy Generator: optional general `sequence`. It is stored on new or rewritten
+  strategies (with their rule); the player sees such a strategy with `certainty:
+  provisional`. A summary change without a new sequence drops the old one.
+* Novelty (`explore.assess_novelty`): overlap with an existing strategy is no longer enough
+  for `restatement` or `case-only` when the review names `novelty.novelElement`
+  (`"<trigger|condition|preparation|payoff|...>: <text>"`) that adds at least
+  `MIN_NOVEL_STEMS` stems absent from the overlapping strategy (all versions, rule and
+  sequence) and is grounded in the proposal's own text (`NOVEL_GROUNDING`). The edit then
+  keeps its kind and is marked `provisional` / `overlapAccepted`; the registration
+  `not-a-duplicate` check re-runs the same test. An explicit reviewer `restatement` stays.
+* Tool Author (`LINK_GUIDANCE` in both prompts): a tool may measure one link and leave the
+  rest unmeasured; it needs neither a full multi-turn proof nor refill colours.
+* Conditional measurement (`CONDITIONAL_GUIDANCE`, part of `LINK_GUIDANCE`): when a link
+  waits on unknown refills or a later move, the tool reports the visible prerequisites and the
+  hypothetical missing piece (`condition`, `missing` such as `{"colour", "cell"}`), plus
+  `probability` and `probabilityBasis`. A number is allowed only when known mechanics or a
+  documented assumption justify it. Example: 1/k for one specified refill cell whose colour is
+  drawn uniformly from k colours, with cascades ignored. Otherwise the probability is `null`
+  and the basis is `unknown`, meaning possible with an unknown chance, not zero. It is the chance
+  of that one condition, never of the whole plan, and no tool reads a seeded future. Measured
+  fields (`goalReach`, postFall facts and their `certainty`) never hold conditional values.
+  Activation (validation version 2) refuses a probability that is not `null` or a number from
+  0 to 1 with its `probabilityBasis`. Test: `tests/test_llm_v2_conditional_measurement.py`.
+* Conditional findings in the initial prompt (since policy v2.15 / tools-v2.11): every action,
+  shortlisted or not, carries `conditional` summaries on its own `actionId` in `ACTIONS`,
+  with no retrieval needed. A summary holds `tool`, `type`, `position`, `condition`, `missing`,
+  `probability` and `probabilityBasis` (`tools.conditional_summaries`). They are kept apart
+  from the measured fields, which are unchanged. A number without a stated basis is shown as
+  `null` / `unknown`. The bound is 2 per action and 40 per prompt, in scan order with no
+  sorting. The rest is counted in `conditionalMore` and served by retrieving the action. A
+  `CONDITIONAL` legend appears only when an action has such a finding. The neutral blind arms
+  (`factual_actions`) show the same summaries. `restricted_context` drops them with blocked
+  actions and spends the bound on the remaining ones only. Test:
+  `tests/test_llm_v2_conditional_view.py`.
 
 Strategy texts are learned advice and may still prefer a kind of move. The evidence
 score, the candidate order and `bestFinishNow` are unchanged. They serve the fallback
@@ -677,6 +809,44 @@ recorded in `run.json` with status, timing and errors, plus `events.jsonl`:
    `arms`/`missedOpportunities`). `/learning.html` shows both arm choices and
    reasons side by side with the revealed move and reviewer assessment; earlier
    runs show their logged blind decision.
+
+   **Counterfactual choices** (opt-in: `--counterfactual`,
+   `scripts/llm_v2_counterfactual.py`). On a few of the selected training boards the
+   decision model is asked again what it would play if its logged move did not exist
+   (alternative 1), and then if that choice did not exist either (alternative 2).
+
+   ```sh
+   python3 scripts/llm_v2_learn.py --play --counterfactual
+   python3 scripts/llm_v2_learn.py --game-log <v2 log> --counterfactual \
+     --counterfactual-boards 2 --counterfactual-alternatives 2 --max-counterfactual-calls 8
+   ```
+
+   - *Boards.* Up to `--counterfactual-boards` (default 2, at most 6) training boards:
+     the strongest one per decision type first. Held-out boards are never used.
+   - *Decisions.* Each one is a fresh decision of the arm model with the neutral prompt
+     and the parent memory, on the same restored board. Blocked actions leave `ACTIONS`,
+     `TACTICS` and strategy `verification`, and are named under `UNAVAILABLE` without a
+     reason. All other action ids keep their numbers. A blocked id in the answer is
+     refused like an illegal one, and its details are not served. Earlier reasons, arm
+     answers and outcomes are never in the prompt; a prompt that contains such a reason
+     is not sent (`blinding-failed`).
+   - *Review.* After both arms and the chain are saved, the same single synthesis call
+     gets `counterfactual`: the compared moves with their reasons and `engineFacts` (goal
+     credit with its certainty, tactics, specials and goals after the known fall). No
+     alternative is played or rolled out. The reviewer is asked for different mechanisms
+     and opportunity costs, as hypotheses, and may propose nothing. It still proposes at
+     most one edit per case. Its optional `comparisons` are kept in the review record.
+   - *Later stages.* The candidate links to the lineage. Comparisons and missing
+     measurements go to the Tool Author as hints, and the first alternative is used as
+     the alternative context of that step.
+   - *Budget.* An own pool, `counterfactual` (default boards × alternatives × calls per
+     decision), also counted in a series cap. Under a cap, calls that the remaining
+     reviews need are left free. Without budget or after an invalid answer the chain ends
+     early and the normal review still runs.
+   - *Files and resume.* `counterfactual/step-NNN/alternative-<n>.json` holds each full
+     decision with its blocked ids, `lineage.json` the chain. A transport failure marks
+     the step `error`; `--resume` repeats only that call. The setting is fixed when the
+     run is created, so runs without it behave as before.
 4. **candidates** — validated model reviews become candidate edits
    (`link`/`refine`/`propose-strategy`; refine/propose may carry a reviewed
    `revisedSummary` ≤ 600 chars) with linked evidence and a **novelty record**
@@ -743,8 +913,10 @@ recorded in `run.json` with status, timing and errors, plus `events.jsonl`:
    `raw-response.txt`, `generated_source.txt`, `fixtures.json` and the record.
    The record holds the model config, timing, cost, parsed fields, gate
    reasons, source and spec fingerprints, the outcome and a handoff command.
-   **Nothing is imported, executed, staged or promoted by the run.** The
-   candidate and `proposals/<name>.json` link to the record. Handoff is
+   **This stage executes nothing, and a run never stages or promotes anything
+   globally.** The last stage may activate the draft for this run's memory only
+   (see *Automatic activation* below). The
+   candidate and `proposals/<name>.json` link to the record. The global handoff is
    explicit and reviewed: `python3 scripts/llm_v2_training.py
    --stage-authored <record> --yes` re-gates the source, checks it against
    the recorded fingerprint and writes `llm_v2/proposals/<name>_proposal.py`
@@ -769,7 +941,56 @@ recorded in `run.json` with status, timing and errors, plus `events.jsonl`:
    Helper names are recorded (`helpers`) and copied to `PROVENANCE`. Helpers of
    approved detectors are shown to later authors as text (`REUSABLE_HELPERS`);
    generated code never imports anything. A detector whose source names `postFall` also
-   runs during play for moves that open no focused setup, once it is promoted.
+   runs during play for moves that open no focused setup, once it is promoted or activated.
+
+   **Automatic activation** (`scripts/llm_v2_activation.py`, `llm_v2/activated.py`).
+   The last action of a learning run validates its authored drafts and activates the
+   sound ones for games and runs that use this run's memory. Ingest runs and the
+   registration step of discovery do the same. No model is called, and the run's own
+   decisions never see a new tool. A draft must pass all of these checks:
+
+   | Check | Requirement |
+   |---|---|
+   | record | `authored` by a real model; source and real contexts unchanged since they were saved |
+   | gate | `authored_gate`, no bare `except`, no `finally` |
+   | name | not a catalog tool, verifier, fixed detector, staged proposal or other active tool; the same source is never active under two names |
+   | fixtures | a positive one on a real context of the author's evidence, and a near-negative one |
+   | worker | in a separate process with a timeout (300 s) and at most 100,000 executed lines per call: all fixtures pass, no violation (shape, changed input, cells outside the board, different results of two calls, score or rank fields), and at least one finding on a play-time context |
+
+   The worker uses the fixed validation levels and the boards the draft was written
+   from. It runs under two hash seeds, and the findings must be equal. A refusal is
+   recorded with its stage and reason and does not fail the run.
+
+   `<run>/active-tools/` holds `inherited.json` (the parent's set), `activated.json`
+   (that set plus the new tools), `sources/` and `audit.json` (record hashes, code
+   identity, full validation results). Every file is written once. A retry finishes
+   the recorded decision without a second validation. The approved manifest,
+   `approved/` and `proposals/` are not written. At most 12 tools are active per memory.
+
+   An active tool only adds facts: a count per action (`detectorFindings`) and
+   bounded opportunities on request (`approvedDetectors`). It has no weight, so
+   scores, the ranking and the fallback move do not change. A game loads the set once,
+   before its first move, and records it as `activeTools`. Its `toolFingerprint` is
+   then `<surface>+tools:<hash>`. Without active tools, prompts and fingerprints are
+   the same as before. A call that fails during play reports nothing and is recorded
+   in the step (`activeTools.errors`).
+
+   `--no-tool-activation` keeps drafts as files; `--tool-activation-timeout` sets the
+   limit per process. Runs created before this setting activate nothing on resume.
+   Saved drafts of earlier runs are processed without a model call:
+
+   ```sh
+   python3 scripts/llm_v2_activation.py --last-runs 10         # check only, writes nothing
+   python3 scripts/llm_v2_activation.py --last-runs 10 --yes   # activate in a NEW run on top of the newest one
+   python3 scripts/llm_v2_activation.py --record <record.json> --parent-memory <run> --yes
+   python3 scripts/play_llm_v2.py --memory <new run>
+   ```
+
+   The new run (`<stamp>-tools`) has an unchanged copy of the parent memory. The same
+   request returns the same run. Limits: the checks cover form, behaviour and
+   reproducibility, not whether a reported number is right. The gate is not a sandbox,
+   and during play one very large built-in operation is not bounded. The browser agent
+   and `llm_v2_compare.py` use the baseline memory and see no activated tools.
 
    **Replaying one author run.** The result goes to a new directory below
    `output/llm-v2-training/author-replays/`; the saved run is only read.
@@ -827,7 +1048,7 @@ recorded in `run.json` with status, timing and errors, plus `events.jsonl`:
    kind `missing-measurement` for the ONE episode call above. Steps with a request
    are picked first, and the requested action replaces the shortlisted alternative
    as the `s<step>-alt` context. The reply goes through the same parser, AST gate,
-   budget and manual handoff; no code runs and nothing is promoted. Needs that the
+   budget, automatic activation and manual global handoff. Needs that the
    detector context cannot serve also go to `missing-sensors.json`. If the episode
    call is skipped (disabled, budget, duplicate episode), the requests are only
    recorded. Discovery does the same with its arm and synthesis records. Ingest
@@ -1068,7 +1289,8 @@ off; `--author-model`, `--author-effort` and `--author-timeout` configure it).
    - `memory`: the active strategy memory (`--memory`, default baseline; a
      learning run is pinned to its active version at creation). Cases from the
      same episode are excluded (they would reveal this move's outcome), and so
-     is any strategy linked to a stored case of this very decision.
+     is any strategy learned from this very decision (a linked case or its
+     provenance, `policy.derived_strategy_ids`).
 
    The V2 prompt explains how to use strategies and the internal tools hold
    rule verdicts, so both arms use one **shared neutral prompt**
@@ -1132,8 +1354,10 @@ the result for each candidate. A failed registration is
 recorded there and leaves the discovery run intact. `--research-only` (also with
 `--resume`) skips registration, e.g. for historical comparisons. Fake runs are
 never registered, and neither are runs created before this step existed: for
-those the command prints the ingest command. No detector is drafted, staged or
-executed.
+those the command prints the ingest command. Registration also validates the
+saved Tool Author draft and, when it is sound, activates it for the registered
+memory, even when no strategy was proposed (*Automatic activation* above;
+`--no-tool-activation` and `--research-only` turn it off).
 Authored code enters `llm_v2/proposals/` only through the explicit
 `--stage-authored` handoff.
 Budgets: `decision` (default 2 arms × (retrieval rounds + 1) × cases),
@@ -1197,7 +1421,8 @@ python3 scripts/llm_v2_learn.py --play --rounds 3 --parent-memory output/llm-v2-
   checks. A refinement whose base text is no longer current (or cannot be matched)
   is `unresolved` and not applied. Requests for a missing
   check are copied to `measurement-requests.json`. Tool proposals are retained for review, and archived Tool Author
-  records are only referenced (`archived-tools.json`); no code is run or staged.
+  records are referenced (`archived-tools.json`). Authored drafts then go through the
+  same automatic activation as in a learning run; nothing is staged.
 
 **Held-out states are only those you supply.** `--held-out-episode` takes one
 recorded human decision, or all of an episode's; `--held-out-log` takes a
@@ -1223,6 +1448,95 @@ Strategies compared in one run are judged together. Registered strategies accumu
 and a poor one is not removed automatically. Browser play uses the shipped
 memory, not a learned one. Tests: `tests/test_llm_v2_ingest.py`, which use a
 scripted model and therefore prove the path, not the value of any rule.
+
+## Prompt improvement after human training (`scripts/llm_v2_prompt_improve.py`)
+
+Asks where a human's rationale is lost between the roles that should carry it, and
+changes prompts only through **versioned overlays** (`llm_v2/overlays.py`), never
+by editing source.
+
+**Overlays.** At most 3 notes per role, each at most 280 characters, for `reviewer`,
+`strategy-generator`, `tool-author` and `player`. Each role's own prompt builder appends
+its notes under a fixed heading: `prompt.render` and `policy.decide`/`build_prompt` (Player,
+explicit), `paired.make_render` (both blind arms), `training.second_stage` and
+`discover.synthesis_prompt` (Reviewer and Strategy Generator), and both Tool Author prompts.
+An overlay belongs to a run, like activated tools: `<run>/prompt-overlays/inherited.json`
+(copied from the parent memory by `copy_parent_memory`) and `promoted.json`, both
+write-once and fingerprinted. Learning stages and discovery select the overlay of
+the memory they use. A non-empty overlay is part of the decision memo key and of the
+decision record (`promptOverlay`). The baseline and runs without one are unchanged.
+
+**Loop** (at most 3 iterations). One rubric call per case reads only the human's
+words and extracts the elements the human stated: opportunity, blocker, conditional
+continuation, tradeoff. Each element must quote the human exactly or it is dropped.
+A judge call scores one role output at a time without knowing its arm. Each element
+is yes / partial / no, and needs an exact quote of the output. Scores measure
+recognition, not move agreement. One diagnosis call per iteration sees development cases only. It
+proposes ONE change (add, replace or remove one note), a measurement request (saved whole,
+up to 2000 characters, to `measurement-requests.json`; ends the loop and is handed to the Tool
+Author, below) or stop. A note that repeats human text (whole
+text, or 6 consecutive words) is rejected without evaluation. Control (current overlay) and
+candidate are run afresh on the same development cases with identical inputs:
+
+* Player: the shared neutral blind view of the no-memory arm, with the existing blinding
+  check on every prompt, overlay notes included.
+* Reviewer and Strategy Generator: one synthesis call per case over the discovery run's
+  saved blind arm answers and the memory that run read.
+* Tool Author: the discovery run's saved episode packet, reduced to the evaluated cases,
+  without reviewer hints. It is unavailable when that run made no author call.
+
+A change is accepted when the mean rises by at least `--min-gain` (0.05) and the candidate
+is worse on no more cases than better.
+
+**Holdout.** Cases are split by board fingerprint (seeded), so development and holdout
+boards are disjoint. No holdout rubric, probe or text exists before the final check, and every
+diagnosis prompt is checked against holdout texts and ids (a violation stops the run).
+The final check runs once, only after an accepted change. It compares the starting and
+final overlays on the holdout boards for the changed roles. The overlay is promoted only when
+no changed role regresses and the holdout mean rises; otherwise the run keeps the prior
+overlay. A model or parse failure stops the run with nothing promoted. There is no fallback
+move and no gameplay.
+
+**Measurement handoff (`tools` stage).** After the holdout check, so a new tool cannot affect
+it, a measurement request goes to the existing episode Tool Author in ONE call (`handoff`
+pool, the discovery run's author model). The full request is the first reviewer hint. The
+evidence is restored from the development decisions only, through the code the discovery
+author stage uses (`llm_v2_discover.author_inputs`). The author also gets this run's tool
+catalog and existing tools. The exact prompt must pass the holdout seal check, and evidence
+from a non-development case is refused before any call. A draft goes through the existing
+validation and activation (`llm_v2_activation.activate_run`) into this run's own memory, so
+the inherited tools stay active and the next run with `--memory <run>` uses the new tool.
+An identical request (same normalised text, development decisions and active tools) answered
+in another run is not sent again. If that answer was a draft, the draft is validated here
+without a new call. The discovery author's same-episode skip is not consulted, so an older
+decline never blocks a new request. `tool-handoff.json` records the request, provenance
+(development cases, boards, step refs, context ids), the author record and the outcome:
+`no-request`, `skipped-no-model` (retryable), `skipped-budget`, `skipped-duplicate-request`,
+`seal-violation`, `no-evidence`, `declined`, `author-failed`, `activated`, `already-active`,
+`draft-refused` or `activation-failed`. Validation checks form and behaviour; it does not prove
+that a reported number is right.
+
+```sh
+python3 scripts/llm_v2_prompt_improve.py --discovery <discovery run> --plan   # split and budgets, no calls
+python3 scripts/llm_v2_prompt_improve.py --discovery <discovery run> [--iterations 3] [--memory <spec>]
+python3 scripts/llm_v2_prompt_improve.py --handoff <finished improvement run>  # its request, one author call
+python3 scripts/llm_v2_discover.py ... --improve-prompts [--improve-iterations N]  # opt-in, after registration
+python3 scripts/play_llm_v2.py --memory output/llm-v2-learning/prompt-improve/<run>
+python3 scripts/llm_v2_learn.py --play --rounds N --parent-memory output/llm-v2-learning/prompt-improve/<run>
+```
+
+The default starting memory is the one registered from the discovery run, else the memory
+the discovery run read. Artifacts in `output/llm-v2-learning/prompt-improve/<run>/` are:
+`split.json`, `rubric/`, `probes/`, `judge/` and `diagnosis/` (every prompt and raw answer),
+`baseline.json`, `overlay-versions/`, `decisions.json`, `holdout.json`, `promotion.json`,
+`measurement-requests.json`, `tool-handoff.json`, `tool-authoring/` and `active-tools/`.
+
+**Limits.** A failed run cannot be resumed; start a new one. Recognition is judged by a
+model, and small case counts make gains noisy. The Player is probed without strategy
+memory, so it measures the prompt alone. Browser play keeps the baseline (no overlay).
+Tests: `tests/test_llm_v2_prompt_improve.py` (scripted models and probes; no live run yet) and
+`tests/test_llm_v2_measurement_handoff.py` (handoff, seal, deduplication, activation next to
+inherited tools; the subprocess validation is stubbed there).
 
 ## Comparison (`scripts/llm_v2_compare.py`)
 

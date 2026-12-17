@@ -29,7 +29,9 @@ because the board changes. These are agent logs; human records live elsewhere.
 Use ``--fake`` to exercise the pipeline offline with a deterministic model.
 ``--memory`` selects the strategy/case memory (default: the shipped baseline;
 or a learned version / learning run from ``llm_v2_learn.py``); the resolved
-memory and its fingerprints are recorded in ``config.json``.
+memory and its fingerprints are recorded in ``config.json``. A learning run may also
+own automatically activated tools (``llm_v2/activated.py``): they are loaded once,
+before the first move, and recorded as ``activeTools`` in the config and every step.
 
 ``--mechanics-only`` plays a baseline instead of the V2 agent: same model, engine,
 call budget and log format, but the prompt holds only the game rules, the visible
@@ -48,7 +50,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'backend'))
 
 from match3 import Match3  # noqa: E402
-from agents.match3.llm_v2 import policy  # noqa: E402
+from agents.match3.llm_v2 import activated, policy  # noqa: E402
 from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
 from agents.match3.llm_common.model import ClaudeModel, ModelError, DEFAULT_MODEL  # noqa: E402
 
@@ -91,12 +93,15 @@ def run_game(model, *, level, seed, max_decisions, move_limit=None, memory=None,
     if move_limit is not None:
         env.moves = move_limit
     memory_info = None if mechanics_only else memory_module.describe(memory)
+    # Loaded once: the whole game uses the tools that were active when it started.
+    active_tools = activated.EMPTY if mechanics_only else activated.load(memory)
     output = Path(output) if output is not None else \
         (MECHANICS_OUTPUT_ROOT if mechanics_only else OUTPUT_ROOT) / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
     config = {'adapter': model.config(), 'policyId': policy_id, 'seed': seed,
               'level': level, 'moveLimit': move_limit, 'environment': env.metadata,
-              'memory': memory_info, 'startedUtc': datetime.now(timezone.utc).isoformat()}
+              'memory': memory_info, 'startedUtc': datetime.now(timezone.utc).isoformat(),
+              **({'activeTools': active_tools.describe()} if active_tools else {})}
     (output / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
     print(output, flush=True)
 
@@ -110,7 +115,7 @@ def run_game(model, *, level, seed, max_decisions, move_limit=None, memory=None,
         wall_start = time.monotonic()
         try:
             decision = baseline.decide(env, model=model) if mechanics_only else \
-                policy.decide(env, model=model, memory=memory)  # reassesses the current board
+                policy.decide(env, model=model, memory=memory, active_tools=active_tools)  # reassesses the board
         except ModelError as exc:
             stopped = {'reason': 'model-error', 'recoverable': True, 'message': str(exc), 'step': step,
                        **getattr(exc, 'decisionRecord', {})}
@@ -165,6 +170,7 @@ def run_game(model, *, level, seed, max_decisions, move_limit=None, memory=None,
             'toolFingerprint': decision['toolFingerprint'], 'detectorFingerprint': decision['detectorFingerprint'],
             'memoryFingerprint': decision['memoryFingerprint'], 'stateFingerprint': decision['stateFingerprint'],
             'observedResult': outcome, 'after': env.observe(),
+            **({'activeTools': decision['activeTools']} if decision.get('activeTools') else {}),
         }
         prefix.with_suffix('.json').write_text(json.dumps(record, indent=2) + '\n')
         print(f"step {step}: {decision['action']} | source={decision['decisionSource']} | tag={decision['tag']} "
@@ -216,6 +222,7 @@ def main(model=None):
         parser.error('--move-limit must be positive.')
     try:
         memory_module.resolve(args.memory)
+        activated.load(args.memory)  # a changed tool source is refused before anything is written
     except ValueError as exc:
         parser.error(str(exc))
 

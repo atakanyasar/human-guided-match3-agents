@@ -24,5 +24,9 @@ have **no effect on play or evaluation**. Lifecycle (`scripts/llm_v2_training.py
 A promoted detector reaches the model without further code: a count per action
 (`detectorFindings`) and its bounded opportunities on request (`approvedDetectors`).
 
+Automatically activated Tool Author drafts do not pass through this directory. They
+belong to one learning run (`<run>/active-tools/`), add facts without a weight and are
+used only with that run's memory (`../activated.py`, `scripts/llm_v2_activation.py`).
+
 `fall_enabled_rocket_proposal.py` (revision 2, distinct obstacle identities) is
 promoted; `../approved_manifest.json` lists it.

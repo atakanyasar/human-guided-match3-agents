@@ -3,9 +3,11 @@
 Initial context is deliberately COMPACT: goals/moves, the same compact facts for
 EVERY legal action in scan order (id, coordinates, tag, goal credit, contacts,
 creations, distinct rocket reach), what a bounded number of moves open, keep, break
-and risk (``TACTICS``) and then, as a fallback when the facts cannot separate moves,
-compact strategy summaries (each with its case-ref ids, tags and one-line case
-summaries). The player owns the decision, so nothing
+and risk (``TACTICS``) and compact strategy summaries, human reasoning first (each
+with its ``origin``, mechanics ``verification``, case-ref ids, tags and one-line case
+summaries). TASK step 1 has the player test each strategy on the actual actions and
+record the link in ``strategyChecks`` before the comparison of step 2; a check never
+chooses (``STRATEGY_CHECKS``). The player owns the decision, so nothing
 is ranked, shortlisted or named best. Full case bodies and full per-action
 evidence are NOT sent up front; the model may ask for them:
 
@@ -21,46 +23,72 @@ Python tools did the analysis and the caller serves retrieval from it.
 """
 import json
 
+from . import overlays
 from .claims import GOAL_TASK, MEASUREMENT_TASK
 from .verifiers import VERIFICATION_TASK
 
 # Shared, neutral prompt text (gameplay prompt and both blind arms): the player owns the decision.
 OWNER_TASK = (
     "The decision is yours: the tools measure and recommend nothing. ACTIONS lists every legal action in board scan "
-    "order. Neither its place, its tag nor more text about it means that a move is better."
+    "order. Its place, tag or text length does not make a move better."
 )
 TACTICS_TASK = (
     "TACTICS, if present, states what some moves create, keep, use, open and break, and the chances of a random "
     "target; read its legend. A chance is not a guarantee."
 )
+# Progress against the needed pace over a few moves; certainty is a fact, never a preference (PACE legend: details).
 COMPARE_TASK = (
-    "Compare the moves of all ACTIONS from the facts first, gains and costs alike: guaranteed goal credit, what is only "
-    "conditional or random, what each opens, keeps, uses and breaks, moves left. A gain or a cost needs a fact that "
-    "shows it; what is unknown or not measured is neither."
+    "Compare all ACTIONS from the facts, gains and costs alike: goal credit, what is only conditional or random, what "
+    "each opens, keeps, uses and breaks, moves left. A gain or cost needs a fact; the unknown or unmeasured is "
+    "neither, nor zero: call it uncertain. Judge progress against PACE over about 3 moves: setup cost and its likely "
+    "payoff on the same horizon, preparation and board-opening moves included. One or two hits below pace are not "
+    "enough on their own; worthwhile risk beats a predictably insufficient return, unless it finishes a goal, a goal "
+    "is time-sensitive or few moves remain. No count or fixed weight decides."
 )
 TIE_TASK = (
     "If moves are still tied, pick any of them and say that they are tied; do not invent a reason."
 )
 
+
+def strategy_task(key):
+    """Shared first step (gameplay ``STRATEGIES``, blind arms ``STRATEGY_MEMORY``): human reasoning is
+    tested on the actual actions before the comparison, and stays advice to weigh, never an order."""
+    return (
+        f"Start with {key}, rules from earlier play, human ones (`origin`: human) first. Test each trigger and "
+        "boundary on these facts and link it in \"strategyChecks\" to the actionId it prefers over an alternative, "
+        "for its benefit. A fit is advice for step 2, not an order (`provisional`: later steps unproven). "
+    )
+
+
+# How a strategy is linked to the current actions (payload legend; the same text in every prompt).
+MAX_STRATEGY_CHECKS = 8
+CHECK_FITS = ('holds', 'absent', 'unclear')
+STRATEGY_CHECKS = (
+    'One entry per rule you tested, human ones first: {"id": "<rule id>", "fit": "holds|absent|unclear", '
+    '"actionId": <the action its plan prefers, or null>, "alternativeId": <the action it is preferred over, or null>, '
+    '"evidence": "<visible facts with coordinates; name each plan step that needs a refill or a later turn as '
+    'conditional>"}. "holds" needs its trigger met by facts shown here and its boundary not crossed. A case summary '
+    'is how a player reasoned on ANOTHER board: reuse the reasoning, never its coordinates or move. A check does not '
+    'choose: weigh it with the other facts, then choose any actionId.'
+)
+
 TASK = (
-    "Choose the Match-3 move that best helps finish all GOALS within the moves left. Read-only tools have already "
-    "measured the board; do not use any tools, files, simulation or other agents. Coordinates are zero-based "
-    "[row, column]; tile colours are integers.\n"
+    "Choose the Match-3 move that best helps finish all GOALS within the moves left. Tools have measured the board; "
+    "use no tools, files, simulation or other agents. Coordinates are zero-based [row, column]; tile colours are "
+    "integers.\n"
     + OWNER_TASK + " contacts (obstacles damaged) and finishes (removed) are estimates that can miss obstacles; goal "
-    "evidence overrides them. A missing contacts, finishes, creates or rocket means none. `rocket` counts the distinct "
-    "targets a rocket would reach when fired on a later turn (`now`: this move creates it, `prep`: one more move is needed).\n"
+    "evidence overrides them. A missing contacts, finishes, creates or rocket means none. `rocket` counts distinct "
+    "targets a rocket reaches when fired later (`now`: this move creates it, `prep`: after one more move).\n"
     + TACTICS_TASK + "\n"
-    "1. " + COMPARE_TASK + "\n"
-    "2. If a fact about an action that could change the choice is missing, reply instead with "
+    "1. " + strategy_task('STRATEGIES') + VERIFICATION_TASK + "\n"
+    "2. " + COMPARE_TASK + "\n"
+    "3. If a missing fact about an action could change the choice, reply instead with "
     '{"request": {"actions": [<actionId>, ...], "cases": ["<case id>", ...]}} '
     "to get full evidence (RETRIEVAL shows the budget; at 0 you must decide).\n"
-    "3. If the facts still leave the choice uncertain or tied, use the STRATEGIES whose trigger and boundary fit the "
-    "measurements. They are named conditional rules from earlier play: when the trigger holds, prefer one kind of move "
-    "over an alternative, for a stated benefit. They are advice to test, not orders. " + VERIFICATION_TASK + "\n"
-    "4. " + TIE_TASK + " Cite only the strategy ids that decided the choice; cite none if none did.\n"
+    "4. " + TIE_TASK + " Cite only strategy ids that decided it, or none.\n"
     + GOAL_TASK + "\n" + MEASUREMENT_TASK + "\n"
     "To decide, return a single JSON object and nothing else:\n"
-    '{"actionId": <integer from ACTIONS>, "strategies": ["<strategy id>", ...], '
+    '{"strategyChecks": [<see STRATEGY_CHECKS>], "actionId": <integer from ACTIONS>, "strategies": ["<strategy id>", ...], '
     '"rationale": "<one or two sentences: why this move over the alternatives, or that they are tied, with coordinates>", '
     '"goalClaims": [<see GOAL CLAIMS>], '
     '"expectation": {"observable": "<what to watch for>", "conditions": "<when it holds>"}}'
@@ -69,18 +97,22 @@ TASK = (
 
 def payload(evidence, strategies, rules_digest, *, rounds_left, items_per_round, retrieved=None):
     """The structured prompt payload (the LAST JSON object in the prompt text)."""
-    from .tools import all_actions_view, detector_glossary, tactics_view
+    from .tools import all_actions_view, conditional_legend, detector_glossary, pace_view, tactics_view
     board = evidence['board']
+    actions = all_actions_view(evidence)
     body = {
         'RULES': rules_digest,
         'GOALS': board['goals'],
         'BOARD': {k: board[k] for k in ('width', 'height', 'movesLeft', 'activeGoals',
                                         'paletteIndices', 'coveredCells', 'obstacleCells',
                                         'legalActionCount')},
-        'ACTIONS': all_actions_view(evidence),
+        **pace_view(evidence),
+        'ACTIONS': actions,
         **tactics_view(evidence),
         **detector_glossary(evidence),
-        'STRATEGIES': strategies,  # after the facts: the fallback when they cannot separate moves
+        **conditional_legend(actions),
+        'STRATEGY_CHECKS': STRATEGY_CHECKS,
+        'STRATEGIES': strategies,  # tested first (TASK step 1), human reasoning first, then weighed in step 2
         'RETRIEVAL': {'remainingRounds': rounds_left, 'maxItemsPerRound': items_per_round},
     }
     if retrieved:
@@ -88,14 +120,15 @@ def payload(evidence, strategies, rules_digest, *, rounds_left, items_per_round,
     return body
 
 
-def render(body):
-    return TASK + '\n\n' + json.dumps(body, separators=(',', ':'), default=str)
+def render(body, overlay=None):
+    """``overlay``: the memory's prompt overlay (``overlays.py``); None = the one selected with ``overlays.use``."""
+    return TASK + overlays.block('player', overlay) + '\n\n' + json.dumps(body, separators=(',', ':'), default=str)
 
 
-def build(evidence, strategies, rules_digest, *, rounds_left=0, items_per_round=0, retrieved=None):
+def build(evidence, strategies, rules_digest, *, rounds_left=0, items_per_round=0, retrieved=None, overlay=None):
     """Assemble the bounded prompt text."""
     return render(payload(evidence, strategies, rules_digest, rounds_left=rounds_left,
-                          items_per_round=items_per_round, retrieved=retrieved))
+                          items_per_round=items_per_round, retrieved=retrieved), overlay)
 
 
 def _extract_json(raw):
@@ -166,6 +199,28 @@ def clean_measurement(value, *, strategy_ids=None, max_len=300):
             'strategy': strategy.strip()[:80] if known else None}
 
 
+def clean_strategy_checks(value, strategy_ids, legal_action_ids, *, max_len=300):
+    """The Player's ``strategyChecks`` (see ``STRATEGY_CHECKS``), bounded; never invalidates a decision.
+
+    Entries about unknown strategy ids or with an unknown ``fit`` are dropped; an action id
+    that is not legal becomes None. A check links a rule to actions; it does not choose.
+    """
+    if not isinstance(value, list):
+        return []
+    out, seen = [], set()
+    for item in value[:MAX_STRATEGY_CHECKS]:
+        if not isinstance(item, dict) or item.get('id') not in strategy_ids or item['id'] in seen \
+                or item.get('fit') not in CHECK_FITS:
+            continue
+        seen.add(item['id'])
+        evidence = item.get('evidence')
+        out.append({'id': item['id'], 'fit': item['fit'],
+                    **{k: item[k] if type(item.get(k)) is int and item[k] in legal_action_ids else None
+                       for k in ('actionId', 'alternativeId')},
+                    'evidence': evidence.strip()[:max_len] if isinstance(evidence, str) else None})
+    return out
+
+
 def parse_request(choice):
     """Return a normalised retrieval request, or None when ``choice`` is not one."""
     request = choice.get('request') if isinstance(choice, dict) else None
@@ -220,6 +275,7 @@ def validate_choice(choice, legal_action_ids, strategy_ids, *, max_rationale=600
         measurement['actionId'] = index
     return {'actionId': index, 'strategies': known, 'proposedStrategies': proposed,
             'rationale': rationale.strip(), 'expectation': expectation, 'missingMeasurement': measurement,
+            'strategyChecks': clean_strategy_checks(choice.get('strategyChecks'), strategy_ids, legal_action_ids),
             'goalClaims': choice.get('goalClaims')}  # checked against the engine in claims.verify
 
 

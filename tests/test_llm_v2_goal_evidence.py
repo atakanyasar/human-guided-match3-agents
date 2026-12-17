@@ -117,11 +117,12 @@ class PlayerOwnsTheDecision(unittest.TestCase):
                 self.assertNotIn(f'"{key}"', json.dumps(details))
         self.assertIn('prepareVsImmediate', tools.action_detail(evidence, 0)['rocketPlan'])
 
-    def test_tasks_go_from_facts_to_missing_facts_to_memory_to_a_tie(self):
-        for task in (prompt_module.TASK, paired.NEUTRAL_TASK):
-            steps = [task.index(text) for text in (prompt_module.OWNER_TASK, prompt_module.COMPARE_TASK, '{"request":',
-                                                   'still leave the choice uncertain or tied', prompt_module.TIE_TASK)]
+    def test_tasks_go_from_memory_checks_to_facts_to_missing_facts_to_a_tie(self):
+        for task, key in ((prompt_module.TASK, 'STRATEGIES'), (paired.NEUTRAL_TASK, 'STRATEGY_MEMORY')):
+            steps = [task.index(text) for text in (prompt_module.OWNER_TASK, prompt_module.strategy_task(key),
+                                                   prompt_module.COMPARE_TASK, '{"request":', prompt_module.TIE_TASK)]
             self.assertEqual(steps, sorted(steps))
+            self.assertNotIn('still leave the choice uncertain or tied', task)
             self.assertIn('"missingMeasurement"', task)
             self.assertNotIn('Consult every', task)
 

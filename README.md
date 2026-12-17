@@ -178,11 +178,14 @@ baseline. Every reviewed move (self-play or human, a human reason is optional)
 first gets two blind decisions from the same model on a shared neutral view, one
 without and one with strategy memory; both are saved before the Opus review
 compares them with the played move (`scripts/llm_v2_paired.py`, also used by
-`llm_v2_training.py --review`). A novel, supported tool proposal may get one bounded Tool Author
+`llm_v2_training.py --review`). With `--counterfactual`, a few boards also get up to two further
+choices with the earlier moves unavailable, which the same review compares. A novel, supported tool proposal may get one bounded Tool Author
 call. Independently, every learning run also makes one Tool Author call for its episode. That call
 gets bounded step evidence, the tool catalog, the context schema and optional reviewer hints. It
-answers no-tool, unsupported or a grounded tool. Gated drafts are saved for human review and are
-never executed. These calls happen only in the training scripts. Browser games make no implicit
+answers no-tool, unsupported or a grounded tool. At the end of the run, gated drafts are validated
+in a separate process, and the sound ones become active as extra facts for games that use this
+run's memory (`--no-tool-activation` turns it off). `python3 scripts/llm_v2_activation.py --last-runs 10`
+checks drafts that earlier runs saved; `--yes` activates them in a new run. The model calls happen only in the training scripts. Browser games make no implicit
 model calls; the only browser calls are explicit "Ask the LLM" clicks. Runs are
 browsable at `/learning.html`; see
 [learning orchestration](docs/LLM_AGENT_V2.md#learning-orchestration-scriptsllm_v2_learnpy).
@@ -198,8 +201,8 @@ example, proposing a rule or requesting a tool. Each run then makes one independ
 Tool Author call over the selected decisions (`--no-tool-author` turns it off).
 When the run finishes, its new and refined strategies are registered in a new memory version
 without any further model call (`registration.json` names it). Use
-`--research-only` to skip that, for example for historical comparisons. No code is
-executed or staged. Inputs the tools cannot provide yet are
+`--research-only` to skip that, for example for historical comparisons. A sound tool draft is
+activated for that memory in the same way as after a learning run. Inputs the tools cannot provide yet are
 listed in `missing-sensors.json`. See
 [human-reason discovery](docs/LLM_AGENT_V2.md#human-reason-discovery-scriptsllm_v2_discoverpy).
 
@@ -210,6 +213,17 @@ comparison (paid calls; `--plan` stops before them). `--retry-pending <older run
 registers refinements that an older run left pending. Continue playing with that memory using
 `llm_v2_learn.py --play --rounds N --parent-memory <ingest run>`. See
 [from human discovery to learned memory](docs/LLM_AGENT_V2.md#from-human-discovery-to-learned-memory-scriptsllm_v2_ingestpy).
+
+`python3 scripts/llm_v2_prompt_improve.py --discovery <run>` (or `llm_v2_discover.py ...
+--improve-prompts`, opt-in) asks where a human rationale is lost between the Reviewer,
+Strategy Generator, Tool Author and Player. It makes at most three small changes, one per
+iteration, to bounded, versioned prompt overlays, never to source. Scores count the human-stated
+opportunity, blocker, continuation and tradeoff that a role recognises, not move agreement.
+Development and holdout boards are disjoint; the holdout is checked once, and the overlay is
+promoted only without regression. A measurement request goes to the episode Tool Author (one
+call, development boards only); a sound draft is validated and activated in the run's memory.
+Use the result with `--memory` / `--parent-memory <run>`. See
+[prompt improvement](docs/LLM_AGENT_V2.md#prompt-improvement-after-human-training-scriptsllm_v2_prompt_improvepy).
 
 ## Pending research experiments
 

@@ -169,7 +169,7 @@ class CompactContextAndRetrieval(unittest.TestCase):
             self.assertFalse({'score', 'shortlisted'} & set(row))
         for strategy in payload['STRATEGIES']:
             for ref in strategy['caseRefs']:
-                self.assertEqual(set(ref), {'id', 'tag', 'summary'})
+                self.assertEqual(set(ref), {'id', 'tag', 'source', 'summary'})
 
     def test_model_retrieves_actions_and_offered_cases_then_decides(self):
         parameters = policy.load_parameters()

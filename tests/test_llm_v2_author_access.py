@@ -21,7 +21,7 @@ from match3 import Match3, canonical_action
 from agents.match3.helpers import Match3Features
 from agents.match3.llm_common.detectors import Detector, _value_plugin
 from agents.match3.llm_common.model import ClaudeModel
-from agents.match3.llm_v2 import detectors, plugins, policy, proposals, tools
+from agents.match3.llm_v2 import activated, detectors, plugins, policy, proposals, tools
 import llm_v2_author_replay as author_replay
 import llm_v2_engine_source as engine_source
 import llm_v2_tool_author as tool_author
@@ -164,6 +164,12 @@ class ReadOnlySource(unittest.TestCase):
         self.assertEqual(len(packet['ENGINE_SOURCE']['excerpts']), len(engine_source.EXCERPTS))
         self.assertIn('postFall', packet['CONTEXT_SCHEMA']['inputs'])
         self.assertEqual(packet['REUSABLE_HELPERS'], tool_author.reusable_helpers())
+
+    def test_both_author_prompts_state_the_runtime_limit(self):
+        limit = f'{activated.MAX_LINES:,} traced Python events'
+        for task in (tool_author.TASK, tool_author.EPISODE_TASK):
+            self.assertEqual(task.count(tool_author.RUNTIME_RULES), 1)
+            self.assertIn(limit, task)
 
     def test_the_author_model_has_no_tools(self):
         command = ClaudeModel()._build_command()
