@@ -39,7 +39,11 @@ class _Stop(Exception):
 
 def _layers(env):
     """``{(type, row, column): layers}`` of every visible obstacle, overlay and chain."""
-    overlay, out = 'ivy' if env.uses_ivy else 'grass', {}
+    # 'ivy', 'grass' or a named floor such as 'ice'. Older duck-typed boards may lack ``overlay_goal``
+    # and ``floor_goal``; resolve them as the engine would (same rule as ``board_contract.overlay_goal``).
+    overlay = getattr(env, 'overlay_goal', None) or (
+        'ivy' if getattr(env, 'uses_ivy', False) else getattr(env, 'floor_goal', None) or 'grass')
+    out = {}
     for r in range(env.height):
         for c in range(env.size):
             if env.covered(r, c):

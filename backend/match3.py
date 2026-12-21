@@ -46,7 +46,12 @@ class Match3:
                                  'activate': {'type':'activate','at':'[row,column]'},
                                  'coordinates':'zero-based'}}
 
-    def __init__(self, level_id='pilot', *, directional_swaps=False, stationary_lanterns=False, tile_colors=None, special_swap_matches=True):
+    def __init__(self, level_id='pilot', *, directional_swaps=False, stationary_lanterns=False, tile_colors=None, special_swap_matches=True,
+                 rules_version=None):
+        # ``rules_version`` selects a historical rule set a reference level lists in
+        # ``runtime.historicalVersions`` (replays of records made under it); None = current rules.
+        self.rules_version=rules_version
+        self.cabinet_hits='cell'
         self.special_swap_matches=special_swap_matches
         self.directional_swaps=directional_swaps
         self.stationary_lanterns=stationary_lanterns or directional_swaps
@@ -60,6 +65,7 @@ class Match3:
         self.height=definition['height'] if definition else self.size
         self.uses_ivy=bool(definition and definition['runtime'].get('overlay')=='ivy')
         self.absent=set()
+        self.cabinets={};self.floor_goal=None
         self.level_id=level_id
         self.metadata=deepcopy(type(self).metadata)
         self.metadata['version']='0.8.0'
@@ -148,6 +154,7 @@ class Match3:
     def reset(self, seed):
         self.curtain=None
         self.absent=set();self.columns={};self.fixed_tiles={}
+        self.cabinets={};self.floor_goal=None
         self.turtles=[[None]*self.size for _ in range(self.height)]
         self.seed = str(seed)
         self.rng = random.Random(self.seed)
@@ -184,8 +191,18 @@ class Match3:
     def has_grouped_columns(self):
         return bool(self.columns)
 
+    @property
+    def overlay_goal(self):
+        """Goal type of the per-cell overlay layer (stored in ``grass``)."""
+        return 'ivy' if self.uses_ivy else self.floor_goal or 'grass'
+
+    @staticmethod
+    def item_goal(kind):
+        """Goal type credited by hits on an item kind (a birdhouse scores owls, a cabinet chalices)."""
+        return {'birdhouse':'owl','cabinet':'chalice'}.get(kind,kind)
+
     def match_damageable(self,r,c):
-        return self.obstacle_kind(r,c) in ('crate','lantern','birdhouse','column','vase','magic-orb')
+        return self.obstacle_kind(r,c) in ('crate','lantern','birdhouse','column','vase','magic-orb','cabinet')
 
     def damage_obstacle(self,r,c):
         kind=self.obstacle_kind(r,c)
@@ -200,6 +217,10 @@ class Match3:
             return
         if kind=='birdhouse':
             self.goal_cleared['owl']=min(self.goal_targets['owl'],self.goal_cleared['owl']+1)
+            return
+        if kind=='cabinet':
+            from mechanics.cabinets import hit
+            hit(self,r,c)
             return
         self.obstacles[r][c]-=1
         if not self.obstacles[r][c]:
@@ -222,7 +243,9 @@ class Match3:
                          'covered':[[self.covered(r,c) for c in range(self.size)] for r in range(self.height)],'goals':self.goals(), 'moves':self.moves,
                          'collected':self.collected, 'targets':self.targets,
                          'cratesCleared':self.crates_cleared, 'crateTarget':self.crate_target,
-                         **({'turtles':self.turtles,'columns':self.columns} if self.has_collection_items or self.has_grouped_columns else {})})
+                         **({'turtles':self.turtles,'columns':self.columns} if self.has_collection_items or self.has_grouped_columns else {}),
+                         **({'cabinets':self.cabinets} if self.cabinets else {}),
+                         **({'overlayType':self.floor_goal} if self.floor_goal else {})})
 
     def outcome(self):
         return {'terminated':self.status != 'playing',
@@ -496,7 +519,8 @@ class Match3:
             orb_allowed={i for i in range(self.height*self.size)
                          if self.obstacle_kind(*divmod(i,self.size))=='magic-orb'
                          and accepts(self,*divmod(i,self.size),{j for _,cs in groups for j in cs},blasted)}
-            protected={(r,c) for r in range(self.height) for c in range(self.size) if self.grass[r][c]}
+            # A floor overlay lies beneath items, so it never shields them.
+            protected={(r,c) for r in range(self.height) for c in range(self.size) if self.grass[r][c] and not self.floor_goal}
             hit=set()
             ivy_hit=set()
             matched={i for _,cells in groups for i in cells}
@@ -524,7 +548,7 @@ class Match3:
                         stats['damaged']+=1
                     # The hit releases the item; it is not consumed in this wave.
                     continue
-                if not self.uses_ivy and self.grass[r][c] and (i in matched or i in blasted):
+                if not self.uses_ivy and not self.floor_goal and self.grass[r][c] and (i in matched or i in blasted):
                     self.grass[r][c]-=1
                     stats['damaged']+=1
                     if not self.grass[r][c]:
@@ -543,13 +567,17 @@ class Match3:
             hit={i for i in hit if (i//self.size,i%self.size) not in protected
                  and (self.obstacle_kind(i//self.size,i%self.size)!='magic-orb' or i in orb_allowed)}
             # Adjacency is one event; every triggered power-up is another.
-            stats['damaged']+=self.damage_wave(hit-blasted)
-            shielded=set(protected)
-            for event in blast_events:
-                targets={i for i in event if not self.covered(*divmod(i,self.size))
-                         and divmod(i,self.size) not in shielded}
-                stats['damaged']+=self.damage_wave(targets)
-                shielded.difference_update(divmod(i,self.size) for i in event)
+            if self.floor_goal:
+                from mechanics.floors import resolve_events
+                stats['damaged']+=resolve_events(self,matched,hit-blasted,blast_events)
+            else:
+                stats['damaged']+=self.damage_wave(hit-blasted)
+                shielded=set(protected)
+                for event in blast_events:
+                    targets={i for i in event if not self.covered(*divmod(i,self.size))
+                             and divmod(i,self.size) not in shielded}
+                    stats['damaged']+=self.damage_wave(targets)
+                    shielded.difference_update(divmod(i,self.size) for i in event)
             for i,kind in made.items():
                 r,c=divmod(i,self.size)
                 self.specials[r][c]=kind

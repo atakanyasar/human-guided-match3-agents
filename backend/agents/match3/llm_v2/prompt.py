@@ -37,13 +37,17 @@ TACTICS_TASK = (
     "target; read its legend. A chance is not a guarantee."
 )
 # Progress against the needed pace over a few moves; certainty is a fact, never a preference (PACE legend: details).
+# v2.21: every opportunity the facts show (a special, disco or combo made, a blocker removed), whether or not a
+# strategy names it, is weighed on the same horizon; smaller certain credit wins only with a NAMED stronger move or
+# urgency (no ranking: the Player still judges the payoff). STRATEGY_CHECKS says how a holding check records that.
 COMPARE_TASK = (
-    "Compare all ACTIONS from the facts, gains and costs alike: goal credit, what is only conditional or random, what "
-    "each opens, keeps, uses and breaks, moves left. A gain or cost needs a fact; the unknown or unmeasured is "
-    "neither, nor zero: call it uncertain. Judge progress against PACE over about 3 moves: setup cost and its likely "
-    "payoff on the same horizon, preparation and board-opening moves included. One or two hits below pace are not "
-    "enough on their own; worthwhile risk beats a predictably insufficient return, unless it finishes a goal, a goal "
-    "is time-sensitive or few moves remain. No count or fixed weight decides."
+    "Compare all ACTIONS on facts: credit, what is conditional or random, what each opens, keeps, uses and breaks. "
+    "The unknown is neither gain nor cost, nor zero: call it uncertain. Judge progress against PACE over about 3 "
+    "moves: setup cost and its likely payoff on the same horizon, preparation and board-opening moves included. "
+    "Smaller certain credit beats an opportunity (special, disco, combo, blocker removed) only for a named stronger "
+    "move or urgency. One or two hits below pace are not enough on their own; worthwhile risk beats a predictably "
+    "insufficient return, unless it finishes a goal, a goal is time-sensitive or few moves remain. No count or fixed "
+    "weight decides."
 )
 TIE_TASK = (
     "If moves are still tied, pick any of them and say that they are tied; do not invent a reason."
@@ -54,9 +58,9 @@ def strategy_task(key):
     """Shared first step (gameplay ``STRATEGIES``, blind arms ``STRATEGY_MEMORY``): human reasoning is
     tested on the actual actions before the comparison, and stays advice to weigh, never an order."""
     return (
-        f"Start with {key}, rules from earlier play, human ones (`origin`: human) first. Test each trigger and "
-        "boundary on these facts and link it in \"strategyChecks\" to the actionId it prefers over an alternative, "
-        "for its benefit. A fit is advice for step 2, not an order (`provisional`: later steps unproven). "
+        f"Start with {key}, earlier rules, human ones (`origin`: human) first. Test each trigger and "
+        "boundary here and link it in \"strategyChecks\" to the actionId it prefers over an alternative, for its benefit. "
+        "A fit is advice, not an order (`provisional`: later steps unproven). "
     )
 
 
@@ -68,8 +72,12 @@ STRATEGY_CHECKS = (
     '"actionId": <the action its plan prefers, or null>, "alternativeId": <the action it is preferred over, or null>, '
     '"evidence": "<visible facts with coordinates; name each plan step that needs a refill or a later turn as '
     'conditional>"}. "holds" needs its trigger met by facts shown here and its boundary not crossed. A case summary '
-    'is how a player reasoned on ANOTHER board: reuse the reasoning, never its coordinates or move. A check does not '
-    'choose: weigh it with the other facts, then choose any actionId.'
+    'is how a player reasoned on ANOTHER board: reuse the reasoning, never its coordinates or move. '
+    '`humanTradeoffs` are what players gave up for a rule, with the real sizes: read the rule and its boundary as '
+    'covering them, never as smaller. A check does not choose: weigh it with the other facts, then choose any '
+    'actionId. To choose smaller certain credit over the opportunity of a check that holds (a special, disco or '
+    'combo made, a blocker removed, the board opened), name in the rationale the stronger move or urgency that '
+    'outweighs it.'
 )
 
 TASK = (
@@ -97,7 +105,8 @@ TASK = (
 
 def payload(evidence, strategies, rules_digest, *, rounds_left, items_per_round, retrieved=None):
     """The structured prompt payload (the LAST JSON object in the prompt text)."""
-    from .tools import all_actions_view, conditional_legend, detector_glossary, pace_view, tactics_view
+    from .tools import (all_actions_view, conditional_legend, detector_glossary, pace_view, special_legend,
+                        tactics_view)
     board = evidence['board']
     actions = all_actions_view(evidence)
     body = {
@@ -108,6 +117,7 @@ def payload(evidence, strategies, rules_digest, *, rounds_left, items_per_round,
                                         'legalActionCount')},
         **pace_view(evidence),
         'ACTIONS': actions,
+        **special_legend(actions),
         **tactics_view(evidence),
         **detector_glossary(evidence),
         **conditional_legend(actions),

@@ -20,6 +20,9 @@ def damage_wave(env,positions):
         r,c=divmod(i,env.size)
         if not env.obstacles[r][c]:continue
         key=('column',group_at(env,r,c)) if env.obstacle_kind(r,c)=='column' else ('cell',i)
+        if env.obstacle_kind(r,c)=='cabinet':
+            from mechanics.cabinets import wave_key
+            key=wave_key(env,r,c,i)  # one hit per distinct cell (historical 0.15.0: per group)
         if env.obstacle_kind(r,c)=='magic-orb':
             group=next((g for g in orb_curtains if (r,c) in g),None)
             if group is not None:key=('orb-curtain',group)

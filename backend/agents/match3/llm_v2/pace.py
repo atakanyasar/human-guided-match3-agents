@@ -7,7 +7,10 @@ obstacle hits still needed to earn them, counted the way the rules count them:
 * a chain or ivy cell is removed by one hit;
 * a column group credits one unit when its last cell goes, and one hit removes one cell;
 * a curtained orb group needs one hit to open (once per group, not per cell), then one per orb;
-* a birdhouse credits one owl per hit.
+* a birdhouse credits one owl per hit;
+* a cabinet group is one obstacle whose items (for example chalices) each need one hit; an event hits every
+  distinct cabinet cell it reaches once (v0.16+; historical 0.15.0: once per group), so one event can remove several;
+* a floor (for example ice) is one layered unit per cell, hit only after the item above it is gone.
 
 ``hits`` is exact only when every unit still needed is visible and no visible extra unit could
 be chosen instead; otherwise ``hitsAtLeast`` is a lower bound (hidden or covered cells, unseen
@@ -15,10 +18,10 @@ units, or more visible units than needed: the cheapest ones). Goals whose work t
 not show (for example collected items) give ``remaining`` only. ``perMove`` divides the hits (or
 their lower bound, else the units) by the moves left. Nothing here ranks or rates a move.
 """
-from .. import goal_effects
+from .. import board_contract, goal_effects
 
 ONE_HIT = ('chain', 'ivy')  # removed by one hit whatever the layer count
-GROUP_KINDS = ('column', 'magic-orb')
+GROUP_KINDS = ('column', 'magic-orb', 'cabinet')
 LEGEND = (
     "PACE is engine-measured remaining goal work. `remaining`: goal units still needed. `hits`: obstacle hits still "
     "needed for them (layers; a multi-cell group counted once, as the rules count it); `hitsAtLeast` when the exact "
@@ -54,6 +57,10 @@ def _units(env):
         hits = [1] * len(orbs)
         hits[0] += int(curtained)  # one hit opens the whole curtain
         out.setdefault('magic-orb', []).extend(hits)
+    for cells in board_contract.cabinets(env).values():
+        if cells and not any(env.covered(r, c) for r, c in cells):
+            r, c = cells[0]  # every cell stores the group's remaining items; one hit credits one
+            out.setdefault(board_contract.item_goal(env, 'cabinet'), []).extend([1] * env.obstacles[r][c])
     return out
 
 

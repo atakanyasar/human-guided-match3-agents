@@ -411,10 +411,7 @@ def profile_log(log_dir, hashes, *, notes=None, risk_moves=3):
     log_dir = Path(log_dir)
     config = _read_json(log_dir / 'config.json')
     parameters = policy.load_parameters()
-    env = Match3(config['level'])
-    env.reset(config['seed'])
-    if config.get('moveLimit') is not None:
-        env.moves = config['moveLimit']
+    env = states.log_environment(config)  # historical rules when the log was recorded under them
     notes = notes or {}
     rows, warnings = [], []
     for path in _step_files(log_dir):
@@ -1242,11 +1239,7 @@ def _author_episode(run, *, settings, selection, candidates, author, budget_ok, 
     picks = tool_author.pick_episode_steps(steps)
 
     def reset_env(config):
-        env = Match3(config['level'])
-        env.reset(config['seed'])
-        if config.get('moveLimit') is not None:
-            env.moves = config['moveLimit']
-        return env
+        return states.log_environment(config)
 
     try:
         evidence, contexts = tool_author.episode_evidence(_abs(settings['gameLog']), picks,

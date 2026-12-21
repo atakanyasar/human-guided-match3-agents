@@ -189,6 +189,17 @@ checks drafts that earlier runs saved; `--yes` activates them in a new run. The 
 model calls; the only browser calls are explicit "Ask the LLM" clicks. Runs are
 browsable at `/learning.html`; see
 [learning orchestration](docs/LLM_AGENT_V2.md#learning-orchestration-scriptsllm_v2_learnpy).
+`python3 scripts/llm_v2_advisor_eval.py` (opt-in, paid; `--dry-run` makes no call) evaluates the
+experimental **advisor flow `llm-strategy-v2.22`** on the 77 human-opportunity cases. In it, a
+short-term and a long-term advisor each propose candidate moves, and the Player chooses any legal
+action. The default player stays v2.21. See
+[the advisor flow](docs/LLM_AGENT_V2.md#experimental-advisor-flow-llm-strategy-v222-opt-in).
+`/human-data.html` browses every saved human decision state and strategic observation, read-only.
+It draws the saved board directly and shows the human reasons. It marks dataset tags (case,
+duplicate, unmeasured, excluded) and shows the saved model answers of the
+`all-human-opportunity-iteration-20261221` rounds. It uses `GET /api/human-data` and
+`GET /api/human-data?id=…&round=N` (`backend/human_data.py`), makes no model call and writes
+nothing.
 
 `python3 scripts/llm_v2_discover.py --case <episode>:<step>` (or `--max-cases N`
 for a seeded selection across reason types, or `--all-cases` for every unique
@@ -241,6 +252,25 @@ crates. See [layout and agent comparison commands](docs/DOUBLE_PASSAGE.md).
 
 **Locked Aqueduct** (`locked-aqueduct`) is an original 25-move level meant to be harder: crate
 gates, ivy-sealed vases and a stone. See [layout, routes and tuning](docs/LOCKED_AQUEDUCT.md).
+
+**Stone Vault** (`stone-vault`) is an original 14-move level: a crate ring, ivy-sealed vases and
+a cross of five stones that only blasts reach. Its fixed opening offers 13 swaps that trade
+immediate progress against aligned power-ups. In a 10-seed pilot Greedy won 5/10 and Prior 8/10
+games; this is not a calibrated difficulty. See [stages, opening and pilot](docs/STONE_VAULT.md).
+
+**Owl Corridor** (`owl-corridor`) is an original 15-move level: play starts in a three-column
+corridor walled by crates, and side chambers hold vases and persistent birdhouses that release
+owls. In a 10-seed pilot Greedy won 2/10 and Prior 8/10 games; this is not a calibrated
+difficulty. See [structure, opening and pilot](docs/OWL_CORRIDOR.md).
+
+**Birdhouse Ridge** (`birdhouse-ridge`) is an original 20-move level: play opens from a band
+along the bottom edge, with a falling vase hopper on the left and a diagonal crate ridge leading
+to a birdhouse corner on the right. In a 10-seed pilot at 20 moves Greedy won 4/10 and Prior
+8/10 games; this is not a calibrated difficulty. See [structure, opening and pilot](docs/BIRDHOUSE_RIDGE.md).
+
+**Owl Stairs · user layout** (`owl-stairs`) is transcribed from a user-supplied screenshot:
+9x11, 26 moves, 22 metal boxes (hit only by power-ups), 22 vases and 35 owls from seven birdhouses, with play starting in
+three columns. The budget is not checked with agents yet. See [layout and limits](docs/OWL_STAIRS.md).
 
 Live gameplay defaults to `latest` (currently Human V3.4). The alias is
 resolved centrally by `LATEST_AGENT` in the registry. Saved games retain their

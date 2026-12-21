@@ -82,6 +82,14 @@ ITEMS = {
            'removes the ivy and counts. An item under ivy is not damaged by the hit that removes the ivy.',
     'grass': 'grass (+g<n>): lies under a tile and does not block it. A match on the cell or a blast removes one layer; '
              'adjacent matches do not. Counts when the last layer is gone.',
+    'cabinet': 'cabinet: a fixed 2x2 group (one obstacle); every cell shows the chalices left in it. Each match or '
+               'blast takes one chalice for EVERY distinct cabinet cell it reaches: an adjacent match touching two '
+               'cells takes two, a rocket crossing two cells takes two, a TNT covering all four takes four, and a '
+               'separate blast counts again. Each chalice counts for the chalice goal, never more than are left. '
+               'The group is removed after its last chalice.',
+    'ice': 'ice (+g<n>): a floor under a tile or item. While an item covers it, it cannot be hit, and the hit that '
+           'removes the item does not damage it. Afterwards each match on the cell and each separate blast on it '
+           'removes one layer; adjacent matches do not. Counts when the last layer is gone.',
     'chain': 'chain (+c1): the cell is fixed and its content cannot be swapped or matched. Only a blast removes the '
              'chain, which counts; the content stays.',
     'curtain': 'curtain (?): covered cells are fixed, cannot be hit and show nothing. The curtain opens when the '
@@ -94,7 +102,7 @@ def item_rules(env, observation):
     present = {goal['type'] for goal in observation['goals']}
     present |= {kind for row in observation['obstacleTypes'] for kind in row if kind}
     if any(any(row) for row in observation['grass']):
-        present.add('ivy' if env.uses_ivy else 'grass')
+        present.add(env.overlay_goal)  # 'ivy', 'grass' or a named floor such as 'ice'
     if any(any(row) for row in observation['chains']):
         present.add('chain')
     if observation['curtain'] and not observation['curtain']['open']:
@@ -103,7 +111,16 @@ def item_rules(env, observation):
         present.add('birdhouse')
     if 'magic-orb-empty' in present:
         present.add('magic-orb')
-    return [text for kind, text in ITEMS.items() if kind in present]
+    items = dict(ITEMS)
+    if getattr(env, 'cabinet_hits', 'cell') == 'group':  # historical 0.15.0 replays only
+        items['cabinet'] = HISTORICAL_GROUP_CABINET
+    return [text for kind, text in items.items() if kind in present]
+
+
+# The rule text of environment 0.15.0 (one chalice per event however many cells), kept for its replays.
+HISTORICAL_GROUP_CABINET = ('cabinet: a fixed 2x2 group; every cell shows the chalices left in it. However many of its '
+                            'cells are reached, one adjacent match or one blast takes one chalice, which counts for '
+                            'the chalice goal. The group is removed after its last chalice.')
 
 
 def payload(env, legal):

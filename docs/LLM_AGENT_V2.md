@@ -1,6 +1,6 @@
 # LLM strategy agent · v2
 
-A selectable Match-3 agent (`llm-v2`, policy `llm-strategy-v2.18`) in which a
+A selectable Match-3 agent (`llm-v2`, policy `llm-strategy-v2.21`) in which a
 model chooses one move from structured evidence produced by executable Python
 tools. It weighs **named conditional strategies** (trigger, preferred action over
 an alternative, benefit, boundary) against that evidence to finish the level
@@ -291,6 +291,74 @@ rewrite drops the old verifier unless the rewrite names one.
 mechanics hold on the board go first, and the other places are drawn per board, so
 each hypothesis is offered on some boards.
 
+### Hard prerequisites (since policy v2.19 / tools-v2.13)
+
+`applicability` is a soft hint: one listed signal on any legal action is enough.
+That let `sequence_multiple_discos_to_preserve` reach the prompt on 116 of 204
+logged Owl Stairs moves, 82 of them with no disco ball on the board. A strategy
+may now also state **hard prerequisites**: necessary mechanical conditions on
+engine facts, checked before a strategy can be offered (`llm_v2/prerequisites.py`).
+
+```json
+"prerequisites": [{"fact": "discoBalls", "min": 2}, {"fact": "movesLeft", "min": 2},
+                  {"anyOf": [{"fact": "specials", "min": 1}, {"fact": "specialCreatingActions", "min": 1}]}]
+```
+
+* Every item must hold. An `anyOf` group needs one of its conditions. Each
+  condition has an integer `min` and/or `max`, both inclusive.
+* The facts are measured by the engine. **Board facts** come from the
+  observation: `movesLeft`, `specials`, `discoBalls`, `lineRockets`, `propellers`,
+  `bombs` and `adjacentSpecialPairs`. **Action facts** come from the per-action
+  evidence rows `tools.collect` already builds: `specialCreatingActions`,
+  `colorBallCreatingActions`, `rocketCreatingActions`, `obstacleContactActions`
+  and `plainContactActions`. They are stored as `evidence['facts']`. They are not
+  shown in the prompt and change no score.
+* An unmet prerequisite keeps the strategy out of the offered set only. All legal
+  actions stay available and scores are unchanged. A fact that is not measured
+  (old evidence, unknown future fact) is `unknown` and never excludes.
+* Only necessary conditions belong here. Uncertain opportunities (refills,
+  propeller targets, pace judgements, plans that may fail) stay soft so they remain
+  discoverable.
+* **Legacy memories.** Strategies written before the field existed have none.
+  `prerequisites.LEGACY` holds the audited conditions for the 12 active
+  strategies, keyed by id, and applies only to entries without the field.
+  Historical files are not rewritten. A stored list overrides the table, and an
+  explicit `[]` disables it. New text in a revision drops stored prerequisites
+  unless the revision gives new ones. The legacy entry for the id, if any, then
+  applies again.
+* **Training.** The Strategy Generator may add `prerequisites`
+  (`PREREQUISITE_TASK` lists the facts). Conditions on unknown facts are dropped
+  and named in `prerequisiteProblem`. `stage_edit` stores only known facts, and
+  `StrategyStore` rejects a malformed list. The field counts as behavioural in
+  the exploration diff.
+* **Logs.** Each decision records `strategyGate`: the facts and the strategies
+  held back with their unmet conditions. The tool fingerprint includes
+  `prerequisites.fingerprint()`.
+
+Audit of the 12 active strategies (Owl Stairs memory `v001`). These are necessary
+parts of each strategy's own trigger:
+
+| Strategy | Hard prerequisites |
+| --- | --- |
+| `prepare_rocket_vs_immediate` | `rocketCreatingActions ≥ 1`, `movesLeft ≥ 2` |
+| `finish_distinct_obstacles` | none (broad rule) |
+| `combine_two_specials` | `specials ≥ 1` |
+| `create_disco_ball_before_weak_clear` | `colorBallCreatingActions ≥ 1`, `movesLeft ≥ 2` |
+| `low_signal_tiebreak` | `obstacleContactActions ≤ 0` (its trigger: every action shows 0 contacts and 0 rocket reach) |
+| `order_equal_goal_credit_matches` | `plainContactActions ≥ 2` (plain-match goal credit needs a contact) |
+| `order_compatible_special_creations` | `specialCreatingActions ≥ 2`, `movesLeft ≥ 2` |
+| `break_credit_tie_with_ready_disco_setup` | `movesLeft ≥ 2` (the line itself is checked by its verifier) |
+| `stage_special_for_gravity_combo` | `specials ≥ 1`, `specialCreatingActions ≥ 1`, `movesLeft ≥ 2` |
+| `clear_blocker_in_existing_disco_line` | `movesLeft ≥ 2` (no engine fact for a one-gap line yet) |
+| `sequence_ready_combos_by_interference` | `adjacentSpecialPairs ≥ 2`, `movesLeft ≥ 2` |
+| `sequence_multiple_discos_to_preserve` | `discoBalls ≥ 2`, `movesLeft ≥ 2` |
+
+Offer counts before and after the gate, replayed from logged games (no model call):
+
+```sh
+python3 scripts/llm_v2_prerequisite_audit.py output/evaluations/<run>/trained/* --output <file>.json
+```
+
 ### Missing-measurement requests
 
 The player (and each blind arm) may add
@@ -340,7 +408,9 @@ other moves of these kinds and the moves that cannot be measured, with a note th
 says nothing about their value.
 
 An entry repeats the guaranteed credit (`goalNow` / `goalNowAtLeast`) and adds what applies:
-`creates`, `keeps`, `uses`, `atRisk`, `opens`, `breaks`, `random` and `blastOnly`.
+`creates`, `keeps`, `combines`, `fires`, `chained`, `atRisk`, `opens`, `breaks`, `random`
+and `blastOnly`. Before tools-v2.14 the spent specials were one `uses` list (see
+"Combination, activation and chain" below).
 The terms keep four certainties apart:
 
 * guaranteed: the goal keys, the same numbers that claims are checked against;
@@ -358,6 +428,41 @@ and what could visibly hit it next. The full evidence of any action is in its de
 The cheap form costs one engine step per legal action; only the selected moves are run per
 target. It runs when a prompt is built, so a snapshot does not pay for it. The added time
 has not been measured.
+
+### Combination, activation and chain (since policy v2.20 / tools-v2.14)
+
+The engine combines specials only when a swap has a special at BOTH ends. A tap, or a swap
+of a special with a tile, fires that one special alone where it lands; any special its blast
+reaches fires afterwards on its own (a chain). Up to v2.19, TACTICS listed every spent
+special under one `uses` list, and RULES said only "swapping two specials combines them".
+In a V2.19 Chalice Terrace decision (`chalice-terrace-100-cellhit-llm-pilot/v2.19/005.json`),
+the rocket-v at [3,5] and the propeller at [4,6] both appeared under `uses` for the swap
+[3,6]-[4,6]. That swap moves the propeller onto a tile beside the rocket, where its blast
+chains the rocket. The model wrote "combines the rocket and propeller" and nothing checked
+it. A log audit found 10 such accepted explanations on four levels. Engine-derived facts
+(`special_use`, see [AGENT_API.md](AGENT_API.md#combination-activation-or-chain-special_use))
+now separate the cases:
+
+| Where | Field |
+| --- | --- |
+| `ACTIONS` | `combines: [a, b]` (the only combination) or `fires: "type@r,c"` (`fires at r,c` when the swap moves it) |
+| `TACTICS` | `combines`, `fires` and `chained` instead of `uses` |
+| details | `specialUse`: `kind`, `specials`, `firesAt`, `chained` |
+| `RULES`; `SPECIALS` legend (only when an action fires or combines) | a chain is not a combination; the engine checks the text |
+
+`claims.verify` gets the chosen action's fact and the facts of the actions that
+`strategyChecks` name. A confident present-tense statement that a move combines specials
+("combines the rocket and propeller", "fires the bomb+propeller combo") about a move that
+is not a `combination` is a `special-use-misstated` issue. It is checked in the rationale,
+the expectation and each `strategyChecks` evidence (against that check's actionId).
+Hedged, negated or future wording, comparisons and statements naming another action are
+not checked. The issue uses the same correction round as goal claims (`claimCheck.specials`
+states the engine fact). With no round left, the legal move stays. The rationale becomes
+engine text that states how the move spends specials. A wrong `strategyChecks` evidence is
+replaced by the engine fact, while a valid rationale is kept. `discardedExplanation.reason`
+is `special-use-misstated`, or `goal-claims-and-special-use-not-proven` when both kinds of
+issue occur. A true combination is unaffected. Limits: English wording only, and a
+statement after "which" or a comparison word is not attributed to the move.
 
 ### Goal claims are verified before a move is committed (since policy v2.3)
 
@@ -688,6 +793,60 @@ store fingerprints and strategy versions in `config.json`. The browser
 endpoint still uses the baseline. Selecting memory is not a policy-logic change
 (the `memoryFingerprint` in every decision distinguishes memories), so the
 policy id stays `llm-strategy-v2.1`.
+
+### Human opportunity trade-offs (since policy v2.21)
+
+A human who prefers a disco, a rocket, a combo or the removal of a multi-cell
+blocker over a larger certain credit states a **trade-off**: the opportunity,
+the actual competing action with its measured gain, their judgement and,
+optionally, what would change the choice. Learning had been dropping these.
+Each refine replaced the rule, sequence and prerequisites with the latest
+case's. The generator also turned the human's reason into "safe-credit"
+boundaries that the human's own case crosses. Examples were "best alternative
+about 1 unit" for a disco the player chose over at least 7 chalice plus a
+propeller, and "finish first if a finish clears about half the reach".
+
+- **Stored evidence.** A strategy may hold `tradeoffs`. Each one has
+  `opportunity`, `competing` and `judgement`, an optional `override`, the
+  `caseId` and the provenance. There are at most 12; older ones stay in
+  `previousVersions`. Like case refs, they survive a new summary, and a second
+  trade-off from the same case is skipped. The Player sees the newest two as
+  `humanTradeoffs`, without case ids. A blind decision never sees the trade-off
+  of a case excluded from it.
+- **Training.** The Strategy Generator returns a `tradeoff` for a human reason
+  that weighs its move against another one (`TRADEOFF_TASK`). It is told never
+  to state the alternative as smaller than the one the human rejected, and
+  never to add a boundary that the human's case crosses. `stage_edit` stores
+  the trade-off only for human cases, on link, refine and new strategies. A
+  refine's prerequisites keep only the conditions that both the earlier rule
+  and the new case need (`prerequisites.refined`). For example, one
+  bomb+propeller case can no longer narrow "any special" to "a bomb, a
+  propeller and an adjacent pair".
+- **Player.** `COMPARE_TASK` weighs every opportunity the facts show (a
+  special, disco or combo made, a blocker removed) on the same horizon.
+  Smaller certain credit wins only for a named stronger move or urgency. The
+  `STRATEGY_CHECKS` legend says to read a rule as covering its human
+  trade-offs, never as smaller. To choose smaller credit over the opportunity
+  of a check that holds, the rationale must name the reason. No move is ranked
+  automatically, and uncertain payoffs stay uncertain.
+- **Repairing an existing memory.** `scripts/llm_v2_repair_memory.py <spec>`
+  applies a reviewed spec (`scripts/llm_v2_repairs/*.json`) to a parent memory
+  and makes no model call. It creates
+  `output/llm-v2-learning/<ts>-<name>/`, which holds `memory/v000` (a byte
+  copy of the parent), `memory/v001` (repaired, with `meta.json` diff and
+  provenance) and a `run.json` that `--memory` accepts. Every edit is an
+  ordinary revision checked against the version it was reviewed for. A
+  trade-off must come from a human case that the strategy already references.
+  The parent is never written. `20261221-opportunity-tradeoffs.json` repairs
+  the latest Chalice Terrace memory
+  (`20261221T031156858030Z-registered/memory/v001`) as follows:
+  - the general disco rule is restored, with prerequisites
+    `colorBallCreatingActions ≥ 1, movesLeft ≥ 2`;
+  - the "about half" bound of `prepare_rocket_vs_immediate` is removed;
+  - the `combine_two_specials` prerequisite returns to "any special";
+  - the case-size gates are removed from `bank_special_for_blast_only_goal`,
+    `refunding_combo_on_blast_only_goals` and `chip_near_finished_gatekeeper`;
+  - each repair records its human trade-offs from the stored cases.
 
 ## Learning orchestration (`scripts/llm_v2_learn.py`)
 
@@ -1557,6 +1716,105 @@ added, detector evidence on the internal candidate order, which rocket-plan fiel
 the chosen action) and whether its choice changed. Latency is split into
 collect/model/overhead/total. No rollouts are run. Offline, an arm-aware fake
 model exercises the pipeline; its numbers say nothing about real models.
+
+## Experimental advisor flow (`llm-strategy-v2.22`, opt-in)
+
+An experiment that ran after the second High evaluation. The default player stays `llm-strategy-v2.21`
+(`policy.POLICY_ID`): its prompts, the decision memo, browser play and every training script are
+unchanged. Version 2.22 lives in `backend/agents/match3/llm_v2/advisors.py`. It reuses the shared
+pieces and adds no fact of its own: `tools.collect` evidence from the visible board, the v2 payload,
+strategy memory and blind exclusions, and `policy.run_decision` for retrieval, legality and
+goal-claim / special-use checks. It never simulates a move and never reads refill colours. It runs
+only when you ask for it: from `scripts/llm_v2_advisor_eval.py` or by calling `advisors.decide`.
+A v2.22 decision is never memoised, so it cannot appear in a v2.21 snapshot.
+
+One decision makes three model calls, each with its own prompt:
+
+1. **Short-term advisor** (`SHORT_TERM_ROLE`). It sees the factual payload with every legal action and
+   no strategy memory. Its angle is direct goal progress against PACE, opening the board, urgency, and
+   specials or combinations available right now.
+2. **Long-term advisor** (`LONG_TERM_ROLE`). It sees the same payload plus `STRATEGIES` (human ones
+   first). Its angle is future combination, disco and rocket potential, preparation, opportunity loss
+   and risk.
+3. **Player** (`PLAYER_TASK`). It sees the full v2.21 payload and memory, its overlay, and `ADVICE`.
+   `ADVICE` holds both candidate sets in actionId order (never ranked or merged). Next to each
+   candidate are its engine goal evidence (`measured`) and any `factCheck` flags. The Player may
+   choose **any** legal action and must list `consideredActions`.
+
+The two advisors answer independently and never see each other. Each returns 1–5 candidates, each
+with `reasoning` and `uncertainty`. Not-legal, duplicate or surplus ids are dropped and recorded
+(`dropped`), never repaired. An answer with no usable candidate gets one correction call. If that
+also fails, the advisor is `invalid-output` and the Player sees it as unavailable. A transport error
+raises `ModelError`, and the finished advisor answers stay attached so a run can resume.
+`fact_check` flags only text: a goal number stated as fact that neither the exact first wave nor a
+guaranteed minimum supports, or a "combination" that combines no specials. A hedged or conditional
+plan is not flagged. The legend says a flag says nothing about the value of the move. The prompts
+say that a guaranteed result is not better for being guaranteed, and that an unknown result is
+uncertain, not zero.
+
+### Evaluation (`scripts/llm_v2_advisor_eval.py`)
+
+```sh
+python3 scripts/llm_v2_advisor_eval.py --dry-run          # restore, build and blind-check every advisor prompt; no call
+python3 scripts/llm_v2_advisor_eval.py                    # the 77 cases, Claude Opus 5.5 at high effort for all roles (paid)
+python3 scripts/llm_v2_advisor_eval.py --case h001 --case h002   # a subset (same run directory)
+python3 scripts/llm_v2_advisor_eval.py --report           # rebuild summary.json / report.md from saved files
+```
+
+Defaults:
+
+- manifest: `output/human-opportunity-all-cases-20261221.json` (77 cases, 19 strong);
+- memory: the `best.memory` of `output/llm-v2-learning/all-human-opportunity-high-20261221/progress.json`;
+- output: `output/llm-v2-learning/advisor-v222-high-20261221/`;
+- models: `--model claude-opus-5-5 --effort high --timeout 300` for all three roles.
+
+Each case is restored with `llm_v2_states.from_episode`, and its board fingerprint must match the
+manifest (otherwise `restore-failed`). Blinding uses the paired memory-arm safeguards
+(`llm_v2_paired.arm_inputs`). These exclude cases of the same decision and the same episode, and
+strategies learned from this decision. On top of these, `blind_inputs` excludes, for that decision
+only, any memory case of another decision whose shown or served text contains one of this decision's
+human texts. It also excludes any strategy whose own rendered text contains one. These exclusions are
+recorded in `isolation.excludedSameTextCaseIds` / `excludedSameTextStrategies`. Both advisor prompts
+and the Player's initial and final prompts are still searched for the human texts and the episode id
+before the calls (`blinding-failed`, no call) and after them. The human action id is computed only
+after the decision, for scoring.
+
+The h046 case shows why: its human reason, "Activate disco combo item", is word for word the reason
+of a different royal-kingdom-64 decision in the memory (`human-episode-de98f70c…-s2-…`, another board,
+another move). That case reached the prompt as a case-ref summary. It reveals neither h046's board
+nor its move, but it does show h046's exact reason, so it is left out for h046. The earlier v2.21
+rounds (`round-00`, `round-01`) had this summary in h046's prompt and chose the human move there.
+Read their h046 result with that in mind.
+
+The metrics:
+
+- `considered` (comparable with the v2.21 rounds): the human action is the chosen one, among the
+  Player's explicit `consideredActions`, or the `actionId` / `alternativeId` of one of its
+  `strategyChecks`, as the earlier runner counted it;
+- `consideredStrict`: only the chosen action and the explicit `consideredActions`. For the earlier
+  rounds it is recomputed from their saved `candidateIds` and choice;
+- `selected`;
+- `strongSelected`.
+
+Extras:
+
+- `consideredAny`: the human action was also proposed by an advisor;
+- `shortTermProposed` / `longTermProposed`;
+- `chosenFrom`: `shortTerm`, `longTerm`, `both` or `neither`.
+
+`summary.json` and `report.md` compare the run, case by case, with every saved `round-NN` next to
+`--progress`, listing cases gained and lost for `selected`, `considered` and `consideredStrict`. Agreement with the human move is a proxy, not proof of
+stronger play.
+
+Run files are `config.json`, `cases/<id>.json` (advisor records with prompts and raw texts, `ADVICE`,
+the Player record, scores), `run.log` (one line per case), `summary.json` and `report.md`.
+
+The run can be resumed: run the same command again. Finished cases are reused. A failed or
+interrupted case is retried, and its finished advisor answers are reused when the prompt and model
+config match. `--retry-invalid` also retries invalid answers. The run stops after 3 consecutive
+model errors. A directory created with another manifest, memory, model config or parameter hash is
+refused. Tests: `tests/test_llm_v2_advisors.py` (scripted models, patched restore, temporary
+directories).
 
 ## Operational vs. deferred
 

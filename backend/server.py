@@ -27,6 +27,7 @@ import tuning_review
 import game_preview
 import human_review
 import learning_history
+import human_data
 from recording import compact_state, agent_config
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -112,6 +113,7 @@ class Session:
             env.metadata=deepcopy(current.metadata)
             env.directional_swaps=current.directional_swaps;env.stationary_lanterns=current.stationary_lanterns
             env.special_swap_matches=current.special_swap_matches
+            env.rules_version=current.rules_version;env.cabinet_hits=current.cabinet_hits  # e.g. 0.15.0 -> 0.16.0 cabinets
             session.index=0;initial=session.snapshot()
             session.episode={'schemaVersion':2,'episodeId':uuid4().hex,'startedAt':now(),
                 'environment':deepcopy(env.metadata),'seed':session.seed,'agentConfig':agent_config(initial['agent']),
@@ -360,6 +362,20 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json(learning_history.read_run(run_id) if run_id else {'runs':learning_history.runs()})
             except (OSError,ValueError):
                 self.send_json({'ok':False,'message':'Cannot read that learning run.'},404)
+        elif path=='/api/human-data':
+            # Read-only: saved human decisions, strategic observations and saved round answers; never a model call.
+            query=parse_qs(urlsplit(self.path).query)
+            identity=query.get('id',[None])[0]
+            try:
+                if identity is None:
+                    self.send_json(human_data.listing())
+                else:
+                    raw=query.get('round',[None])[0]
+                    value=human_data.detail(identity,int(raw) if raw and raw.isdigit() and len(raw)<=2 else None)
+                    self.send_json(value if value is not None else {'ok':False,'message':'Unknown human record.'},
+                                   200 if value is not None else 404)
+            except (OSError,ValueError,KeyError,TypeError):
+                self.send_json({'ok':False,'message':'Cannot read human data.'},500)
         elif path=='/api/export':
             try:
                 self.send_json({'schemaVersion':2,'exportedAt':now(),'episodes':episodes()})
@@ -371,7 +387,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'episodes':len(data),'decisions':sum(len(e['decisions']) for e in data)})
             except (OSError,ValueError,KeyError):
                 self.send_json({'ok':False,'message':'Could not read record files.'},500)
-        elif path=='/' or path=='/index.html' or path in ('/app.js','/theme.css','/results.html','/results.js','/results.css','/replay.js','/tuning.html','/tuning-status.json','/learning.html','/learning.js') or (path.startswith('/assets/') and path.endswith('.svg') and '..' not in path):
+        elif path=='/' or path=='/index.html' or path in ('/app.js','/theme.css','/results.html','/results.js','/results.css','/replay.js','/tuning.html','/tuning-status.json','/learning.html','/learning.js','/human-data.html','/human-data.js','/human-data.css') or (path.startswith('/assets/') and path.endswith('.svg') and '..' not in path):
             super().do_GET()
         else:
             self.send_error(404)

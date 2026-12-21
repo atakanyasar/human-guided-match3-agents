@@ -206,7 +206,7 @@ class LinkBeforeChoosing(unittest.TestCase):
         self.assertEqual(checks['drop_for_disco']['mechanics'], 'supported')
         self.assertEqual(checks['open_gap_first']['mechanics'], verifiers.UNVERIFIED)
         self.assertEqual(decision['strategyOrigins']['drop_for_disco'], {'origin': 'human', 'basis': 'stated'})
-        self.assertEqual(decision['policyId'], 'llm-strategy-v2.18')
+        self.assertEqual(decision['policyId'], 'llm-strategy-v2.21')
 
 
 if __name__ == '__main__':

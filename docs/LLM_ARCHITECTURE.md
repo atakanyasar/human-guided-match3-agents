@@ -59,8 +59,10 @@ flowchart LR
 
 | Item | Current value (source) |
 | --- | --- |
-| Policy id | `llm-strategy-v2.18` (`llm_v2/policy.py`) |
-| Tool surface | `tools-v2.12` (`llm_v2/tools.py`) |
+| Policy id | `llm-strategy-v2.21` (`llm_v2/policy.py`) |
+| Tool surface | `tools-v2.14` (`llm_v2/tools.py`) |
+| Hard strategy prerequisites | engine facts and audited legacy table (`llm_v2/prerequisites.py`) |
+| Combination vs. activation vs. chain | engine swap rule (`special_use.py`); combo statements checked in `llm_v2/claims.py` |
 | Strategy mechanics checks | `visible_gravity_disco` (`llm_v2/verifiers.py`); every other strategy is `unverified` |
 | Active detectors | Six frozen detectors plus the approved `fall_enabled_rocket` plugin (`approved_manifest.json`) |
 | Gameplay model | `claude-haiku-4-5-20251001`, effort `low` (`llm_common/model.py`) |

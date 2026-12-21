@@ -25,14 +25,16 @@ memory in use (``activated.py``) arrive through the same fields, but carry no we
 import hashlib
 import json
 
+from .. import special_use
 from ..helpers import Match3Features, HELPER_API_VERSION
 from . import detectors as detector_surface
-from . import pace, plugins, tactics
+from . import pace, plugins, prerequisites, tactics
 from .detectors import DETECTORS, FROZEN_IDS
 from .verifiers import VERIFIERS
 
 # v2.11: conditional tool findings on their action in the initial view; v2.12: PACE (remaining work per move).
-TOOLS_VERSION = 'tools-v2.12'
+# v2.13: engine facts for hard strategy prerequisites.
+TOOLS_VERSION = 'tools-v2.14'  # v2.14: combines / fires / chained by the engine's swap rule (special_use.py)
 MAX_GOAL_LEADERS = 4
 # ``rocketPlan`` fields that judge an action or compare it with a "best" one. The fallback
 # ranking and training use them; the player and the blind arms never see them.
@@ -56,6 +58,13 @@ CONDITIONAL_LEGEND = (
     "is the chance of that one condition, with `probabilityBasis` naming the mechanic or assumption behind it; null "
     "means unknown, which is neither zero nor a guarantee. No value is the chance that a whole plan works. "
     "`conditionalMore` counts further findings: request the action for them."
+)
+# The engine's swap rule as a per-action fact (``special_use``); shown with ACTIONS that fire or combine specials.
+SPECIAL_LEGEND = (
+    '`fires` names the one special a move sets off by itself, alone ("fires at": the cell a swap moves it to); '
+    '`combines` names the two specials it swaps with each other, fired as one combined effect. Only a move with '
+    '`combines` is a combination (combo). A special that a blast reaches fires alone afterwards (TACTICS `chained`): '
+    'a chain, not a combination. The engine checks the text for this too.'
 )
 
 
@@ -247,7 +256,7 @@ def _action_evidence(sensor, action, focused, t, detector_set):
     plan = _rocket_plan(features, context, rockets, detector_results)
     return {'action': action, 'features': features, 'detectors': detector_results,
             'rocketPlan': plan, 'tag': _action_tag(detector_results, plan),
-            'contributions': contributions}
+            'specialUse': sensor.special_use(action), 'contributions': contributions}
 
 
 def _finish_now_comparison(rows, moves_left):
@@ -314,8 +323,10 @@ def collect(environment, parameters, *, detector_set=None, active_tools=None):
     finish_now = _finish_now_comparison(rows, board['movesLeft'])
     limit = int(t['candidate_limit'])
     ranked = sorted(range(len(rows)), key=lambda i: rows[i]['score'], reverse=True)
+    # Engine facts for hard strategy prerequisites only: they change no score and are not rendered in the prompt.
+    facts = prerequisites.engine_facts(sensor.observation(), rows)
     return {'board': board, 'pace': pace.measure(environment), 'rows': rows, 'candidateOrder': ranked[:limit],
-            'bestImmediateRocketReach': len(best_ids), 'bestFinishNow': finish_now,
+            'facts': facts, 'bestImmediateRocketReach': len(best_ids), 'bestFinishNow': finish_now,
             'detectorIds': [d.id for d in detector_set],
             **({'activeTools': active_tools.describe()} if active_tools else {}),
             'setupStatistics': focused['statistics'], 'helperApiVersion': HELPER_API_VERSION,
@@ -329,6 +340,36 @@ def goal_effect(evidence, index):
     for it costs nothing extra. See ``goal_effects.py`` for the contract.
     """
     return evidence['_sensor'].goal_effect(evidence['rows'][index]['action'])
+
+
+def special_use_view(row):
+    """``{'combines': [a, b]}`` or ``{'fires': label}`` of one row, or {} when the move sets off no special.
+
+    The engine's swap rule (``special_use``): only two specials swapped with each other combine.
+    """
+    use = row.get('specialUse') or {}
+    if use.get('kind') == special_use.COMBINATION:
+        return {'combines': [special_use.label(s) for s in use['specials']]}
+    if use.get('kind') == special_use.ACTIVATION:
+        return {'fires': special_use.fires_label(use)}
+    return {}
+
+
+def special_legend(actions):
+    """``{'SPECIALS': legend}`` when an action in ``actions`` (prompt entries) fires or combines specials."""
+    return {'SPECIALS': SPECIAL_LEGEND} if any('fires' in a or 'combines' in a for a in actions) else {}
+
+
+def special_use_fact(evidence, index):
+    """How one legal action spends specials: the row's ``specialUse`` plus ``chained``.
+
+    ``chained`` comes from the cheap engine run (``tactical_evidence(full=False)``): the
+    specials that a blast of the move surely reaches, each fired alone. None when the run
+    is not supported (hidden cells, random conversion); the kind is known either way.
+    """
+    row = evidence['rows'][index]
+    change = evidence['_sensor'].tactical_evidence(row['action'], full=False)
+    return {**row['specialUse'], 'chained': change['chained'] if change['supported'] else None}
 
 
 def goal_view(evidence, index):
@@ -530,6 +571,7 @@ def all_actions_view(evidence):
                            ('creates', row['detectors']['power_up_creation']['signals']['createdSpecials'])):
             if value:
                 item[key] = value
+        item.update(special_use_view(row))
         plan = _compact_plan(row['rocketPlan'])
         if plan:
             item['rocket'] = plan
@@ -559,12 +601,15 @@ def action_detail(evidence, index):
     d = row['detectors']
     fall = d.get('fall_enabled_rocket', {})
     approved = approved_detector_view(row)
+    tactical = evidence['_sensor'].tactical_evidence(row['action'])
     return {
         'actionId': index,
         'action': row['action'],
         'tag': row['tag'],
+        # Only ``kind`` combination combines; ``chained`` specials fire alone, set off by a blast of this move.
+        'specialUse': {**row['specialUse'], 'chained': tactical['chained'] if tactical['supported'] else None},
         'goalEffect': goal_effect(evidence, index),
-        'tactics': evidence['_sensor'].tactical_evidence(row['action']),
+        'tactics': tactical,
         'immediate': d['immediate_effect']['signals'],
         'immediateCells': d['immediate_effect']['coordinates'],
         'createsSpecials': d['power_up_creation']['signals']['createdSpecials'],
@@ -611,6 +656,7 @@ def fingerprint(active_tools=None):
 
     With automatically activated tools it is ``<surface>+<set fingerprint>``; the first part stays comparable.
     """
-    body = '|'.join([TOOLS_VERSION, str(HELPER_API_VERSION)] + [d.id for d in DETECTORS] + sorted(VERIFIERS))
+    body = '|'.join([TOOLS_VERSION, str(HELPER_API_VERSION)] + [d.id for d in DETECTORS] + sorted(VERIFIERS)
+                    + [prerequisites.fingerprint()])  # the facts and legacy table that gate offered strategies
     surface = hashlib.sha256(body.encode()).hexdigest()[:16]
     return f'{surface}+{active_tools.fingerprint}' if active_tools else surface

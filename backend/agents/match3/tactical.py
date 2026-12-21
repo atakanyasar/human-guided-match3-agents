@@ -14,6 +14,9 @@ How certain each part is:
 
 ``specials``, ``shapes``  hold in EVERY outcome of the move, for visible tiles. Unknown
                           refills can still add matches.
+``uses``                  every special the move spends, whether it set it off itself or a blast
+                          reached it. ``Match3Features.tactical_evidence`` adds ``moveUse`` and
+                          ``chained`` (``special_use.py``) to tell the two apart.
 ``randomTargets``         ``creditIn`` / ``expected`` are chances over the targets, not promises.
 shape ``status``          ``ready``: a visible tile beside the gap can be swapped in next turn;
                           ``refill``: only if an unknown refill there has the colour;
@@ -235,7 +238,8 @@ def _blast_only(env):
             continue
         if env.goal_targets.get(kind, 0) > env.goal_cleared.get(kind, 0):
             cells = out.setdefault(kind, set())
-            if kind == 'chain' or not env.grass[r][c]:  # an overlay takes the first blast instead
+            # A covering overlay (grass/ivy) takes the first blast instead; a floor lies beneath the item.
+            if kind == 'chain' or not env.grass[r][c] or env.floor_goal:
                 cells.add(r * env.size + c)
     return out
 

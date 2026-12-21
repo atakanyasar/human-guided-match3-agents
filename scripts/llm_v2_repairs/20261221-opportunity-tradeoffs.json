@@ -1,0 +1,145 @@
+{
+  "name": "opportunity-repair",
+  "date": "2026-12-21",
+  "parent": "output/llm-v2-learning/20261221T031156858030Z-registered/memory/v001",
+  "reason": "Human-stated high-value opportunities (disco creation, rocket or combo preparation, removing a multi-cell blocker) were diluted by later refines into safe-credit boundaries their own cases cross (for example 'best alternative is weak (about 1 unit)', 'finish first if a finish clears about half that reach', 'gap about 1 unit'), and refines replaced general prerequisites with the latest case's. This repair restores the general rules from the stored human cases, removes case-specific size thresholds, sets mechanically necessary prerequisites, and records each human trade-off with its real competing gain. No case is added or changed; every prior strategy version stays in previousVersions.",
+  "evidenceRuns": [
+    "output/llm-v2-learning/20261221T031156858030Z-registered",
+    "output/llm-v2-learning/discovery/20261221T014330011844Z-chalice-human-v220",
+    "output/llm-v2-learning/discovery/20261221T021021375814Z-chalice-human-v220-retry"
+  ],
+  "edits": [
+    {
+      "strategy": "create_disco_ball_before_weak_clear",
+      "expectVersion": 6,
+      "rationale": "repair: v6 replaced the general disco rule with one adjacency case and a weak-alternative bound (about 1-2 units) that case 58ffacf7 s8 crosses (the human chose the disco over at least 7 chalice plus a cascade propeller and said a disco does not need a ready combo). The general rule is restored, the adjacency case stays as one benefit, the size bounds are removed, and the prerequisites return to the mechanically necessary ones (a disco-creating action, a later move); an existing special is not needed.",
+      "summary": "Create a disco ball when a match makes one and moves remain to use it, over certain credit to goals ordinary matches keep feeding, even several units plus a cascade special. Weigh on the same horizon: the ball's wide clear, reach to blast-only goals, board refresh and later combos against that credit. No ready combo partner is needed; a ball landing beside a kept special (post_fall_special_pair) adds a combo next turn. Keep existing specials. Payoffs stay uncertain. Skip if the alternative finishes a goal or the level, a goal is time-sensitive, few moves remain, or the ball would be lost.",
+      "rule": {
+        "trigger": "A legal match creates a colour (disco) ball, enough moves remain to use it later, and no alternative finishes a goal or the level or meets a time-sensitive goal.",
+        "preference": "Create the ball now and keep existing specials; fire or combine it on a later move, rechecking after the fall and refills.",
+        "alternative": "A match with larger certain credit to goals that ordinary matches keep feeding, even several units plus a cascade-created special, or small exact credit to two goals.",
+        "benefit": "Over the next moves a ball's wide clear, reach to blast-only goals, board refresh and possible combos are expected to outweigh that credit; a special beside its landing cell makes a combo legal next turn. Payoff uncertain.",
+        "boundary": "Stop if the alternative finishes a goal or the level, a goal is time-sensitive, few moves remain, the ball would be lost before it can fire, or another holding opportunity is stronger."
+      },
+      "sequence": {
+        "opportunity": "A legal match can create a colour ball.",
+        "blocker": "Creating it gives little credit now; another match gives more certain credit.",
+        "preparation": "Create the ball and keep existing specials.",
+        "continuation": "On a later move fire it on the colour with the most goal reach, or combine it with a special that is or becomes adjacent; recheck after refills.",
+        "payoff": "A wide clear across goals, blast-only reach, a refreshed board and possible combos.",
+        "opportunityCost": "The certain credit of the competing match, much of which ordinary matches can still collect later."
+      },
+      "prerequisites": [{"fact": "colorBallCreatingActions", "min": 1}, {"fact": "movesLeft", "min": 2}],
+      "expectedBenefit": "Over the next moves a ball's wide clear, reach to blast-only goals, board refresh and possible combos are expected to outweigh that credit; a special beside its landing cell makes a combo legal next turn. Payoff uncertain.",
+      "tradeoffs": [
+        {
+          "caseId": "human-episode-6fb5b972206858da810a64cd74a8ec60-s22-a8184ba8",
+          "opportunity": "A disco ball whose known fall lands it beside a kept propeller, so a disco-propeller combo is ready next turn.",
+          "competing": "A small match with exact credit of 1 chalice and 1 ice.",
+          "judgement": "The ready combo can reach many goals and refresh the board next turn, far more valuable than the small match; recheck the pair if a new cascade forms."
+        },
+        {
+          "caseId": "human-episode-58ffacf73a16599ca4de37e06fe99d57-s8-e2454621",
+          "opportunity": "A disco ball with no ready combo partner, keeping the existing TNT (1 chalice now).",
+          "competing": "A match giving 4 chalice in the first wave and at least 7 after the known fall, plus a cascade-created propeller.",
+          "judgement": "Disco potential is much higher: its wide area, later combos, blast-only reach and board refresh outweigh 7 chalice and a propeller now. A disco does not need a ready combo; the combo stays conditional."
+        }
+      ]
+    },
+    {
+      "strategy": "prepare_rocket_vs_immediate",
+      "expectVersion": 64,
+      "rationale": "repair: the v64 summary kept the generic 'finish first if a finish clears about half that reach' and '~1 unit' bounds, which case 42a087 s15 (the source of the v64 rule) crosses: the human rejected 3 chalice of damage-only credit for a rocket reaching one metal box and two chalices, and named full removal of the 2x2 cabinet as the only switch. Size bounds are removed, the v64 rule and sequence are kept, and the prerequisites become a special-creating action plus a later move (the rule is about creating a special to fire later).",
+      "summary": "Compare rockets by distinct-target reach where they fire (post-fall cell or a line one swap away); pick the line with most lagging or blast-only goal obstacles. Prefer immediate creation if its reach matches preparation. Weigh creating a special that reaches goal obstacles, keeping existing specials, against plain credit on the same horizon: damage-only credit to a blocker that stays standing does not outweigh it even at a similar count. Removing a multi-cell blocker's last layer, opening cells, can. Recheck after refills. Stop if another goal is last or urgent, or moves are few.",
+      "prerequisites": [{"fact": "specialCreatingActions", "min": 1}, {"fact": "movesLeft", "min": 2}],
+      "tradeoffs": [
+        {
+          "caseId": "human-episode-cbf468f1c62a542f9fadba2266a61c11-s10-2844ce95",
+          "opportunity": "A vertical rocket whose own column reaches 4 chalice and 1 metal box after the fall, or 2 chalice and 3 metal boxes shifted one column.",
+          "competing": "A match giving 2 certain chalice and creating a propeller, keeping the existing rocket.",
+          "judgement": "Not focusing on the small current hit: preparing a power-up with a wide, goal-fitting effect next move is worth more. Refills may change the next chance."
+        },
+        {
+          "caseId": "human-episode-42a087b27bc8551980e5de55089bbb31-s15-03f4f41e",
+          "opportunity": "A vertical rocket that can fire at one metal box and two chalices, keeping the TNT for a later combo.",
+          "competing": "A plain match giving 3 chalice (1 in the first wave) that only damages, without removing, the 2x2 cabinet.",
+          "judgement": "3 immediate chalice is not valuable enough: the rocket can combo with TNT or a later special, and firing power-ups clears the board and creates new chances.",
+          "override": "A hit that removes the 2x2 cabinet completely, opening four cells and new power-up or combo chances."
+        }
+      ]
+    },
+    {
+      "strategy": "combine_two_specials",
+      "expectVersion": 42,
+      "rationale": "repair: the v42 refine from case b076835b s20 replaced the general combination rule and its prerequisites with the bomb+propeller case ([bombs>=1, propellers>=1, adjacentSpecialPairs>=1]), so the strategy was hidden on boards with a disco pair, a rocket pair or a partner one swap away, which its own summary covers. The rule is restated generally (the bomb+propeller condition stays in the summary) and the prerequisite returns to the audited necessary one: a special on the board.",
+      "rule": {
+        "trigger": "Two specials are adjacent and combinable now, or a legal swap creates a special that the known fall leaves beside an existing one; goal units remain.",
+        "preference": "Combine the pair, or create the partner now and combine next turn; choose the combination whose reach best covers the remaining and blast-only goals, a disco-ball pair first when many goal units remain.",
+        "alternative": "A plain match with small exact credit, or firing one of the specials alone.",
+        "benefit": "A combination clears far more cells than either special alone, including blast-only goals plain matches cannot reach; a ball pair reaches the most.",
+        "boundary": "Stop if exact credit ends the level or an urgent goal, moves are few, the enumerated targets give no credit, or the combo wastes a disco-ball partner a stronger combo needs."
+      },
+      "prerequisites": [{"fact": "specials", "min": 1}],
+      "expectedBenefit": "A combination clears far more cells than either special alone, including blast-only goals plain matches cannot reach; a ball pair reaches the most.",
+      "tradeoffs": [
+        {
+          "caseId": "human-episode-b076835b7eed5ed28288ed9de89fa111-s20-daf43586",
+          "opportunity": "Combining an adjacent TNT and propeller now, carrying a wide blast to remote metal boxes and per-cell cabinets.",
+          "competing": "Small plain-match hits.",
+          "judgement": "Random targeting may change the result, but the wide area effect is worth more than small match hits, especially where blast-only metal boxes and cabinets are together."
+        }
+      ]
+    },
+    {
+      "strategy": "bank_special_for_blast_only_goal",
+      "expectVersion": 1,
+      "rationale": "repair: the summary bounded the competing credit with the case size ('e.g. 2 units'); the size now lives in the human trade-off of case 50dd38b8 s10 and the rule text, sequence and prerequisites are unchanged.",
+      "summary": "When a remaining goal can be damaged only by blasts (tactics.blastOnlyGoals) and many moves remain, prefer a match that creates a line special reaching it from its own or a one-swap shifted line, keeping existing specials, over certain credit to other goals plain play can still collect, or firing the only special, which leaves the blast-only goal with no means. Count credit to co-located goals in the shifted line. New combo options are a bonus. Recheck after refills. Provisional. Stop when moves are few, the credit completes or urgently advances a goal, or the alternative keeps blast means.",
+      "tradeoffs": [
+        {
+          "caseId": "human-episode-50dd38b8f8985376b78ce0777a06a5a4-s10-cd2ff7e5",
+          "opportunity": "A vertical rocket that, shifted one column, can reach 1 metal box and 2 chalices, keeping the TNT and propeller.",
+          "competing": "A match collecting 2 chalice now.",
+          "judgement": "Access to metal boxes (power-up only) and banking a new power-up matter more than 2 chalice now; a stronger long-term chance is not dropped because it pays a move later. A combo is possible, not certain."
+        }
+      ]
+    },
+    {
+      "strategy": "refunding_combo_on_blast_only_goals",
+      "expectVersion": 1,
+      "rationale": "repair: the rule required the combo's expected credit to be at least the best exact credit, a safe-credit gate the human of case 54078f4e s16 did not state: they valued metal-box access and the chance of a new rocket from the cascade together. The gate becomes a same-horizon comparison; uncertain parts stay uncertain. Sequence and prerequisites are unchanged.",
+      "summary": "When active goals are only damaged by power-ups and an adjacent special pair (no disco ball) can be combined, check tactics.specials: weigh the combo's reach to the blast-only goals plus any special its cascade creates (keeping most other specials) against firing a single special for exact credit while saving the pair, on the same horizon. Benefit: wide blast-only reach and a possibly refunded special. Provisional; the created special and its later value are uncertain. Skip if kept specials are mostly at risk, exact credit finishes or urgently advances a goal, or moves are few.",
+      "rule": {
+        "trigger": "Active goals can only be damaged by power-ups, an adjacent special pair is combinable, and the combo reaches those goals while keeping most other specials; many moves remain.",
+        "preference": "Play the combo now, weighing its reach and any special its cascade may create against the exact credit of a single special on the same horizon.",
+        "alternative": "Firing a single special for small exact credit while saving the pair for a combo next turn.",
+        "benefit": "Wide hits on blast-only goals now, plus a possible new special that keeps them reachable, so special supply need not shrink.",
+        "boundary": "Stop if kept specials are mostly at risk, exact credit finishes or urgently advances a goal, moves are few, or the goals take plain matches."
+      },
+      "expectedBenefit": "Wide hits on blast-only goals now, plus a possible new special that keeps them reachable, so special supply need not shrink.",
+      "tradeoffs": [
+        {
+          "caseId": "human-episode-54078f4e6a855852b84a67d9966e2d1f-s16-9267cc3a",
+          "opportunity": "Combining an adjacent propeller and vertical rocket now for metal-box access, with a chance that the cascade forms a new rocket.",
+          "competing": "Firing a single rocket for exact credit of 1 stone and 2 chalice, keeping the pair for later.",
+          "judgement": "While blast-only goals remain, weigh wide combos together with the new power-up chances they open; the new rocket depends on the cascade and is not guaranteed."
+        }
+      ]
+    },
+    {
+      "strategy": "chip_near_finished_gatekeeper",
+      "expectVersion": 1,
+      "rationale": "repair: the summary limited the rule to near-ties or 'a gap of about 1 unit', a fixed size the human of case bf475b3e s20 did not state (they valued the hit by the access it opens, when no strong combo or preparation exists). The size gate becomes a same-horizon comparison; rule, sequence and prerequisites are unchanged.",
+      "summary": "When no strong combo, special creation or preparation exists and many moves remain, prefer the plain match that damages a multi-hit obstacle with few hits left that walls off other goal obstacles or board area. Value the hit by access opened, not only by its credit count, and weigh that access against any credit gap on the same horizon. Keep existing specials. Provisional; the access payoff is unmeasured. Skip if the obstacle gates nothing, another move finishes or urgently advances a goal, a strong combo is ready, or moves are few.",
+      "tradeoffs": [
+        {
+          "caseId": "human-episode-bf475b3e0be25ec0b9ef478c5afc167e-s20-ff3fef80",
+          "opportunity": "A plain match hitting a 2x2 cabinet with 3 hits left that walls off lower obstacles and board area.",
+          "competing": "Matches of similar or lower certain credit elsewhere, or firing a kept special for random credit.",
+          "judgement": "With no clear big opportunity, target the obstacle that can be removed soon and opens space; value a hit by the access it opens, not only by its count.",
+          "override": "A strong combo or preparation opportunity."
+        }
+      ]
+    }
+  ]
+}

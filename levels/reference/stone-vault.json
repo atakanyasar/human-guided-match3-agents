@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 1,
+  "id": "stone-vault",
+  "width": 9,
+  "height": 9,
+  "moves": 14,
+  "tileColors": [0, 1, 2, 4],
+  "goals": {
+    "vase": 4,
+    "ivy": 8,
+    "crate": 16,
+    "stone": 5
+  },
+  "layoutRows": [
+    ".GBGRGGB.",
+    "GBGYGBRYG",
+    "RGDDCDDBR",
+    "GGDWSWDYG",
+    "IYCSSSCBI",
+    "GBDWSWDYB",
+    "RYDDCDDBR",
+    "GBRYGRRBG",
+    ".IGBRYGI."
+  ],
+  "legend": {
+    "W": "vase sealed by ivy",
+    "C": "two-layer crate (gate)",
+    "D": "one-layer crate",
+    "S": "two-layer stone",
+    "I": "ivy over a playable tile",
+    ".": "absent",
+    "R": "red",
+    "Y": "yellow",
+    "G": "green",
+    "B": "blue"
+  },
+  "cells": [
+    {"position": [0, 0], "playable": false},
+    {"position": [0, 1], "tile": "green"},
+    {"position": [0, 2], "tile": "blue"},
+    {"position": [0, 3], "tile": "green"},
+    {"position": [0, 4], "tile": "red"},
+    {"position": [0, 5], "tile": "green"},
+    {"position": [0, 6], "tile": "green"},
+    {"position": [0, 7], "tile": "blue"},
+    {"position": [0, 8], "playable": false},
+
+    {"position": [1, 0], "tile": "green"},
+    {"position": [1, 1], "tile": "blue"},
+    {"position": [1, 2], "tile": "green"},
+    {"position": [1, 3], "tile": "yellow"},
+    {"position": [1, 4], "tile": "green"},
+    {"position": [1, 5], "tile": "blue"},
+    {"position": [1, 6], "tile": "red"},
+    {"position": [1, 7], "tile": "yellow"},
+    {"position": [1, 8], "tile": "green"},
+
+    {"position": [2, 0], "tile": "red"},
+    {"position": [2, 1], "tile": "green"},
+    {"position": [2, 2], "item": "crate", "layers": 1},
+    {"position": [2, 3], "item": "crate", "layers": 1},
+    {"position": [2, 4], "item": "crate", "layers": 2},
+    {"position": [2, 5], "item": "crate", "layers": 1},
+    {"position": [2, 6], "item": "crate", "layers": 1},
+    {"position": [2, 7], "tile": "blue"},
+    {"position": [2, 8], "tile": "red"},
+
+    {"position": [3, 0], "tile": "green"},
+    {"position": [3, 1], "tile": "green"},
+    {"position": [3, 2], "item": "crate", "layers": 1},
+    {"position": [3, 3], "item": "vase", "overlay": "ivy"},
+    {"position": [3, 4], "item": "stone", "layers": 2},
+    {"position": [3, 5], "item": "vase", "overlay": "ivy"},
+    {"position": [3, 6], "item": "crate", "layers": 1},
+    {"position": [3, 7], "tile": "yellow"},
+    {"position": [3, 8], "tile": "green"},
+
+    {"position": [4, 0], "overlay": "ivy"},
+    {"position": [4, 1], "tile": "yellow"},
+    {"position": [4, 2], "item": "crate", "layers": 2},
+    {"position": [4, 3], "item": "stone", "layers": 2},
+    {"position": [4, 4], "item": "stone", "layers": 2},
+    {"position": [4, 5], "item": "stone", "layers": 2},
+    {"position": [4, 6], "item": "crate", "layers": 2},
+    {"position": [4, 7], "tile": "blue"},
+    {"position": [4, 8], "overlay": "ivy"},
+
+    {"position": [5, 0], "tile": "green"},
+    {"position": [5, 1], "tile": "blue"},
+    {"position": [5, 2], "item": "crate", "layers": 1},
+    {"position": [5, 3], "item": "vase", "overlay": "ivy"},
+    {"position": [5, 4], "item": "stone", "layers": 2},
+    {"position": [5, 5], "item": "vase", "overlay": "ivy"},
+    {"position": [5, 6], "item": "crate", "layers": 1},
+    {"position": [5, 7], "tile": "yellow"},
+    {"position": [5, 8], "tile": "blue"},
+
+    {"position": [6, 0], "tile": "red"},
+    {"position": [6, 1], "tile": "yellow"},
+    {"position": [6, 2], "item": "crate", "layers": 1},
+    {"position": [6, 3], "item": "crate", "layers": 1},
+    {"position": [6, 4], "item": "crate", "layers": 2},
+    {"position": [6, 5], "item": "crate", "layers": 1},
+    {"position": [6, 6], "item": "crate", "layers": 1},
+    {"position": [6, 7], "tile": "blue"},
+    {"position": [6, 8], "tile": "red"},
+
+    {"position": [7, 0], "tile": "green"},
+    {"position": [7, 1], "tile": "blue"},
+    {"position": [7, 2], "tile": "red"},
+    {"position": [7, 3], "tile": "yellow"},
+    {"position": [7, 4], "tile": "green"},
+    {"position": [7, 5], "tile": "red"},
+    {"position": [7, 6], "tile": "red"},
+    {"position": [7, 7], "tile": "blue"},
+    {"position": [7, 8], "tile": "green"},
+
+    {"position": [8, 0], "playable": false},
+    {"position": [8, 1], "overlay": "ivy"},
+    {"position": [8, 2], "tile": "green"},
+    {"position": [8, 3], "tile": "blue"},
+    {"position": [8, 4], "tile": "red"},
+    {"position": [8, 5], "tile": "yellow"},
+    {"position": [8, 6], "tile": "green"},
+    {"position": [8, 7], "overlay": "ivy"},
+    {"position": [8, 8], "playable": false}
+  ],
+  "provenance": {
+    "layout": "Original project level; not a copy of a published level."
+  },
+  "limitations": [
+    "Tile colors under the four ivy cells without a vase are not part of the design; they are drawn from the palette with the level seed.",
+    "The 14-move budget was set from one pilot of two heuristic agents (greedy and prior, seeds vault-001 to vault-010, 10 games each); it is not a calibrated difficulty and wins are not guaranteed for any seed or policy."
+  ],
+  "runtime": {
+    "name": "Stone Vault",
+    "overlay": "ivy",
+    "adaptation": false,
+    "versions": {
+      "current": "0.14.0",
+      "stationary": "0.14.0",
+      "directional": "0.14.0"
+    },
+    "rules": {
+      "current": "Original 9x9 masked board, 14 moves; four tile colors (red, yellow, green, blue). Break 16 crates (four two-layer gate crates, twelve one-layer crates), 4 vases and 5 two-layer stones, and clear 8 ivy. Adjacent matches or direct blasts hit vases, crates and ivy; only direct blasts hit stones. Ivy locks the tile or vase under it until removed and shields that vase from the same hit. Vases fall under gravity; crates and stones do not. Visible opening tiles are fixed; tiles under ivy and refills depend on the seed. Segments refill independently across holes and solid items. Prototype power-ups apply.",
+      "stationary": "Original 9x9 masked board, 14 moves; four tile colors (red, yellow, green, blue). Break 16 crates (four two-layer gate crates, twelve one-layer crates), 4 vases and 5 two-layer stones, and clear 8 ivy. Adjacent matches or direct blasts hit vases, crates and ivy; only direct blasts hit stones. Ivy locks the tile or vase under it until removed and shields that vase from the same hit. Vases fall under gravity; crates and stones do not. Visible opening tiles are fixed; tiles under ivy and refills depend on the seed. Segments refill independently across holes and solid items. Prototype power-ups apply.",
+      "directional": "Original 9x9 masked board, 14 moves; four tile colors (red, yellow, green, blue). Break 16 crates (four two-layer gate crates, twelve one-layer crates), 4 vases and 5 two-layer stones, and clear 8 ivy. Adjacent matches or direct blasts hit vases, crates and ivy; only direct blasts hit stones. Ivy locks the tile or vase under it until removed and shields that vase from the same hit. Vases fall under gravity; crates and stones do not. Visible opening tiles are fixed; tiles under ivy and refills depend on the seed. Segments refill independently across holes and solid items. Prototype power-ups apply."
+    }
+  }
+}

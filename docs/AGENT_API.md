@@ -290,6 +290,26 @@ known fall. It plays no follow-up turn and never reads the game's RNG.
 `full=False` runs one step and leaves out the target runs and `blastOnlyGoals`. Real
 refills can add matches, so `keeps` and `ready` describe visible tiles only.
 
+`uses` lists every special the move spends, whether the move set it off itself or a blast
+reached it. A supported result therefore also has `moveUse` (the `special_use` fact below)
+and `chained`: the `uses` the move did not set off itself, each fired alone by a blast of
+the move.
+
+### Combination, activation or chain (`special_use`)
+
+`Match3Features.special_use(action)` (`special_use.py`, contract `special-use-v1`) applies
+the engine's swap rule (`Match3.step`) without an engine step:
+
+| `kind` | When | Effect |
+| --- | --- | --- |
+| `combination` | a swap of two specials | both are consumed and fire ONE combined effect (`Match3.combination`) at the destination cell |
+| `activation` | a tap, or a swap of one special with a tile | that special fires alone where it lands (`firesAt`) |
+| `none` | neither cell holds a special | — |
+
+`specials` lists what the move sets off itself, at its cell before the move. A special
+that a blast reaches fires afterwards on its own, as a separate blast event: a chain, never
+a combination, even when it ended up next to the first. Only visible specials count.
+
 ### The board after the fall, and what a created special hits (`post_fall_facts`)
 
 `Match3Features.post_fall_facts(action)` (`post_fall.py`, contract `post-fall-v1`)
@@ -323,6 +343,17 @@ all engine/sensor/policy Python source hashes. V2 defaults remain unchanged.
 It returns local targets, contexts only for currently relevant candidate actions,
 and `targets/legalActions/candidateActions/validatedActions` counters. It does not
 replace or change the older exhaustive `structural_setup_context(action)` API.
+
+### Cabinets and floor overlays (environment 0.15.0, additive)
+
+Levels may declare a stationary 2x2 `cabinet` group and a named floor overlay (`runtime.floor`, e.g. `ice`).
+Only those levels add the observation keys `cabinets` (group ID to cells) and `overlayType` (the goal name of the
+`grass` layer). The engine exposes `item_goal(kind)` (`birdhouse` gives `owl`, `cabinet` gives `chalice`) and
+`overlay_goal` (`ivy`, `grass` or the floor name). Since environment 0.16.0 an event hits each distinct cabinet
+cell it reaches once (capped at the items left), while the cabinet stays one obstacle for contacts and reach;
+`env.cabinet_hits` is `'cell'`, or `'group'` on boards replaying a 0.15.0 record (`Match3(...,
+rules_version='0.15.0')`). Sensors follow it, and leave out a floor while an item covers it. `adjacent_game_elements` reports the floor by its own name. On
+other levels every existing field keeps its value. See [CHALICE_TERRACE.md](CHALICE_TERRACE.md) for the rules.
 
 ### Distinct obstacle identities (additive)
 

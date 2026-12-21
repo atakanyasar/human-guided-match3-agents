@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 1,
+  "id": "owl-corridor",
+  "width": 9,
+  "height": 8,
+  "moves": 15,
+  "tileColors": [0, 1, 2, 4],
+  "goals": {
+    "crate": 16,
+    "vase": 10,
+    "owl": 10
+  },
+  "layoutRows": [
+    "VVDBRYDVV",
+    "VHDYBBDHV",
+    "DDCBBGCDD",
+    "VVDGGBDVV",
+    ".HDBBYDH.",
+    "..CYGBC..",
+    "...BRY...",
+    "...YGB..."
+  ],
+  "legend": {
+    "V": "vase",
+    "H": "birdhouse (persistent; every hit releases one owl)",
+    "C": "two-layer crate (gate)",
+    "D": "one-layer crate",
+    ".": "absent",
+    "R": "red",
+    "Y": "yellow",
+    "G": "green",
+    "B": "blue"
+  },
+  "cells": [
+    {"position": [0, 0], "item": "vase"},
+    {"position": [0, 1], "item": "vase"},
+    {"position": [0, 2], "item": "crate", "layers": 1},
+    {"position": [0, 3], "tile": "blue"},
+    {"position": [0, 4], "tile": "red"},
+    {"position": [0, 5], "tile": "yellow"},
+    {"position": [0, 6], "item": "crate", "layers": 1},
+    {"position": [0, 7], "item": "vase"},
+    {"position": [0, 8], "item": "vase"},
+
+    {"position": [1, 0], "item": "vase"},
+    {"position": [1, 1], "item": "birdhouse"},
+    {"position": [1, 2], "item": "crate", "layers": 1},
+    {"position": [1, 3], "tile": "yellow"},
+    {"position": [1, 4], "tile": "blue"},
+    {"position": [1, 5], "tile": "blue"},
+    {"position": [1, 6], "item": "crate", "layers": 1},
+    {"position": [1, 7], "item": "birdhouse"},
+    {"position": [1, 8], "item": "vase"},
+
+    {"position": [2, 0], "item": "crate", "layers": 1},
+    {"position": [2, 1], "item": "crate", "layers": 1},
+    {"position": [2, 2], "item": "crate", "layers": 2},
+    {"position": [2, 3], "tile": "blue"},
+    {"position": [2, 4], "tile": "blue"},
+    {"position": [2, 5], "tile": "green"},
+    {"position": [2, 6], "item": "crate", "layers": 2},
+    {"position": [2, 7], "item": "crate", "layers": 1},
+    {"position": [2, 8], "item": "crate", "layers": 1},
+
+    {"position": [3, 0], "item": "vase"},
+    {"position": [3, 1], "item": "vase"},
+    {"position": [3, 2], "item": "crate", "layers": 1},
+    {"position": [3, 3], "tile": "green"},
+    {"position": [3, 4], "tile": "green"},
+    {"position": [3, 5], "tile": "blue"},
+    {"position": [3, 6], "item": "crate", "layers": 1},
+    {"position": [3, 7], "item": "vase"},
+    {"position": [3, 8], "item": "vase"},
+
+    {"position": [4, 0], "playable": false},
+    {"position": [4, 1], "item": "birdhouse"},
+    {"position": [4, 2], "item": "crate", "layers": 1},
+    {"position": [4, 3], "tile": "blue"},
+    {"position": [4, 4], "tile": "blue"},
+    {"position": [4, 5], "tile": "yellow"},
+    {"position": [4, 6], "item": "crate", "layers": 1},
+    {"position": [4, 7], "item": "birdhouse"},
+    {"position": [4, 8], "playable": false},
+
+    {"position": [5, 0], "playable": false},
+    {"position": [5, 1], "playable": false},
+    {"position": [5, 2], "item": "crate", "layers": 2},
+    {"position": [5, 3], "tile": "yellow"},
+    {"position": [5, 4], "tile": "green"},
+    {"position": [5, 5], "tile": "blue"},
+    {"position": [5, 6], "item": "crate", "layers": 2},
+    {"position": [5, 7], "playable": false},
+    {"position": [5, 8], "playable": false},
+
+    {"position": [6, 0], "playable": false},
+    {"position": [6, 1], "playable": false},
+    {"position": [6, 2], "playable": false},
+    {"position": [6, 3], "tile": "blue"},
+    {"position": [6, 4], "tile": "red"},
+    {"position": [6, 5], "tile": "yellow"},
+    {"position": [6, 6], "playable": false},
+    {"position": [6, 7], "playable": false},
+    {"position": [6, 8], "playable": false},
+
+    {"position": [7, 0], "playable": false},
+    {"position": [7, 1], "playable": false},
+    {"position": [7, 2], "playable": false},
+    {"position": [7, 3], "tile": "yellow"},
+    {"position": [7, 4], "tile": "green"},
+    {"position": [7, 5], "tile": "blue"},
+    {"position": [7, 6], "playable": false},
+    {"position": [7, 7], "playable": false},
+    {"position": [7, 8], "playable": false}
+  ],
+  "provenance": {
+    "layout": "Original project level. Only the general idea of a narrow starting area, walls to open and owls from birdhouses was taken from published Match-3 levels; no published layout, dimensions, move count, goals, artwork or tile placement is reproduced."
+  },
+  "limitations": [
+    "The 15-move budget was set from one pilot of two heuristic agents (greedy and prior, seeds owl-001 to owl-010, 10 games each); it is not a calibrated difficulty and wins are not guaranteed for any seed or policy."
+  ],
+  "runtime": {
+    "name": "Owl Corridor",
+    "adaptation": false,
+    "versions": {
+      "current": "0.14.0",
+      "stationary": "0.14.0",
+      "directional": "0.14.0"
+    },
+    "rules": {
+      "current": "Original 9x8 masked board, 15 moves; four tile colors (red, yellow, green, blue). Play starts in a three-column corridor walled by crates. Break 16 crates (four two-layer gate crates, twelve one-layer crates) and 10 vases, and collect 10 owls. Adjacent matches or direct blasts hit crates, vases and birdhouses. Every hit on a birdhouse releases one owl; birdhouses stay on the board. Vases fall under gravity; crates and birdhouses do not. Visible opening tiles are fixed; refills depend on the seed. Segments refill independently across holes and solid items. Prototype power-ups apply.",
+      "stationary": "Original 9x8 masked board, 15 moves; four tile colors (red, yellow, green, blue). Play starts in a three-column corridor walled by crates. Break 16 crates (four two-layer gate crates, twelve one-layer crates) and 10 vases, and collect 10 owls. Adjacent matches or direct blasts hit crates, vases and birdhouses. Every hit on a birdhouse releases one owl; birdhouses stay on the board. Vases fall under gravity; crates and birdhouses do not. Visible opening tiles are fixed; refills depend on the seed. Segments refill independently across holes and solid items. Prototype power-ups apply.",
+      "directional": "Original 9x8 masked board, 15 moves; four tile colors (red, yellow, green, blue). Play starts in a three-column corridor walled by crates. Break 16 crates (four two-layer gate crates, twelve one-layer crates) and 10 vases, and collect 10 owls. Adjacent matches or direct blasts hit crates, vases and birdhouses. Every hit on a birdhouse releases one owl; birdhouses stay on the board. Vases fall under gravity; crates and birdhouses do not. Visible opening tiles are fixed; refills depend on the seed. Segments refill independently across holes and solid items. Prototype power-ups apply."
+    }
+  }
+}

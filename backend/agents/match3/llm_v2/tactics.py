@@ -7,6 +7,8 @@ coverage follows scan order and never a score, a goal credit or a preference. Co
 moves that did not fit are named, and the complete evidence of any action is in
 ``tools.action_detail``.
 """
+from .. import special_use
+
 MAX_TACTICS = 8
 MAX_SHAPES_SHOWN = 2
 KINDS = ('combine', 'create', 'shape', 'use')
@@ -15,7 +17,12 @@ KINDS = ('combine', 'create', 'shape', 'use')
 LEGEND = (
     'Facts about moves that create, use or combine specials or change a light-ball shape, in actionId order. An entry '
     'is not a recommendation. A move in neither moves nor omitted has no such effect. '
-    'creates / keeps / uses: specials as type@row,column after the known fall (uses: before the move). '
+    'creates / keeps: specials as type@row,column after the known fall. '
+    'combines / fires / chained: the specials the move spends, at their cells before the move. combines = the two '
+    'specials it swaps with each other, fired as ONE combined effect: the only combination (combo). fires = the one '
+    'special it sets off by itself, alone (tapped, or swapped with a tile: fires at names the cell it moves to). '
+    'chained = specials a blast of the move reaches; each fires alone afterwards, never combined with the first. '
+    'atRisk: kept only in some random outcomes, chained in the others. '
     'opens / breaks: a line XX.XX of one colour whose gap [row,column] would complete a light ball; opens is left out '
     'when too few moves remain to fire it. Its status: '
     'ready = a visible tile beside the gap can be swapped in next turn; refill = only if an unknown refill at needsAt '
@@ -97,6 +104,21 @@ def _random(found):
     return out
 
 
+def spends(change):
+    """``combines`` / ``fires`` / ``chained`` of a measured move (``special_use``); empty parts left out.
+
+    A measurement without ``moveUse`` (built outside ``Match3Features``) keeps the older
+    undivided ``uses`` list, so it never claims a kind it did not measure.
+    """
+    use = change.get('moveUse')
+    if use is None:
+        return {'uses': [_label(s, s['from']) for s in change['specials']['uses']]}
+    own = [special_use.label(s) for s in use['specials']]
+    return {'combines': own if use['kind'] == special_use.COMBINATION else [],
+            'fires': [special_use.fires_label(use)] if use['kind'] == special_use.ACTIVATION else [],
+            'chained': [special_use.label(s) for s in change['chained']]}
+
+
 def compact(change):
     """One ``TACTICS`` entry; empty parts are left out."""
     specials = change['specials']
@@ -104,7 +126,7 @@ def compact(change):
         'creates': [_label(s, s['at']) + (' (known cascade)' if s['source'] == 'cascade' else '')
                     for s in specials['creates']],
         'keeps': [_label(s, s['at']) for s in specials['keeps']],
-        'uses': [_label(s, s['from']) for s in specials['uses']],
+        **spends(change),
         'atRisk': [f'{_label(s, s["from"])} kept in {s["keptIn"]}/{s["of"]}' for s in specials['atRisk']],
         'opens': [_shape(shape) for shape in _usable(change)[:MAX_SHAPES_SHOWN]],
         'breaks': [_shape(shape) for shape in change['shapes']['breaks'][:MAX_SHAPES_SHOWN]],

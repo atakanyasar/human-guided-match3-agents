@@ -30,6 +30,9 @@ def _reach(env, kind, point):
             continue
         if env.obstacle_types[r][c]=='column':
             hits.add(('column',group_at(env,r,c)))
+        elif env.obstacle_types[r][c]=='cabinet':
+            from mechanics.cabinets import group_at as cabinet_at
+            hits.add(('cabinet',cabinet_at(env,r,c)))
         elif env.obstacles[r][c] or env.chains[r][c] or env.grass[r][c]:
             hits.add((r,c))
     return len(hits)

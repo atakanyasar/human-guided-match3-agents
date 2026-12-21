@@ -19,6 +19,7 @@ import json
 from pathlib import Path
 
 from match3 import Match3, canonical_action
+from level_loader import historical_version
 
 ROOT = Path(__file__).resolve().parents[1]
 EPISODES = ROOT / 'data' / 'episodes'
@@ -118,14 +119,26 @@ def from_episode(episode_id, step, *, root=None):
     return Target(env, recorded, rationale, meta)
 
 
+def log_environment(config):
+    """Fresh environment of a game-log ``config.json`` under the rules it was recorded with.
+
+    A version the level lists in ``runtime.historicalVersions`` (for example Chalice Terrace
+    0.15.0) is selected explicitly; otherwise the current rules apply, as before (callers
+    still verify every logged observation).
+    """
+    version = (config.get('environment') or {}).get('version')
+    env = Match3(config['level'], rules_version=historical_version(config['level'], version))
+    env.reset(config['seed'])
+    if config.get('moveLimit') is not None:
+        env.moves = config['moveLimit']
+    return env
+
+
 def from_game_log(directory, step):
     """Replay a ``play_llm_v2.py`` log up to ``step``; verify each observation."""
     root = Path(directory)
     config = json.loads((root / 'config.json').read_text(encoding='utf8'))
-    env = Match3(config['level'])
-    env.reset(config['seed'])
-    if config.get('moveLimit') is not None:
-        env.moves = config['moveLimit']
+    env = log_environment(config)
     if type(step) is not int or step < 0:
         raise ValueError('step must be a non-negative integer.')
     record = None

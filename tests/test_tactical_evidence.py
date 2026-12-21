@@ -229,7 +229,7 @@ class PlayerAndReviewViews(unittest.TestCase):
         self.assertEqual(item['keeps'], ['propeller@7,2'])
         self.assertIn({'colour': 0, 'gap': [2, 5], 'status': 'needsTile', 'needsAt': [[1, 5], [3, 5]]}, item['opens'])
         self.assertEqual(item['goalNow'], {})
-        self.assertTrue(any('propeller@7,2' in other.get('uses', ()) for other in moves.values()), 'firing it now')
+        self.assertTrue(any('propeller@7,2' in other.get('fires', ()) for other in moves.values()), 'firing it now')
 
     def test_first_prompt_puts_the_chance_next_to_the_guarantee(self):
         _, moves = self.view(RELOCATE)

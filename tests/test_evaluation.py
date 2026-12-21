@@ -55,7 +55,7 @@ class EvaluationTests(unittest.TestCase):
         from match3 import Match3
         from scripts.evaluate import LEVELS
         self.assertEqual(set(LEVELS),{'pilot','curtain-garden','candy-46-royal','double-passage','locked-aqueduct',
-                                      'royal-kingdom-48','royal-kingdom-64','royal-kingdom-69'})
+                                      'stone-vault','owl-corridor','birdhouse-ridge','owl-stairs','chalice-terrace','royal-kingdom-48','royal-kingdom-64','royal-kingdom-69'})
         for level in LEVELS:self.assertTrue(Match3(level).metadata)
 
     def test_seed_subset_is_explicit_and_deterministic(self):

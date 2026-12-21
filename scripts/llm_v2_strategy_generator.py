@@ -31,9 +31,9 @@ for _path in (ROOT, ROOT / 'backend', ROOT / 'scripts'):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from agents.match3.llm_v2 import policy, verifiers  # noqa: E402
+from agents.match3.llm_v2 import policy, prerequisites, verifiers  # noqa: E402
 from agents.match3.llm_v2.prompt import clean_measurement  # noqa: E402
-from agents.match3.llm_v2.strategies import RULE_FIELDS, clean_rule, clean_sequence  # noqa: E402
+from agents.match3.llm_v2.strategies import RULE_FIELDS, clean_rule, clean_sequence, clean_tradeoff  # noqa: E402
 import llm_v2_states as states  # noqa: E402
 
 KEY = 'strategyGenerator'
@@ -68,6 +68,27 @@ GENERATOR_TASK = (
     'describe unverified, conditional or contradicted mechanics as established. Leave "strategyGenerator" out when '
     'nothing general follows.'
 )
+# Hard prerequisites: only necessary conditions on engine facts. Kept in its own constant so the fact list
+# follows ``prerequisites.FACTS``.
+PREREQUISITE_TASK = (
+    'Add "prerequisites": [{"fact": "<name>", "min": <int>} or {"fact": "<name>", "max": <int>}, ...] only for '
+    'conditions WITHOUT which the trigger cannot hold on any board (for example a rule about two disco balls needs '
+    '{"fact": "discoBalls", "min": 2}); use {"anyOf": [...]} for alternatives, and [] when there are none. Never '
+    'put an uncertain opportunity, refill or pace judgement here: those stay in the rule. Facts: '
+    + prerequisites.fact_guide() + '.'
+)
+GENERATOR_TASK += ' ' + PREREQUISITE_TASK
+# A human's explicit trade-off is the strategy's evidence: it is kept verbatim in size (stored with the case,
+# ``strategies.clean_tradeoff``) and the rule must cover it, never be narrowed to a safe-credit boundary it crosses.
+TRADEOFF_TASK = (
+    'When a human reason prefers its move over a competing one, add "tradeoff": {"opportunity": "<what the chosen '
+    'move makes, opens or keeps>", "competing": "<the actual rejected action and its measured gain from the '
+    'packet>", "judgement": "<the human\'s stated reason, close to their words>", "override": "<what they say would '
+    'change the choice, or null>"}. The rule must cover that case: never state the alternative as smaller or weaker '
+    'than the one the human rejected, and never add a boundary their own case crosses. A refine keeps the existing '
+    'rule\'s triggers and human trade-offs and adds the new one; its prerequisites are only those every trigger needs.'
+)
+GENERATOR_TASK += ' ' + TRADEOFF_TASK
 
 
 def _texts(value):
@@ -94,7 +115,17 @@ def parse(value):
                verifier=verifiers.known(value.get('verifier')),
                sequence=clean_sequence(value.get('sequence')),
                missingMeasurement=clean_measurement(value.get('missingMeasurement')))
-    missing = [k for k in RULE_FIELDS if not out.get(k)] + [k for k in ('name', 'observedFacts', 'hypothesis')
+    hard, hard_problem = prerequisites.from_generator(value.get('prerequisites'))
+    if hard_problem is None and isinstance(value.get('prerequisiteProblem'), str):  # keeps parse idempotent
+        hard_problem = value['prerequisiteProblem'][:MAX_ITEM_CHARS]
+    if hard is not None:
+        out['prerequisites'] = hard
+    if hard_problem:
+        out['prerequisiteProblem'] = hard_problem
+    tradeoff = clean_tradeoff(value.get('tradeoff'))
+    if tradeoff:
+        out['tradeoff'] = tradeoff
+    missing =[k for k in RULE_FIELDS if not out.get(k)] + [k for k in ('name', 'observedFacts', 'hypothesis')
                                                             if not out[k]]
     if missing:
         out['problem'] = f'Incomplete strategy: {", ".join(missing)} missing. Kept as a note; no rule is used.'
@@ -102,7 +133,13 @@ def parse(value):
 
 
 def apply_to_proposal(proposal, generated):
-    """Attach a complete rule to a proposal whose own text will be stored; anything else is unchanged."""
+    """Attach a complete rule to a proposal whose own text will be stored; anything else is unchanged.
+
+    A human ``tradeoff`` is evidence, not rule text: it is attached for any edit kind
+    (training stores it only for human cases), even when the rule part is incomplete.
+    """
+    if generated and generated.get('tradeoff'):
+        proposal['tradeoff'] = generated['tradeoff']
     if not generated or generated.get('problem'):
         return proposal
     if proposal['kind'] == 'propose-strategy' or (proposal['kind'] == 'refine' and proposal.get('revisedSummary')):
@@ -111,6 +148,8 @@ def apply_to_proposal(proposal, generated):
             proposal['verifier'] = generated['verifier']
         if generated.get('sequence'):  # parts parsed before sequences existed have none
             proposal['sequence'] = generated['sequence']
+        if generated.get('prerequisites') is not None:  # parts parsed before prerequisites existed have none
+            proposal['prerequisites'] = generated['prerequisites']
     return proposal
 
 

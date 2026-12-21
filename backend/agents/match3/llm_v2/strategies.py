@@ -16,6 +16,17 @@ plan: the opportunity seen, what blocks it, the preparatory move, the conditiona
 continuation, the eventual payoff and the opportunity cost against the competing
 move. A strategy with a sequence is ``provisional``: stored without proof of the
 later links, which tools check one at a time where they can measure them.
+An optional ``prerequisites`` list (``prerequisites.py``) states HARD necessary
+mechanical conditions on engine facts (for example two visible disco balls);
+``applicability`` stays a soft hint. A strategy whose prerequisites are unmet on
+this board is not offered; legal actions and scores are unaffected. Entries
+written before the field existed use the audited ``prerequisites.LEGACY`` table.
+An optional ``tradeoffs`` list keeps what human players actually gave up for the
+rule (``TRADEOFF_FIELDS``, one per reviewed human case): the opportunity they took,
+the real competing action with its measured gain, their own verdict and what they
+said would change it. Like case refs it is evidence: it is appended, never replaced
+by a later summary, so a refinement cannot shrink a human trade-off into a smaller
+generic one. The newest ones are shown with the strategy (``humanTradeoffs``).
 
 The initial prompt receives compact summaries (``applicable`` /
 ``compact_summaries``); the full case bodies are looked up on demand through the
@@ -28,6 +39,7 @@ import json
 from pathlib import Path
 
 from ..llm_common import atomic_io
+from . import prerequisites as prerequisites_module
 
 SEED_PATH = Path(__file__).with_name('strategies.json')
 CASE_TAGS = ('supporting', 'counterexample', 'uncertain')
@@ -36,6 +48,13 @@ MAX_RULE_CHARS = 240
 # Order of a conditional plan; any subset of at least two steps may be stated.
 SEQUENCE_FIELDS = ('opportunity', 'blocker', 'preparation', 'continuation', 'payoff', 'opportunityCost')
 MIN_SEQUENCE_STEPS = 2
+# A human trade-off: what was preferred, over which actual competing gain, the player's verdict, and (optional)
+# what they said would change it.
+TRADEOFF_FIELDS = ('opportunity', 'competing', 'judgement')
+TRADEOFF_OPTIONAL = ('override',)
+MAX_TRADEOFFS = 12        # stored per strategy (older ones stay in previousVersions)
+SHOWN_TRADEOFFS = 2       # newest ones in the prompt
+MAX_TRADEOFF_LINE = 360
 
 
 def clean_rule(value):
@@ -66,6 +85,33 @@ def sequence_text(sequence):
     """One-line form of a sequence (duplicate checks); empty without one."""
     sequence = clean_sequence(sequence)
     return '' if sequence is None else ' '.join(f'{k}: {v}.' for k, v in sequence.items())
+
+
+def clean_tradeoff(value, *, stored=False):
+    """A bounded human trade-off, or None unless opportunity, competing and judgement are stated.
+
+    ``stored=True`` also requires the ``caseId`` it came from and keeps its ``provenance``.
+    """
+    if not isinstance(value, dict) or any(
+            not isinstance(value.get(k), str) or not value[k].strip() for k in TRADEOFF_FIELDS):
+        return None
+    out = {k: value[k].strip()[:MAX_RULE_CHARS] for k in TRADEOFF_FIELDS + TRADEOFF_OPTIONAL
+           if isinstance(value.get(k), str) and value[k].strip()}
+    if stored:
+        if not isinstance(value.get('caseId'), str) or not value['caseId']:
+            return None
+        out['caseId'] = value['caseId']
+        if isinstance(value.get('provenance'), dict):
+            out['provenance'] = value['provenance']
+    return out
+
+
+def tradeoff_text(tradeoff):
+    """One prompt line: ``<opportunity> over <competing>: <judgement>. Would switch: <override>.``"""
+    text = f'{tradeoff["opportunity"]} over {tradeoff["competing"]}: {tradeoff["judgement"]}'
+    if tradeoff.get('override'):
+        text += f' Would switch: {tradeoff["override"]}'
+    return text[:MAX_TRADEOFF_LINE]
 
 
 def _canonical(value):
@@ -109,6 +155,13 @@ class StrategyStore:
         if 'sequence' in entry and clean_sequence(entry['sequence']) != entry['sequence']:
             raise ValueError(f'A strategy sequence needs at least {MIN_SEQUENCE_STEPS} of {SEQUENCE_FIELDS}, '
                              f'each non-empty and at most {MAX_RULE_CHARS} chars.')
+        if 'prerequisites' in entry and prerequisites_module.clean(entry['prerequisites']) != entry['prerequisites']:
+            raise ValueError('Strategy prerequisites must be a list of {"fact", "min"/"max"} conditions '
+                             'or {"anyOf": [...]} groups (see llm_v2/prerequisites.py).')
+        if 'tradeoffs' in entry and (not isinstance(entry['tradeoffs'], list) or len(entry['tradeoffs']) > MAX_TRADEOFFS
+                                     or any(clean_tradeoff(t, stored=True) != t for t in entry['tradeoffs'])):
+            raise ValueError(f'Strategy tradeoffs must be at most {MAX_TRADEOFFS} items with {TRADEOFF_FIELDS} '
+                             f'(optional {TRADEOFF_OPTIONAL}), a caseId and an optional provenance.')
         return entry
 
     def _add(self, entry):
@@ -127,8 +180,12 @@ class StrategyStore:
 
     def revise(self, identity, *, rationale, date, summary=None, applicability=None,
                expected_benefit=None, detector_ref=None, add_case_refs=None, rule=None, provenance=None,
-               verifier=None, sequence=None):
+               verifier=None, sequence=None, prerequisites=None, add_tradeoffs=None):
         """Create the next version of an existing strategy, retaining the change log.
+
+        ``add_tradeoffs`` appends human trade-offs (``clean_tradeoff(stored=True)``); one
+        from a case that is already listed is skipped. Trade-offs survive a new summary:
+        they are evidence like case refs, not text that could contradict it.
 
         The previous version's fields carry over unless overridden. The change
         rationale, applicability, expected benefit and detector reference are all
@@ -137,7 +194,8 @@ class StrategyStore:
         structured rule, which would otherwise contradict the new text (the prior
         version keeps it). It also drops the ``verifier`` unless one is given: a
         check of the old mechanics must not vouch for the new text, and the old
-        ``sequence`` unless a new one is given.
+        ``sequence`` and ``prerequisites`` unless new ones are given (without stored
+        prerequisites the audited legacy entry for the id, if any, applies again).
         """
         current = self._by_id.get(identity)
         if current is None:
@@ -153,6 +211,9 @@ class StrategyStore:
             updated.pop('rule', None)
             updated.pop('verifier', None)
             updated.pop('sequence', None)
+            updated.pop('prerequisites', None)
+        if prerequisites is not None:
+            updated['prerequisites'] = prerequisites
         if rule is not None:
             updated['rule'] = rule
         if verifier is not None:
@@ -172,6 +233,13 @@ class StrategyStore:
                 raise ValueError(f'Case {ref["id"]} is already referenced by {identity}; '
                                  'a re-tag needs its own reviewed revision.')
             updated['caseRefs'].append(dict(ref, addedInVersion=updated['version']))
+        for item in add_tradeoffs or []:
+            tradeoff = clean_tradeoff(item, stored=True)
+            if tradeoff is None:
+                raise ValueError(f'A tradeoff needs {TRADEOFF_FIELDS} and a caseId.')
+            kept = updated.get('tradeoffs', [])
+            if all(t['caseId'] != tradeoff['caseId'] for t in kept):
+                updated['tradeoffs'] = (kept + [tradeoff])[-MAX_TRADEOFFS:]
         updated['changeLog'] = current['changeLog'] + [{
             'version': updated['version'], 'date': date, 'rationale': rationale,
             'applicability': updated['applicability'], 'expectedBenefit': updated['expectedBenefit'],
@@ -219,20 +287,38 @@ class StrategyStore:
         A condition may require active goal types (``goalTypes``) and/or detector
         signals that fire on at least one candidate (``signals``). Missing
         conditions match everything, so broadly useful strategies always appear.
+        Hard ``prerequisites`` (stored or legacy) must also hold on the engine
+        facts of ``evidence['facts']``; an unmeasured fact never excludes.
+        """
+        return self.gate(evidence)['matched']
+
+    def gate(self, evidence):
+        """``{'matched': [...], 'excluded': [{'id', 'reason', ...}]}`` for this board.
+
+        ``reason`` is ``goalTypes``, ``signals`` (soft relevance) or
+        ``prerequisites`` (with the unmet conditions and their source).
         """
         active = {g['type'] for g in evidence['board']['goals'] if g['cleared'] < g['target']}
         present = _present_signals(evidence)
-        matched = []
+        facts = evidence.get('facts')
+        matched, excluded = [], []
         for entry in self._by_id.values():
             conditions = entry['applicability']
             goals = conditions.get('goalTypes')
             if goals and not (set(goals) & active):
+                excluded.append({'id': entry['id'], 'reason': 'goalTypes'})
                 continue
             signals = conditions.get('signals')
             if signals and not (set(signals) & present):
+                excluded.append({'id': entry['id'], 'reason': 'signals'})
+                continue
+            hard = prerequisites_module.check(entry, facts)
+            if hard['status'] == 'unmet':
+                excluded.append({'id': entry['id'], 'reason': 'prerequisites', 'source': hard['source'],
+                                 'unmet': hard['unmet']})
                 continue
             matched.append(json.loads(json.dumps(entry)))
-        return matched
+        return {'matched': matched, 'excluded': excluded}
 
     def compact_summaries(self, entries=None, *, limit=None):
         """Compact prompt-facing summaries with case-ref ids (not full bodies)."""
@@ -245,6 +331,8 @@ class StrategyStore:
                 'id': entry['id'], 'version': entry['version'], 'name': entry['name'],
                 'summary': entry['summary'], **({'rule': entry['rule']} if entry.get('rule') else {}),
                 **({'sequence': entry['sequence'], 'certainty': 'provisional'} if entry.get('sequence') else {}),
+                **({'humanTradeoffs': [tradeoff_text(t) for t in entry['tradeoffs'][-SHOWN_TRADEOFFS:][::-1]]}
+                   if entry.get('tradeoffs') else {}),
                 'expectedBenefit': entry['expectedBenefit'],
                 'detectorRef': entry.get('detectorRef'),
                 'caseRefs': [{'id': r['id'], 'tag': r['tag']} for r in entry['caseRefs']],

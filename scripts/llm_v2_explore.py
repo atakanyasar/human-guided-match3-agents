@@ -49,7 +49,7 @@ NOVELTY_DECISIONS = ('no-change', 'case-only', 'new-condition', 'new-strategy', 
 KIND_NOVELTY = {'keep': 'no-change', 'link': 'case-only', 'refine': 'new-condition',
                 'propose-strategy': 'new-strategy', 'propose-detector': 'new-tool'}
 BEHAVIORAL_FIELDS = ('summary', 'rule', 'sequence', 'verifier', 'applicability', 'name', 'expectedBenefit',
-                     'detectorRef')
+                     'detectorRef', 'prerequisites')
 # Parts of a lesson that can be new even when its wording overlaps an existing strategy.
 NOVEL_PARTS = ('trigger', 'condition', 'opportunity', 'blocker', 'preparation', 'continuation', 'payoff')
 

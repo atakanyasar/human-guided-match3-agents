@@ -93,6 +93,20 @@ class Metrics(unittest.TestCase):
         board.chains[0][0], board.grass[1][1] = 2, 2
         self.assertEqual((goal(board, 'chain')['hits'], goal(board, 'grass')['hits']), (1, 2))
 
+    def test_old_boards_without_floor_or_cabinet_fields_keep_their_overlay(self):
+        board = Board(ivy=1)
+        board.uses_ivy, board.grass[0][0] = True, 1
+        for field in ('overlay_goal', 'floor_goal', 'cabinets', 'item_goal'):
+            self.assertFalse(hasattr(board, field))
+        self.assertEqual(goal(board, 'ivy')['hits'], 1)
+
+    def test_named_floor_and_cabinet_fields_are_read_when_present(self):
+        board = Board(ice=1, chalice=3).put('cabinet', 2, 2, layers=3).put('cabinet', 2, 3, layers=3)
+        board.floor_goal, board.grass[0][0] = 'ice', 2
+        board.cabinets = {'a': [[2, 2], [2, 3]]}
+        self.assertEqual(goal(board, 'ice')['hits'], 2)
+        self.assertEqual(goal(board, 'chalice'), {'type': 'chalice', 'remaining': 3, 'hits': 3, 'perMove': 0.6})
+
     def test_owl_credit_per_hit_on_a_visible_birdhouse(self):
         board = Board(owl=3).put('birdhouse', 0, 0)
         self.assertEqual(goal(board, 'owl')['hits'], 3)

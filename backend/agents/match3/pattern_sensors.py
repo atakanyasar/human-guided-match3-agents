@@ -29,9 +29,10 @@ def rocket_activation_options(env,kind,position,*,grouped_targets=False):
             if env.covered(y,x):continue
             obstacle=env.obstacle_kind(y,x)
             if env.obstacles[y][x] or env.chains[y][x] or env.grass[y][x]:obstacles.append([y,x])
-            if ((env.obstacles[y][x] and (obstacle in active or obstacle=='birdhouse' and 'owl' in active))
+            if ((env.obstacles[y][x] and (obstacle in active or obstacle=='birdhouse' and 'owl' in active
+                                          or env.item_goal(obstacle) in active))
                     or env.chains[y][x] and 'chain' in active
-                    or env.grass[y][x] and ('grass' in active or 'ivy' in active)):goals.append([y,x])
+                    or env.grass[y][x] and ('grass' in active or 'ivy' in active or env.overlay_goal in active)):goals.append([y,x])
         from .goal_targets import distinct_targets, obstacle_identity
         # Additive: distinct obstacle identities (a grouped column counts once),
         # reported in both modes so routes compare the same unit.
@@ -63,9 +64,10 @@ def creation_opportunities(env):
                 r,c=divmod(j,env.size)
                 if env.covered(r,c):continue
                 obstacle=env.obstacle_kind(r,c)
-                if ((env.obstacles[r][c] and (obstacle in active or obstacle=='birdhouse' and 'owl' in active))
+                if ((env.obstacles[r][c] and (obstacle in active or obstacle=='birdhouse' and 'owl' in active
+                                              or env.item_goal(obstacle) in active))
                         or env.chains[r][c] and 'chain' in active
-                        or env.grass[r][c] and ('ivy' in active or 'grass' in active)):targets.append([r,c])
+                        or env.grass[r][c] and ('ivy' in active or 'grass' in active or env.overlay_goal in active)):targets.append([r,c])
             component={i}
             while True:
                 expanded=component | {j for _,cells in groups if component.intersection(cells) for j in cells}
@@ -124,7 +126,8 @@ def context(environment,action):
         waves+=1
         made=env.creations(groups,preferred if waves==1 else [])
         matched={i for _,cells in groups for i in cells}
-        affected=matched|set(forced);blasted=set(initial_blast);initial_blast=set()
+        affected=matched|set(forced);blasted=set(initial_blast)
+        events=[set(initial_blast)] if initial_blast else [];initial_blast=set()
         queue=sorted(affected);triggered=set(consumed);consumed=set()
         for i in queue:
             r,c=divmod(i,env.size)
@@ -133,7 +136,7 @@ def context(environment,action):
             if not kind or i in triggered:continue
             if kind not in deterministic:return unsupported('Chained activation uses a random or color-dependent effect.')
             triggered.add(i);made.pop(i,None)
-            blast=env.effect(kind,i);blasted.update(blast)
+            blast=env.effect(kind,i);blasted.update(blast);events.append(set(blast))
             for j in sorted(blast):
                 if j not in affected:affected.add(j);queue.append(j)
         hits=set();ivy=set()
@@ -156,12 +159,16 @@ def context(environment,action):
             if env.chains[r][c]:
                 if i in blasted:env.chains[r][c]=None;env.goal_cleared['chain']+=1
                 continue
-            if not env.uses_ivy and env.grass[r][c] and (i in matched or i in blasted):
+            if not env.uses_ivy and not env.floor_goal and env.grass[r][c] and (i in matched or i in blasted):
                 env.grass[r][c]=max(0,env.grass[r][c]-1) or None
                 if not env.grass[r][c]:env.goal_cleared['grass']+=1
             if i not in made:
                 removed.add(i);env.board[r][c]=env.specials[r][c]=origins[r][c]=None
-        env.damage_wave(hits)
+        if env.floor_goal or env.cabinets:
+            # Floors and cabinets count discrete events: follow the engine's event order.
+            from mechanics.floors import resolve_events
+            resolve_events(env,matched,hits-blasted,events)
+        else:env.damage_wave(hits)
         for r,c in sorted(ivy):env.grass[r][c]=None;env.goal_cleared['ivy']+=1
         for i,kind in made.items():
             r,c=divmod(i,env.size);env.specials[r][c]=kind

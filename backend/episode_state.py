@@ -2,6 +2,7 @@
 from copy import deepcopy
 from match3 import Match3
 from recording import compact_observation
+from level_loader import apply_rules, historical_version
 
 
 def check_observation(env,saved):
@@ -30,12 +31,15 @@ def restore(episode,step,load,seen=None):
             env.moves+=continuation['moveBudgetDelta']
             if env.status=='lost' and env.moves>0:env.status='playing'
         env.special_swap_matches=metadata.get('specialSwapMatches',False)
+        env.rules_version=historical_version(metadata['levelId'],version)
+        if env.level_source is not None:apply_rules(env,version)  # this record's mechanics from its first move
         env.metadata=deepcopy(metadata)
     else:
         env=Match3(metadata['levelId'],directional_swaps=version in ('0.8.0','0.9.0'),
                    stationary_lanterns=version in ('0.8.0','0.9.0','0.10.0','0.11.0'),
                    tile_colors=metadata.get('tileColors',list(range(5))),
-                   special_swap_matches=metadata.get('specialSwapMatches',False))
+                   special_swap_matches=metadata.get('specialSwapMatches',False),
+                   rules_version=historical_version(metadata['levelId'],version))
         env.reset(episode['seed'])
         if env.metadata['version']!=version and not (metadata['levelId']=='royal-kingdom-48' and version=='0.13.2'):raise ValueError('Unsupported saved environment version.')
         from level_loader import read_reference

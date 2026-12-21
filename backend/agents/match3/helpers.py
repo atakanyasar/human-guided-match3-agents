@@ -67,7 +67,8 @@ class Match3Features:
             layers=self._observation['obstacles'][r][c]
             if layers:
                 found.append({'position':p,'type':self._observation['obstacleTypes'][r][c] or 'crate','layers':layers})
-            for key,kind in [('grass','grass'),('chains','chain')]:
+            # A named floor overlay (v0.15+, e.g. 'ice') reports its own type; legacy levels keep 'grass'.
+            for key,kind in [('grass',self._observation.get('overlayType') or 'grass'),('chains','chain')]:
                 layers=self._observation[key][r][c]
                 if layers:found.append({'position':p,'type':kind,'layers':layers})
         return found
@@ -190,6 +191,25 @@ class Match3Features:
                         from mechanics.columns import group_at as column_group
                         hits.add(('column',column_group(self._environment,y,x),0))
                     else:hits.add(('lantern',y,x))
+        env=self._environment
+        if env.floor_goal:
+            # A floor beneath an item is not reached until the item is gone (v0.15+).
+            hits={h for h in hits if h[0]!='grass'}
+            for r,c in cells:
+                if not state['covered'][r][c] and state['grass'][r][c] and not state['obstacles'][r][c] and not state['chains'][r][c]:
+                    hits.add((env.floor_goal,r,c))
+        if env.cabinets:
+            # One hit per DISTINCT contacted cabinet cell per event, capped at the items left
+            # (v0.16+; historical 0.15.0 boards: one per group), credited to the cabinet's goal.
+            from mechanics.cabinets import group_at as cabinet_at, hits_for
+            hits={h for h in hits if h[0]!='cabinet'}
+            touched={}
+            for r,c in cells:
+                for y,x in ([[r,c]] if blast else [[r,c]]+self.neighbors([r,c])):
+                    if state['obstacleTypes'][y][x]=='cabinet' and state['obstacles'][y][x] and not state['covered'][y][x]:
+                        touched.setdefault(cabinet_at(env,y,x),set()).add((y,x))
+            for key,contacted in touched.items():
+                hits.update((env.item_goal('cabinet'),key,k) for k in range(hits_for(env,contacted)))
         features.update(goalHitEstimate=sum(k in active for k,r,c in hits),
                         blockerHitEstimate=len(hits), movesLeft=state['moves'],
                         usesSpecial=bool(blast))
@@ -221,6 +241,9 @@ class Match3Features:
                 if s['obstacleTypes'][r][c] in active:layers+=s['obstacles'][r][c] or 0
                 if 'chain' in active:layers+=s['chains'][r][c] or 0
                 if 'grass' in active:layers+=s['grass'][r][c] or 0
+                if s.get('overlayType') in active:layers+=s['grass'][r][c] or 0
+        if self._environment.item_goal('cabinet') in active:
+            layers+=sum(s['obstacles'][cells[0][0]][cells[0][1]] for cells in (s.get('cabinets') or {}).values())
         return dict(cleared=sum(g['cleared'] for g in s['goals']), remainingLayers=layers,
                     blockers=sum(v or 0 for row in s['obstacles'] for v in row),
                     specials=sum(bool(v) for row in s['specials'] for v in row),
@@ -245,7 +268,9 @@ class Match3Features:
                 if self._observation['covered'][y][x]:continue
                 if ('chain' in active and self._observation['chains'][y][x] or
                     ('grass' in active or 'ivy' in active) and self._observation['grass'][y][x] or
-                    (self._observation['obstacleTypes'][y][x] in active or self._observation['obstacleTypes'][y][x]=='birdhouse' and 'owl' in active) and self._observation['obstacles'][y][x]):
+                    (self._observation['obstacleTypes'][y][x] in active or self._observation['obstacleTypes'][y][x]=='birdhouse' and 'owl' in active) and self._observation['obstacles'][y][x] or
+                    self._observation.get('overlayType') in active and self._observation['grass'][y][x] or
+                    self._environment.item_goal(self._observation['obstacleTypes'][y][x]) in active and self._observation['obstacles'][y][x]):
                     reach.add((y,x))
         if grouped_targets:
             from .goal_targets import distinct_targets
@@ -266,6 +291,7 @@ class Match3Features:
         active={g['type'] for g in s['goals'] if g['cleared']<g['target']}
         kingdom=self._environment.uses_ivy
         contacts={}
+        cabinet_cells={}  # group -> distinct contacted cells (a cabinet is still ONE contact)
         for r,c in f['affectedCells']:
             if s['covered'][r][c]:continue
             points=[[r,c]]
@@ -274,14 +300,29 @@ class Match3Features:
                 direct=(y,x)==(r,c)
                 kind=s['obstacleTypes'][y][x]
                 layers=s['obstacles'][y][x] or 0
-                if layers and (f['usesSpecial'] and direct or not f['usesSpecial'] and kind in ('crate','lantern','birdhouse','column')):
+                if layers and (f['usesSpecial'] and direct or not f['usesSpecial'] and kind in ('crate','lantern','birdhouse','column','cabinet')):
                     if kind=='column':
                         from mechanics.columns import group_at as column_group
                         group=column_group(self._environment,y,x)
                         contacts[(kind,group,0)]=len(self._environment.columns[group])
+                    elif kind=='cabinet':
+                        from mechanics.cabinets import group_at as cabinet_at
+                        key=cabinet_at(self._environment,y,x)
+                        contacts[(kind,key,0)]=layers  # remaining items; adjusted below for multi-cell hits
+                        cabinet_cells.setdefault(key,set()).add((y,x))
                     elif kind!='birdhouse' or 'owl' in active:contacts[(kind,y,x)]=layers
-                if s['grass'][y][x] and (kingdom or direct):contacts[('ivy' if kingdom else 'grass',y,x)]=s['grass'][y][x]
+                floor=s.get('overlayType')
+                if floor and s['grass'][y][x] and direct and not layers and not s['chains'][y][x]:
+                    contacts[(floor,y,x)]=s['grass'][y][x]  # a floor is reached only once the item above is gone
+                elif not floor and s['grass'][y][x] and (kingdom or direct):contacts[('ivy' if kingdom else 'grass',y,x)]=s['grass'][y][x]
                 if direct and f['usesSpecial'] and s['chains'][y][x]:contacts[('chain',y,x)]=1
+        if cabinet_cells:
+            # Several contacted cells hit a cabinet several times in this event (v0.16+): store the
+            # layers left before its LAST hit, so a cabinet these hits empty counts as a finish.
+            from mechanics.cabinets import hits_for
+            for key,cells in cabinet_cells.items():
+                left=contacts[('cabinet',key,0)]
+                contacts[('cabinet',key,0)]=max(1,left-hits_for(self._environment,cells)+1)
         f['obstacleContacts']=len(contacts)
         f['obstacleFinishes']=sum(layers==1 and kind!='birdhouse' for (kind,_,_),layers in contacts.items())
         f['owlReleases']=sum(kind=='birdhouse' for kind,_,_ in contacts)
@@ -386,13 +427,34 @@ class Match3Features:
         means left for goals that only blasts damage. One engine step per possible
         target on private copies; no sampled refills, no follow-up turns.
         ``full=False`` costs one step and leaves the last two out. See tactical.py.
+        A supported result also has ``moveUse`` (``special_use``: combination / activation /
+        none, by the engine's swap rule) and ``chained``: the ``uses`` the move did not set
+        off itself, each fired alone by a blast of the move, never combined.
         """
         from .tactical import measure
+        from .special_use import chained, direct, visible_specials
         action=self._environment.normalize_action(action)
         if action not in self._actions:raise ValueError('Expected a legal action.')
         key=('tactical',bool(full),repr(action))
-        if key not in self._cache:self._cache[key]=measure(self._environment,action,full=full)
+        if key not in self._cache:
+            found=measure(self._environment,action,full=full)
+            if found['supported']:
+                found['moveUse']=direct(visible_specials(self._environment),action)
+                found['chained']=chained(found['moveUse'],found['specials']['uses'])
+            self._cache[key]=found
         return deepcopy(self._cache[key])
+
+    def special_use(self, action):
+        """Additive sensor: whether a legal action combines two specials, fires one alone or none.
+
+        By the engine's own swap rule: only a swap of two specials is a combination; a tap or
+        a swap with a tile fires that one special where it lands. No engine step. Which other
+        specials its blast chains is in ``tactical_evidence``. See special_use.py.
+        """
+        from .special_use import direct, visible_specials
+        action=self._environment.normalize_action(action)
+        if action not in self._actions:raise ValueError('Expected a legal action.')
+        return direct(visible_specials(self._environment),action)
 
     def post_fall_facts(self, action):
         """Additive sensor: goals, obstacles and specials after one legal action's known fall.

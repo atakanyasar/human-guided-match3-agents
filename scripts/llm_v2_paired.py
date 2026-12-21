@@ -237,6 +237,7 @@ def factual_actions(evidence):
         creates = row['detectors']['power_up_creation']['signals'].get('createdSpecials')
         if creates:
             item['creates'] = creates
+        item.update(tools.special_use_view(row))  # combines / fires, as in the gameplay prompt
         if plan['createsRocketNow']:
             item['rocketNow'] = plan['immediateRocketReach']
         if plan['preparesRocket']:
@@ -266,6 +267,7 @@ def neutral_base(env, evidence):
                   'grid': board_grid(env.observe())},
         **tools.pace_view(evidence),  # the same board-level PACE as the gameplay prompt
         'ACTIONS': actions,
+        **tools.special_legend(actions),  # the same SPECIALS legend as the gameplay prompt
         **tools.tactics_view(evidence),
         **tools.detector_glossary(evidence),
         **tools.conditional_legend(actions),

@@ -4,6 +4,7 @@ from match3 import Match3, canonical_action
 from agents.match3.registry import recommend_agent
 from agents.match3.config import validate_parameters, parameter_hash, with_weights
 import evaluation_results
+from level_loader import historical_version
 
 
 def inspect(body):
@@ -19,7 +20,9 @@ def inspect_episode(row,body):
     if row.get('status') not in ('won','lost'):raise ValueError('Only completed episodes can be replayed.')
     if type(step) is not int or not 0<=step<=len(actions):raise ValueError('Invalid step.')
     if not isinstance(branch,list) or len(branch)>100:raise ValueError('Invalid scenario branch.')
-    env=Match3(row['level'],directional_swaps=row['environment']['version'] in ('0.8.0','0.9.0'),stationary_lanterns=row['environment']['version'] in ('0.8.0','0.9.0','0.10.0','0.11.0'));env.reset(row['seed'])
+    version=row['environment']['version']
+    env=Match3(row['level'],directional_swaps=version in ('0.8.0','0.9.0'),stationary_lanterns=version in ('0.8.0','0.9.0','0.10.0','0.11.0'),
+               rules_version=historical_version(row['level'],version));env.reset(row['seed'])
     if env.metadata['version']!=row['environment']['version']:raise ValueError('Environment version differs from this run.')
     env.moves=row['moveLimit']
     for action in actions[:step]:

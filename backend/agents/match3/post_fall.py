@@ -33,7 +33,7 @@ def _obstacles(env, active):
     """``{type: {'goal', 'cells': [[row, column, layers]]}}`` of every visible obstacle and cover."""
     out = {}
     for (kind, r, c), layers in sorted(goal_effects._layers(env).items()):
-        goal = kind in active or kind == 'birdhouse' and 'owl' in active
+        goal = kind in active or kind == 'birdhouse' and 'owl' in active or env.item_goal(kind) in active
         out.setdefault(kind, {'goal': goal, 'cells': []})['cells'].append([r, c, layers])
     return out
 

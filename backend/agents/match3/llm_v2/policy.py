@@ -33,6 +33,7 @@ import random
 import time
 from pathlib import Path
 
+from .. import special_use
 from ..helpers import HELPER_API_VERSION
 from ..config import load_parameters as _load_parameters, parameter_hash
 from ..llm_common.model import ClaudeModel, ModelError  # version-neutral runtime adapter
@@ -41,7 +42,13 @@ from . import activated, claims, overlays, tools, detectors, verifiers
 from . import prompt as prompt_module
 from . import memory as memory_module
 
-POLICY_ID = 'llm-strategy-v2.18'
+# v2.19: hard strategy prerequisites on engine facts (prerequisites.py).
+# v2.20: combination vs. activation vs. chain as engine facts (special_use.py) in RULES, ACTIONS, TACTICS
+# and details; explanations that call a non-combination a combo are refused like unproven goal claims.
+# v2.21: every opportunity the facts show (special, disco, combo, blocker removed) is weighed on the same horizon;
+# smaller certain credit wins only for a named stronger move or urgency; strategies show their human trade-offs
+# (humanTradeoffs), hidden from decisions blind to their case.
+POLICY_ID = 'llm-strategy-v2.21'
 # Hand-written examples that seeded the stores. They stay in the files (learned
 # memories and old runs reference them) but are not offered to the model.
 SEED_CASE_SOURCES = ('strategy-doc',)
@@ -58,8 +65,10 @@ DESCRIPTION = ('LLM weighs named conditional strategies against read-only, '
 
 RULES_DIGEST = (
     'Match-3. Match 3+ to clear tiles; 4-line makes a rocket, 2x2 a propeller, '
-    'T/L a TNT, 5-line a disco ball. Specials are colourless. Swapping/tapping a '
-    'special activates it; swapping two specials combines them. '
+    'T/L a TNT, 5-line a disco ball. Specials are colourless. Tapping a special, or '
+    'swapping it with a tile, fires that special alone where it lands; only swapping '
+    'two specials with each other combines them into one combined effect. A special '
+    'that a blast reaches fires alone afterwards: a chain, not a combination. '
     'A direct blast damages obstacles on covered cells; matches damage '
     'adjacent obstacles. Finish obstacle layers to score obstacle goals. Visible '
     'gravity (tiles falling into cleared cells) is known; the colours that refill '
@@ -288,6 +297,10 @@ def strategy_context(evidence, strategy_store, case_store, parameters, *, exclud
     t = parameters['thresholds']
     skip = set(exclude_strategies)
     applicable = [s for s in strategy_store.applicable(evidence) if s['id'] not in skip]
+    hidden = set(exclude_ids)
+    for strategy in applicable:  # copies: a blind decision never sees the trade-off of an excluded case
+        if strategy.get('tradeoffs'):
+            strategy['tradeoffs'] = [t for t in strategy['tradeoffs'] if t['caseId'] not in hidden]
     checks = {s['id']: verifiers.strategy_view(evidence, s) for s in applicable}
     origins = {s['id']: strategy_origin(s, case_store, exclude_ids) for s in applicable}
 
@@ -467,7 +480,10 @@ def run_decision(evidence, strategies, offered_case_ids, case_store, strategy_id
             continue
         if request is None:
             index = parsed['actionId']
-            verification = claims.verify(parsed, tools.goal_effect(evidence, index), evidence['board']['activeGoals'])
+            named = {c['actionId'] for c in parsed['strategyChecks'] if type(c.get('actionId')) is int} - {index}
+            verification = claims.verify(parsed, tools.goal_effect(evidence, index), evidence['board']['activeGoals'],
+                                         special=tools.special_use_fact(evidence, index),
+                                         special_kinds={i: evidence['rows'][i]['specialUse'] for i in named})
             if verification['status'] == 'rejected' and left > 0:
                 corrections.append({'round': round_index, 'actionId': index, 'rationale': parsed['rationale'],
                                     'expectation': parsed['expectation'], 'claims': verification['claims'],
@@ -479,8 +495,11 @@ def run_decision(evidence, strategies, offered_case_ids, case_store, strategy_id
                              'claimCheck': {'rejectedActionId': index, 'claims': verification['claims'],
                                             'issues': verification['issues'],
                                             'measured': verification['goalSummary']['text'],
+                                            'specials': special_use.describe(
+                                                verification['specialUse'], verification['specialUse']['chained']),
                                             'instruction': 'Your last answer was not accepted. Correct its goal '
-                                                           'claims and text, or choose another action.'}}
+                                                           'claims, what it says about combining specials, and its '
+                                                           'text, or choose another action.'}}
                 trace.append({'round': round_index + 1, 'kind': 'claim-correction', 'rejectedActionId': index,
                               'servedActions': [d['actionId'] for d in extra], 'servedCases': []})
                 continue
@@ -548,7 +567,14 @@ def build_prompt(environment, parameters=None, *, model_config=None, blind=False
     return {'evidence': evidence, 'strategies': summaries, 'caseRefIds': offered, 'overlay': overlay,
             'prompt': text, 'strategyStore': strategy_store, 'caseStore': case_store,
             'stateFingerprint': key, 'boardFingerprint': board_fp, 'blind': blind,
-            'excludedCaseIds': sorted(exclude), 'excludedStrategies': derived, 'toolMs': tool_ms}
+            'excludedCaseIds': sorted(exclude), 'excludedStrategies': derived, 'toolMs': tool_ms,
+            'strategyGate': strategy_gate(evidence, strategy_store)}
+
+
+def strategy_gate(evidence, strategy_store):
+    """Engine facts and the strategies held back by unmet hard prerequisites (for logs and audits)."""
+    held = [e for e in strategy_store.gate(evidence)['excluded'] if e['reason'] == 'prerequisites']
+    return {'facts': evidence.get('facts'), 'heldByPrerequisites': held}
 
 
 def decide(environment, parameters=None, *, model=None, model_config=None, record=True, blind=False,
@@ -622,6 +648,7 @@ def decide(environment, parameters=None, *, model=None, model_config=None, recor
         'candidateCount': len(evidence['candidateOrder']),
         'reachableActionCount': len(evidence['rows']),
         'strategiesOffered': [s['id'] for s in summaries],
+        'strategyGate': built['strategyGate'],
         'caseRefsAvailable': built['caseRefIds'],
         'caseRefsFetched': loop['caseRefsFetched'],
         'actionDetailsFetched': loop['actionDetailsFetched'],

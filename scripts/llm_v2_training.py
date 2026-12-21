@@ -69,10 +69,10 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from match3 import Match3, canonical_action  # noqa: E402
 from agents.match3.helpers import Match3Features  # noqa: E402
 from agents.match3.llm_v2 import claims, detectors as detector_surface, policy, tools, plugins  # noqa: E402
-from agents.match3.llm_v2 import overlays, prompt as prompt_module, verifiers  # noqa: E402
+from agents.match3.llm_v2 import overlays, prerequisites, prompt as prompt_module, verifiers  # noqa: E402
 from agents.match3.llm_v2 import cases as cases_module  # noqa: E402
 from agents.match3.llm_v2 import memory as memory_module  # noqa: E402
-from agents.match3.llm_v2.strategies import StrategyStore, CASE_TAGS, clean_sequence  # noqa: E402
+from agents.match3.llm_v2.strategies import StrategyStore, CASE_TAGS, clean_sequence, clean_tradeoff  # noqa: E402
 from agents.match3.llm_common import detector_codegen as codegen  # noqa: E402  (version-neutral authoring)
 from agents.match3.llm_common.model import ClaudeModel, ModelError, DEFAULT_MODEL  # noqa: E402
 import llm_v2_paired as paired  # noqa: E402
@@ -878,6 +878,10 @@ def _validate_review(choice, strategy_ids):
             out['proposal'][key] = {**inputs, **{
                 str(k)[:40]: (v[:600] if isinstance(v, str) else [str(i)[:200] for i in v][:8])
                 for k, v in list(value.items())[:8]}}
+    # Optional human trade-off (what the human gave up, and for what); stored only for human cases (stage_edit).
+    tradeoff = clean_tradeoff(proposal.get('tradeoff'))
+    if tradeoff:
+        out['proposal']['tradeoff'] = tradeoff
     # Optional grounding (overlooked alternative, trigger, near-negative); older replies omit it.
     grounding = proposal.get('grounding')
     if isinstance(grounding, dict):
@@ -1262,7 +1266,10 @@ def stage_edit(action, proposed_case, final, derived, case_store, strategy_store
     Strategy Generator's structured ``rule`` and ``verifier`` when the proposal
     carries them, and the provenance (human or self-play) of the reviewed case. A
     new strategy with a verifier gets no applicability filter from its one case:
-    the verifier tests its trigger on every board. Each strategy
+    the verifier tests its trigger on every board. A human case's ``tradeoff``
+    (opportunity, actual competing gain, judgement) is stored on link, refine and
+    new strategies and survives later refines; a refine keeps only the prerequisites
+    that the earlier rule and the new case share. Each strategy
     change is a new version retaining the full previous version. Raises
     ``ValueError`` on conflicts or unresolved case refs.
     """
@@ -1276,21 +1283,30 @@ def stage_edit(action, proposed_case, final, derived, case_store, strategy_store
     rule = proposal.get('rule') if own_text else None
     verifier = verifiers.known(proposal.get('verifier')) if own_text else None
     sequence = clean_sequence(proposal.get('sequence')) if own_text and rule else None  # provisional plan order
+    # Hard prerequisites travel with the rule text they belong to; only known engine facts are stored.
+    hard = prerequisites.clean(proposal.get('prerequisites'), known_only=True) if own_text and rule else None
+    if action == 'refine' and hard is not None:  # a refinement widens the trigger: keep only shared conditions
+        hard = prerequisites.refined(strategy_store.get(strategy), hard)
+    # A human trade-off (what the player gave up, and for what) is evidence like a case ref: kept on every edit.
+    tradeoff = clean_tradeoff(proposal.get('tradeoff')) if origin.get('origin') == 'human' else None
+    tradeoffs = [{**tradeoff, 'caseId': case_id,
+                  'provenance': {k: origin[k] for k in ('source', 'episode', 'step', 'level', 'log') if k in origin}}] \
+        if tradeoff else []
     if verifier and proposal.get('verifierAtCase'):
         origin['mechanicsAtCase'] = {'verifier': verifier, 'status': proposal['verifierAtCase']['status']}
     rationale = rationale or f'{action}: reviewed case {case_id} ({final["verdict"]}). {final["decisionImpact"]}'
     if action == 'link':
         strategy_store.revise(strategy, rationale=rationale[:600], date=date,
-                              add_case_refs=[{'id': case_id, 'tag': tag}])
+                              add_case_refs=[{'id': case_id, 'tag': tag}], add_tradeoffs=tradeoffs)
     elif action == 'refine':
         current = strategy_store.get(strategy)['applicability']
         merged = {'goalTypes': sorted(set(current.get('goalTypes', [])) | set(derived['applicability']['goalTypes'])),
                   'signals': sorted(set(current.get('signals', [])) | set(derived['applicability']['signals']))}
         strategy_store.revise(strategy, rationale=rationale[:600], date=date, applicability=merged,
                               summary=proposal.get('revisedSummary'), rule=rule, verifier=verifier, provenance=origin,
-                              sequence=sequence,
+                              sequence=sequence, prerequisites=hard,
                               expected_benefit=rule['benefit'] if rule else None,
-                              add_case_refs=[{'id': case_id, 'tag': tag}])
+                              add_case_refs=[{'id': case_id, 'tag': tag}], add_tradeoffs=tradeoffs)
     elif action == 'propose-strategy':
         summary = proposal.get('revisedSummary') or proposal.get('summary') or final['applicability']
         benefit = rule['benefit'] if rule else final['decisionImpact'][:300]
@@ -1299,9 +1315,11 @@ def stage_edit(action, proposed_case, final, derived, case_store, strategy_store
                  'name': name or proposal.get('strategyName') or strategy.replace('_', ' '),
                  'summary': summary, **({'rule': rule} if rule else {}),
                  **({'sequence': sequence} if sequence else {}),
+                 **({'prerequisites': hard} if hard is not None else {}),
                  **({'verifier': verifier} if verifier else {}), 'applicability': applicability,
                  'expectedBenefit': benefit, 'detectorRef': None, 'provenance': origin,
                  'caseRefs': [{'id': case_id, 'tag': 'supporting', 'addedInVersion': 1}],
+                 **({'tradeoffs': tradeoffs} if tradeoffs else {}),
                  'changeLog': [{'version': 1, 'date': date, 'rationale': rationale[:600],
                                 'applicability': applicability,
                                 'expectedBenefit': benefit, 'detectorRef': None}]}

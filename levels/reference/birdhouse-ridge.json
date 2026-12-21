@@ -1,0 +1,127 @@
+{
+  "schemaVersion": 1,
+  "id": "birdhouse-ridge",
+  "width": 8,
+  "height": 8,
+  "moves": 20,
+  "tileColors": [0, 1, 2, 4],
+  "goals": {
+    "crate": 15,
+    "vase": 9,
+    "owl": 8
+  },
+  "layoutRows": [
+    ".....DHH",
+    ".....DDH",
+    "VVV.DDCD",
+    "VVV.DCDD",
+    "VVV.CDDD",
+    "BRBGBRRG",
+    "YBBRYGBR",
+    "BRYGBBYB"
+  ],
+  "legend": {
+    "V": "vase",
+    "H": "birdhouse (persistent; every hit releases one owl)",
+    "C": "two-layer crate",
+    "D": "one-layer crate",
+    ".": "absent",
+    "R": "red",
+    "Y": "yellow",
+    "G": "green",
+    "B": "blue"
+  },
+  "cells": [
+    {"position": [0, 0], "playable": false},
+    {"position": [0, 1], "playable": false},
+    {"position": [0, 2], "playable": false},
+    {"position": [0, 3], "playable": false},
+    {"position": [0, 4], "playable": false},
+    {"position": [0, 5], "item": "crate", "layers": 1},
+    {"position": [0, 6], "item": "birdhouse"},
+    {"position": [0, 7], "item": "birdhouse"},
+
+    {"position": [1, 0], "playable": false},
+    {"position": [1, 1], "playable": false},
+    {"position": [1, 2], "playable": false},
+    {"position": [1, 3], "playable": false},
+    {"position": [1, 4], "playable": false},
+    {"position": [1, 5], "item": "crate", "layers": 1},
+    {"position": [1, 6], "item": "crate", "layers": 1},
+    {"position": [1, 7], "item": "birdhouse"},
+
+    {"position": [2, 0], "item": "vase"},
+    {"position": [2, 1], "item": "vase"},
+    {"position": [2, 2], "item": "vase"},
+    {"position": [2, 3], "playable": false},
+    {"position": [2, 4], "item": "crate", "layers": 1},
+    {"position": [2, 5], "item": "crate", "layers": 1},
+    {"position": [2, 6], "item": "crate", "layers": 2},
+    {"position": [2, 7], "item": "crate", "layers": 1},
+
+    {"position": [3, 0], "item": "vase"},
+    {"position": [3, 1], "item": "vase"},
+    {"position": [3, 2], "item": "vase"},
+    {"position": [3, 3], "playable": false},
+    {"position": [3, 4], "item": "crate", "layers": 1},
+    {"position": [3, 5], "item": "crate", "layers": 2},
+    {"position": [3, 6], "item": "crate", "layers": 1},
+    {"position": [3, 7], "item": "crate", "layers": 1},
+
+    {"position": [4, 0], "item": "vase"},
+    {"position": [4, 1], "item": "vase"},
+    {"position": [4, 2], "item": "vase"},
+    {"position": [4, 3], "playable": false},
+    {"position": [4, 4], "item": "crate", "layers": 2},
+    {"position": [4, 5], "item": "crate", "layers": 1},
+    {"position": [4, 6], "item": "crate", "layers": 1},
+    {"position": [4, 7], "item": "crate", "layers": 1},
+
+    {"position": [5, 0], "tile": "blue"},
+    {"position": [5, 1], "tile": "red"},
+    {"position": [5, 2], "tile": "blue"},
+    {"position": [5, 3], "tile": "green"},
+    {"position": [5, 4], "tile": "blue"},
+    {"position": [5, 5], "tile": "red"},
+    {"position": [5, 6], "tile": "red"},
+    {"position": [5, 7], "tile": "green"},
+
+    {"position": [6, 0], "tile": "yellow"},
+    {"position": [6, 1], "tile": "blue"},
+    {"position": [6, 2], "tile": "blue"},
+    {"position": [6, 3], "tile": "red"},
+    {"position": [6, 4], "tile": "yellow"},
+    {"position": [6, 5], "tile": "green"},
+    {"position": [6, 6], "tile": "blue"},
+    {"position": [6, 7], "tile": "red"},
+
+    {"position": [7, 0], "tile": "blue"},
+    {"position": [7, 1], "tile": "red"},
+    {"position": [7, 2], "tile": "yellow"},
+    {"position": [7, 3], "tile": "green"},
+    {"position": [7, 4], "tile": "blue"},
+    {"position": [7, 5], "tile": "blue"},
+    {"position": [7, 6], "tile": "yellow"},
+    {"position": [7, 7], "tile": "blue"}
+  ],
+  "provenance": {
+    "layout": "Original project level. Only abstract ideas are shared with published Match-3 levels (opening from one edge, a separate vase area, a crate barrier before birdhouses); no published layout, dimensions, move count, goals, artwork or tile placement is reproduced. It is also distinct from Owl Corridor."
+  },
+  "limitations": [
+    "The 20-move budget was set from pilots of two heuristic agents (greedy and prior, seeds ridge-001 to ridge-010, 10 games each at 16 and at 20 moves); it is not a calibrated difficulty and wins are not guaranteed for any seed or policy."
+  ],
+  "runtime": {
+    "name": "Birdhouse Ridge",
+    "adaptation": false,
+    "versions": {
+      "current": "0.14.0",
+      "stationary": "0.14.0",
+      "directional": "0.14.0"
+    },
+    "rules": {
+      "current": "Original 8x8 masked board, 20 moves; four tile colors (red, yellow, green, blue). Play starts in the bottom three rows. Break 15 crates (three two-layer, twelve one-layer) and 9 vases, and collect 8 owls. Adjacent matches or direct blasts hit crates, vases and birdhouses. Every hit on a birdhouse releases one owl; birdhouses stay on the board. Vases fall under gravity; crates and birdhouses do not. Visible opening tiles are fixed; refills depend on the seed. Segments refill independently across holes and solid items. Prototype power-ups apply.",
+      "stationary": "Original 8x8 masked board, 20 moves; four tile colors (red, yellow, green, blue). Play starts in the bottom three rows. Break 15 crates (three two-layer, twelve one-layer) and 9 vases, and collect 8 owls. Adjacent matches or direct blasts hit crates, vases and birdhouses. Every hit on a birdhouse releases one owl; birdhouses stay on the board. Vases fall under gravity; crates and birdhouses do not. Visible opening tiles are fixed; refills depend on the seed. Segments refill independently across holes and solid items. Prototype power-ups apply.",
+      "directional": "Original 8x8 masked board, 20 moves; four tile colors (red, yellow, green, blue). Play starts in the bottom three rows. Break 15 crates (three two-layer, twelve one-layer) and 9 vases, and collect 8 owls. Adjacent matches or direct blasts hit crates, vases and birdhouses. Every hit on a birdhouse releases one owl; birdhouses stay on the board. Vases fall under gravity; crates and birdhouses do not. Visible opening tiles are fixed; refills depend on the seed. Segments refill independently across holes and solid items. Prototype power-ups apply."
+    }
+  }
+}

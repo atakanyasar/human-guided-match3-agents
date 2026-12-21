@@ -19,6 +19,15 @@ structured claims and does not replace them.
 from the engine measurement alone, never from the model's text, and is stored
 next to the rationale (which explains the preference).
 
+Combinations (v2.20). Only a swap of two specials combines them (``special_use``).
+A confident present-tense statement that a move combines specials ("combines the
+rocket and propeller", "fires the bomb+propeller combo") about a move whose engine
+``kind`` is not ``combination`` is a ``special-use-misstated`` issue. This is checked
+in the rationale and expectation (the chosen action) and in each ``strategyChecks``
+evidence (the action it names). A tap or a swap with a tile fires one special alone;
+specials its blast reaches are chained, not combined. Hedged, negated or future
+statements, and statements that name another action, are not checked.
+
 Claims explain a move; they do not make it legal or illegal. ``trusted_choice``
 therefore keeps the selected action of a choice whose claims stay wrong, and
 replaces only its explanation by engine evidence (``explanationSource``). What the
@@ -26,6 +35,8 @@ model wrote moves to ``discardedExplanation``: for review, never to be trusted.
 Pure functions: no engine, model or memory access.
 """
 import re
+
+from .. import special_use
 
 SCOPES = ('firstWave', 'knownCascade', 'later')
 RELATIONS = ('exactly', 'atLeast', 'possible')
@@ -88,6 +99,78 @@ def _statements(text, goal):
     return out
 
 
+SPECIAL_ISSUE = 'special-use-misstated'
+_SPECIAL_WORD = (r'(?:specials?|power-?ups?|rockets?(?:-[hv])?|propellers?|bombs?|tnts?|disco(?:\s+balls?)?|'
+                 r'(?:colou?r|light)[ -]?balls?|balls?)')
+# "combines the rocket and propeller", "combining two propellers", "combines them".
+_COMBINES = re.compile(r'\bcombin(?:es|ing)\b(?=.*\b' + _SPECIAL_WORD + r'\b|\s+(?:them|both|the\s+pair|the\s+two)\b)',
+                       re.I)
+# "fires the bomb+propeller combo", "plays this combination": the move itself doing it.
+_COMBO_NOUN = re.compile(r'\b(?:combos?|combinations?)\b', re.I)
+_DOES = re.compile(r'\b(?:fir(?:e|es|ing)|trigger(?:s|ing)?|play(?:s|ing)?|mak(?:e|es|ing)|spend(?:s|ing)?|'
+                   r'us(?:e|es|ing)|swap(?:s|ping)?|activat(?:e|es|ing)|sets?\s+off|unleash(?:es|ing)?)\b', re.I)
+# Before the term, a comparison or a relative clause: the statement is about some other move.
+_ELSEWHERE = re.compile(r'\b(?:than|as|over|versus|vs|unlike|instead|rather|alternatives?|other|another|beats?|'
+                        r'beating|compared|whereas|which)\b', re.I)
+_ACTION_REF = re.compile(r'\b(?:action(?:s|Id)?|id)\s*#?\s*(\d+)', re.I)
+_NAMED_AFTER = re.compile(r'\s*\(?\s*(?:action\s*)?#?(\d+)', re.I)  # "the combo 17", "the combo (action 21)"
+
+
+def _about(clause, start, end, action_id):
+    """Whether the term at ``clause[start:end]`` is said of action ``action_id``.
+
+    The last action named before the term is its subject ("Action 8 combines ... versus
+    action 5"); a number right after a noun names the action ("the combo 17"). A
+    comparison or a relative clause before the term points elsewhere.
+    """
+    before = [int(n) for n in _ACTION_REF.findall(clause[:start])]
+    named = _NAMED_AFTER.match(clause, end)
+    if named:
+        return int(named.group(1)) == action_id
+    if before:
+        return before[-1] == action_id
+    return not _ELSEWHERE.search(clause[:start])
+
+
+def _combination_statements(text, action_id):
+    """Clauses of ``text`` that confidently state that action ``action_id`` combines specials."""
+    text = re.sub(r'\[[^\]]*\]|@\s*\d+\s*,\s*\d+', ' ', str(text or ''))  # coordinates contain commas
+    found = []
+    for clause in _CLAUSE.split(text):
+        if _HEDGE.search(clause):
+            continue
+        verb, noun = _COMBINES.search(clause), _COMBO_NOUN.search(clause)
+        if verb and _about(clause, verb.start(), verb.start(), action_id) or \
+                noun and _DOES.search(clause[:noun.start()]) and _about(clause, noun.start(), noun.end(), action_id):
+            found.append(clause.strip())
+    return found
+
+
+def special_issues(choice, action_id, kinds):
+    """``special-use-misstated`` issues of one parsed choice.
+
+    ``kinds`` maps an action id to its ``special_use`` fact (at least ``kind`` and ``specials``);
+    an action id that is missing there is not checked.
+    """
+    issues, expectation = [], choice.get('expectation') or {}
+    texts = [('rationale', action_id, choice.get('rationale'), None),
+             ('expectation', action_id, expectation.get('observable'), None)]
+    texts += [('strategyChecks', c.get('actionId'), c.get('evidence'), c.get('id'))
+              for c in choice.get('strategyChecks') or [] if type(c.get('actionId')) is int]
+    for field, target, text, check_id in texts:
+        fact = kinds.get(target)
+        if not fact or fact['kind'] == special_use.COMBINATION:
+            continue
+        for clause in _combination_statements(text, target):
+            engine = special_use.describe(fact)
+            issues.append({'kind': SPECIAL_ISSUE, 'field': field, 'actionId': target,
+                           **({'checkId': check_id} if check_id else {}), 'statement': clause[:200],
+                           'engine': engine,
+                           'detail': f'The {field} says that action {target} combines specials, but only a swap of '
+                                     f'two specials combines them. {engine}'})
+    return issues
+
+
 def _result(claim, effect, active):
     """``(result, detail)`` of one structured claim against the measured effect."""
     if not isinstance(claim, dict) or claim.get('scope') not in SCOPES or claim.get('relation') not in RELATIONS \
@@ -140,13 +223,16 @@ def goal_summary(effect, active_goals):
     return {'text': '. '.join(parts) + '.', **out}
 
 
-def verify(choice, effect, active_goals):
-    """Check ``goalClaims`` and plain-text goal statements of one parsed choice.
+def verify(choice, effect, active_goals, special=None, special_kinds=None):
+    """Check ``goalClaims``, plain-text goal statements and combination statements of one parsed choice.
 
     Returns ``{'status': 'verified' | 'uncertain' | 'no-claims' | 'rejected',
-    'claims', 'issues', 'goalSummary', 'evidence'}``. ``rejected`` means that the
-    explanation cannot be trusted; it says nothing about the legality of the
-    action. ``goalSummary`` is the statement to display.
+    'claims', 'issues', 'goalSummary', 'evidence'}``, plus ``specialUse`` when given.
+    ``rejected`` means that the explanation cannot be trusted; it says nothing about
+    the legality of the action. ``goalSummary`` is the statement to display.
+    ``special``: the chosen action's ``special_use`` fact (with ``chained``);
+    ``special_kinds``: facts of other actions named by ``strategyChecks``. Without
+    them combination statements are not checked (older callers).
     """
     raw = choice.get('goalClaims')
     raw = [] if raw is None else raw if isinstance(raw, list) else [raw]
@@ -176,15 +262,29 @@ def verify(choice, effect, active_goals):
                 elif number is not None and number not in proven:
                     issues.append({'kind': 'text-differs', 'goal': goal, 'detail':
                                    f'The {field} says {number} {goal}, but the proven claims state {sorted(proven)}.'})
+    if special is not None:
+        index = choice.get('actionId')
+        issues += special_issues(choice, index, {**(special_kinds or {}), index: special})
     results = {c['result'] for c in claims}
     status = 'rejected' if issues else 'no-claims' if not claims else \
         'verified' if results == {'verified'} else 'uncertain'
     return {'status': status, 'claims': claims, 'issues': issues, 'goalSummary': goal_summary(effect, active),
-            'evidence': effect}
+            'evidence': effect, **({'specialUse': special} if special is not None else {})}
 
 
-def engine_rationale(summary):
-    """Deterministic replacement text: every active goal as exact, minimum or unknown."""
+WITHHELD_BECAUSE = {
+    'goal-claims-not-proven': 'its goal claims were not proven',
+    'special-use-misstated': 'it misstated how the move uses specials',
+    'goal-claims-and-special-use-not-proven': 'its goal claims were not proven and it misstated how the move uses '
+                                              'specials',
+}
+
+
+def engine_rationale(summary, special=None, reason='goal-claims-not-proven'):
+    """Deterministic replacement text: every active goal as exact, minimum or unknown.
+
+    With ``special`` (a ``special_use`` fact) that spends a special, how it does so is added.
+    """
     parts = []
     for scope, label in (('firstWave', 'First wave'), ('knownCascade', 'After visible tiles fall')):
         certainty, delta = summary[scope]['certainty'], summary[scope]['goalDelta']
@@ -194,8 +294,17 @@ def engine_rationale(summary):
         counts = ', '.join(f'{count} {goal}' for goal, count in delta.items()) or '0 goals'
         parts.append(f'{label}: exactly {counts}.' if certainty == 'exact' else
                      f'{label}: at least {counts} (a minimum; the exact total is unknown).')
-    return ('Engine evidence only; the explanation of the model was withheld because its goal claims were not '
-            'proven. ' + ' '.join(parts))
+    if special and (special['kind'] != special_use.NONE or special.get('chained')):
+        parts.append(special_use.describe(special, special.get('chained')))
+    return (f'Engine evidence only; the explanation of the model was withheld because {WITHHELD_BECAUSE[reason]}. '
+            + ' '.join(parts))
+
+
+def _reason(issues):
+    special = any(i['kind'] == SPECIAL_ISSUE for i in issues)
+    goals = any(i['kind'] != SPECIAL_ISSUE for i in issues)
+    return 'goal-claims-and-special-use-not-proven' if special and goals else \
+        'special-use-misstated' if special else 'goal-claims-not-proven'
 
 
 def trusted_choice(choice, verification):
@@ -204,18 +313,35 @@ def trusted_choice(choice, verification):
     The selected action is never changed. With a ``rejected`` verification the
     rationale becomes ``engine_rationale``, the expectation is dropped and only the
     individually valid claims stay; the originals move to ``discardedExplanation``.
+    When the only issues are combination statements in ``strategyChecks``, the
+    rationale stays and only those checks' evidence is replaced by the engine fact.
     """
     if verification['status'] != 'rejected':
         return {**choice, 'explanationSource': MODEL, 'discardedExplanation': None}
-    return {**choice, 'rationale': engine_rationale(verification['goalSummary']), 'expectation': None,
+    issues = verification['issues']
+    special = verification.get('specialUse')
+    out, discarded = dict(choice), {
+        'reason': _reason(issues),
+        'note': 'Written by the model and refused by the engine check. Evidence of a mistake, not a fact.',
+        'issues': issues}
+    in_checks = [i for i in issues if i['kind'] == SPECIAL_ISSUE and i['field'] == 'strategyChecks']
+    wrong_checks = {i['checkId']: i for i in in_checks}
+    if wrong_checks:
+        out['strategyChecks'] = [
+            {**c, 'evidence': f'Withheld by the engine check: it called action {c["actionId"]} a combination. '
+                              + wrong_checks[c['id']]['engine']}
+            if c.get('id') in wrong_checks else c for c in choice.get('strategyChecks') or []]
+        discarded['strategyChecks'] = [c for c in choice.get('strategyChecks') or [] if c.get('id') in wrong_checks]
+    if len(in_checks) == len(issues):  # the rationale, expectation and goal claims passed
+        return {**out, 'explanationSource': MODEL, 'discardedExplanation': discarded}
+    return {**out, 'rationale': engine_rationale(verification['goalSummary'], special, discarded['reason']),
+            'expectation': None,
             'goalClaims': [{k: c[k] for k in ('goal', 'scope', 'relation', 'count')}
                            for c in verification['claims'] if c['result'] in VALID],
             'explanationSource': ENGINE,
             'discardedExplanation': {
-                'reason': 'goal-claims-not-proven',
-                'note': 'Written by the model and refused by the engine check. Evidence of a mistake, not a fact.',
-                'rationale': choice.get('rationale'), 'expectation': choice.get('expectation'),
-                'goalClaims': choice.get('goalClaims'), 'issues': verification['issues']}}
+                **discarded, 'rationale': choice.get('rationale'), 'expectation': choice.get('expectation'),
+                'goalClaims': choice.get('goalClaims')}}
 
 
 def withheld(record):

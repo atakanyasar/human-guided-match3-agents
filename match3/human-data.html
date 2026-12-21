@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Human data · Match-3</title>
+<link rel="stylesheet" href="results.css"><link rel="stylesheet" href="human-data.css"></head>
+<body><main>
+<header><a class="brand" href="/">◈ MATCH-3 <span>RESEARCH LAB</span></a><span class="nav"><a href="/learning.html">Learning history</a> · <a href="/results.html">Evaluation results →</a></span></header>
+<div class="heading"><div><p class="eyebrow">HUMAN DECISIONS / READ-ONLY</p><h1>Human data</h1><p class="subtitle">Every saved human decision state and strategic observation, drawn from the saved observation, with the human reasons and the saved model answers of the opportunity iteration. No replay, no model call.</p></div><button id="refresh" type="button">↻ Refresh</button></div>
+<p id="message" role="status"></p>
+<div class="hd-layout">
+<aside class="panel hd-sidebar" aria-label="Human records">
+<div class="hd-filters">
+<label>Level<select id="f-level"><option value="">All levels</option></select></label>
+<label>Search reasons<input id="f-search" type="search" placeholder="Text in the human reason…" autocomplete="off"></label>
+<label>Dataset tag<select id="f-tag"><option value="">All records</option><option value="case">Dataset case</option><option value="duplicate">Duplicate</option><option value="unmeasured">Unmeasured (state mismatch)</option><option value="excluded">Excluded level</option><option value="not-in-dataset">Not in dataset</option><option value="no-reason">No reason</option><option value="strategic-observation">Strategic observation</option></select></label>
+<label>Model round<select id="f-round"></select></label>
+<label>Model result<select id="f-model"><option value="">Any</option><option value="selected">Selected the human move</option><option value="considered">Considered, not selected</option><option value="missed">Not considered</option><option value="noanswer">No answer / error</option></select></label>
+<label class="hd-check"><input id="f-strong" type="checkbox"> Strong opportunity only</label>
+</div>
+<div class="hd-count"><span id="count"></span><span class="hd-nav"><button id="prev" type="button" aria-label="Previous record">← Prev</button><button id="next" type="button" aria-label="Next record">Next →</button></span></div>
+<ol id="list" class="hd-list"></ol>
+</aside>
+<section class="hd-main" aria-live="polite">
+<div id="empty" class="panel">Select a record.</div>
+<div id="detail" hidden>
+<section class="panel">
+<div class="panel-title"><h2 id="d-title"></h2><span id="d-tags" class="hd-tags"></span></div>
+<dl id="d-meta" class="hd-kv"></dl>
+</section>
+<div class="hd-board-row">
+<section class="panel hd-board-panel">
+<div class="panel-title"><h2>Board before the move</h2><span id="d-moves"></span></div>
+<div id="board-wrap" class="hd-board-wrap"></div>
+<p id="board-note" class="footnote"></p>
+<div class="hd-legend" aria-label="Legend">
+<span><i class="lg lg-human"></i>Human move</span><span><i class="lg lg-model"></i>Model selected</span><span><i class="lg lg-focus"></i>Highlighted candidate</span><span><i class="lg lg-dot"></i>Activation (tap)</span><span><i class="lg lg-hole"></i>Hole</span><span><i class="lg lg-curtain"></i>Covered</span><span><i class="lg lg-ice"></i>Ice / floor under a cell</span><span>Coordinates are zero-based: r = row (top 0), c = column (left 0)</span>
+</div>
+</section>
+<section class="panel hd-goals-panel"><div class="panel-title"><h2>Remaining goals</h2></div><div id="d-goals" class="hd-goals"></div></section>
+</div>
+<section class="panel"><div class="panel-title"><h2>Human reason</h2><span id="d-action"></span></div>
+<h3>Original (exact)</h3><p id="d-original" class="hd-text"></p>
+<div id="d-expanded-wrap"><h3>Expanded rationale</h3><p id="d-expanded" class="hd-text"></p></div>
+<div id="d-strategy-wrap"><h3>Stated strategy</h3><p id="d-strategy" class="hd-text"></p></div>
+<div id="d-reasons-wrap"><h3>Selected reason options</h3><ul id="d-reasons"></ul></div>
+</section>
+<section class="panel" id="model-panel"><div class="panel-title"><h2>Model answer (saved)</h2><span id="m-status"></span></div>
+<p id="m-summary"></p><p id="m-rationale" class="hd-text"></p>
+<h3>Candidates the model considered</h3><p class="footnote">Click a candidate to highlight it on the board. Only candidates saved in the round file are shown.</p>
+<ol id="m-candidates" class="hd-candidates"></ol>
+<details id="m-checks-wrap"><summary>Strategy checks</summary><div class="scroll"><table><thead><tr><th>Strategy</th><th>Fit</th><th>Action</th><th>Over</th><th>Evidence</th></tr></thead><tbody id="m-checks"></tbody></table></div></details>
+</section>
+</div>
+</section>
+</div>
+<footer>Sources: data/episodes, data/strategy_observations, output/human-opportunity-all-cases-20261221.json and the saved round files of output/llm-v2-learning/all-human-opportunity-iteration-20261221 · Read-only.</footer>
+</main><script src="human-data.js"></script></body></html>
