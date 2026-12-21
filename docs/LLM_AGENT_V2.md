@@ -1816,6 +1816,60 @@ model errors. A directory created with another manifest, memory, model config or
 refused. Tests: `tests/test_llm_v2_advisors.py` (scripted models, patched restore, temporary
 directories).
 
+## Experimental advisor flow (`llm-strategy-v2.23`, opt-in)
+
+`backend/agents/match3/llm_v2/advisors_v223.py` keeps the v2.22 roles and models, the advisor
+parsing and fact check, and the Player's decision loop (`policy.run_decision`, retrieval, legality
+and claim checks). It changes only what the roles see. Everything new is read from evidence the
+tools already compute on the visible board: the goal measurement, `rocketPlan`, `specialUse`,
+`immediate_effect` and the cheap `tactical_evidence` (one engine step, no target enumeration). There
+is no new mechanic, no simulation, no refill read and no case-specific rule. v2.22 (`advisors.py`)
+and the default v2.21 are unchanged.
+
+- `MOVE_FACTS` (both advisors and the Player). There is an entry per move, but only when it adds
+  something to ACTIONS. Its parts:
+  - `credit`: `exact`, `atLeast` (a guaranteed minimum, with `afterFallAtLeast`) or `unknown` (a
+    random effect; neither zero nor a gain).
+  - `reach`: cleared cells and obstacle contacts. Its `basis` says whether it is the fixed first
+    wave or one random realization. It is never goal credit.
+  - `rocket` (`now` / `prep`): reach and up to 8 distinct target identities (`cell:r,c` or a
+    grouped obstacle), the timing (made now, or one more move first, with follow-up moves),
+    `shiftable` (a legal one-swap shift exists), `refillDependent` and `visibleFall`. No verdict
+    field (`tools.VERDICT_KEYS`) is shown.
+  - `opportunities`, against the board's `readyPairs`:
+    - `cashes`: the ready pairs the move combines;
+    - `breaks`: pairs it spends, or moves apart after the known fall;
+    - `atRisk`: specials or pairs kept only in some random outcomes;
+    - `chained`: specials its blast sets off;
+    - `creates`: specials made, at their post-fall cell;
+    - `formsPair`: new adjacent specials;
+    - `discoOpens` / `discoBreaks`: XX.XX gaps opened or broken;
+    - `unknown`: not measurable, such as after a random target or a random conversion.
+- `HUMAN_TRADEOFFS` (both advisors and the Player): the `humanTradeoffs` of the offered strategies.
+  These have already been blind-filtered, so the short-term advisor also sees what players gave up.
+- `SUGGESTIONS` (Player; replaces v2.22's `ADVICE`). Each proposed move appears once, in actionId
+  order. Every move gets the same full facts (credit, reach, the measured goal text, plus the
+  random-target distribution and blast-only means when measured). Advisor notes are keyed by
+  horizon. The view has no ranking, agreement flag or count. The Player task tells it to review
+  every suggestion on its own facts in `suggestionReview` before comparing. It also says that the
+  number of advisors or notes naming a move is not evidence, and that any legal action may be
+  chosen. The record keeps `suggestionReview` and `reviewCoverage` (`reviewed`, `suggested`,
+  `missing`).
+
+A v2.22 advisor answer is never reused for v2.23, because the prompt hash differs.
+
+```sh
+python3 scripts/llm_v2_advisor_eval_v223.py --dry-run   # restore, build and blind-check every prompt; no call
+python3 scripts/llm_v2_advisor_eval_v223.py             # the 77 cases (paid), or resume
+python3 scripts/llm_v2_advisor_eval_v223.py --report    # rebuild summary.json / report.md
+```
+
+This is the v2.22 runner switched to the v2.23 flow (`llm_v2_advisor_eval.use_flow`), with the
+same defaults, blinding, metrics, resume and comparison. The output goes to
+`output/llm-v2-learning/advisor-v223-high-20261221/`. The `policyId` in `config.json` stops either
+script from resuming the other's directory. The summary also counts `reviewComplete`, the cases
+where every suggestion was reviewed. Tests: `tests/test_llm_v2_advisors_v223.py`.
+
 ## Operational vs. deferred
 
 **Operational (offline-tested):** snapshot and decision paths; compact context

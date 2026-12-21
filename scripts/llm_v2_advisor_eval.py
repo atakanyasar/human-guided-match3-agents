@@ -78,12 +78,27 @@ CASE_ID = re.compile(r'^h\d{3,4}$')
 ROUND_DIR = re.compile(r'^round-(\d{2})$')
 IDENTITY_KEYS = ('policyId', 'manifestSha256', 'memory', 'memoryFingerprint', 'models', 'parameterHash')
 # The fixed task texts open every prompt and contain no case text; blinding checks search the rest.
-TASK_TEXTS = (advisors.PLAYER_TASK, advisors.ADVISOR_COMMON, advisors.ADVISOR_OUTPUT,
-              *advisors.ROLE_TEXT.values())
+TASK_TEXTS = advisors.TASK_TEXTS
 
 
 class EvalError(RuntimeError):
     pass
+
+
+def use_flow(module, default_out):
+    """Run a later opt-in advisor version through this runner (``llm_v2_advisor_eval_v223.py``).
+
+    ``module`` offers the API of ``advisors`` (POLICY_ID, BASE_POLICY_ID, ROLES, advisor_prompt,
+    decide_case, player_record, FIXED_TEXTS, TASK_TEXTS). Only the calling process is affected; without
+    a call this runner is the v2.22 runner, unchanged.
+    """
+    global advisors, DEFAULT_OUT, MODEL_ROLES, TASK_TEXTS
+    advisors, DEFAULT_OUT = module, Path(default_out)
+    MODEL_ROLES, TASK_TEXTS = (*module.ROLES, 'player'), module.TASK_TEXTS
+
+
+def version_label():
+    return advisors.POLICY_ID.replace('llm-strategy-', '')
 
 
 def utc():
@@ -392,9 +407,9 @@ def run_case(out, ctx, entry, models, *, retry_invalid=False):
 
 def case_line(record):
     if record.get('status') != 'answered':
-        return f'v2.22 {record["case"]} status {record.get("status")} {record.get("error") or ""}'.rstrip()
+        return f'{version_label()} {record["case"]} status {record.get("status")} {record.get("error") or ""}'.rstrip()
     proposed = record.get('advisorProposed') or {}
-    return (f'v2.22 {record["case"]} strong {record["strong"]} considered {record["considered"]} '
+    return (f'{version_label()} {record["case"]} strong {record["strong"]} considered {record["considered"]} '
             f'strict {record.get("consideredStrict")} selected {record["selected"]} short {proposed.get("shortTerm")} long {proposed.get("longTerm")} '
             f'chosenFrom {record.get("chosenFrom")}')
 
@@ -426,6 +441,9 @@ def metrics(records, strong_ids):
             out['chosenFrom'][source] = out['chosenFrom'].get(source, 0) + 1
         costs = [r['costUsd'] for r in records if r.get('costUsd') is not None]
         out['costUsd'] = round(sum(costs), 4) if costs else None
+    coverage = [(r.get('player') or {}).get('reviewCoverage') for r in answered]
+    if any(isinstance(c, dict) for c in coverage):  # v2.23 and later: the Player's suggestionReview
+        out['reviewComplete'] = sum(1 for c in coverage if isinstance(c, dict) and not c.get('missing'))
     return out
 
 
@@ -484,7 +502,7 @@ def report_markdown(summary):
     lines = [f'# {summary["policyId"]} advisor evaluation', '', f'Updated {summary["updatedUtc"]}.', '',
              '| run | ' + ' | '.join(keys) + ' |', '|' + '---|' * (len(keys) + 1)]
     m = summary['metrics']
-    lines.append('| v2.22 (this run) | ' + ' | '.join(
+    lines.append(f'| {version_label()} (this run) | ' + ' | '.join(
         f'{m[k]}/{m["strongTotal"] if k == "strongSelected" else m["total"]}' for k in keys) + ' |')
     for label, item in summary['previous'].items():
         p = item['metrics']
@@ -496,6 +514,8 @@ def report_markdown(summary):
                   f'Chosen action proposed by: {json.dumps(m["chosenFrom"], sort_keys=True)}.',
                   f'Statuses: {json.dumps(m["statuses"], sort_keys=True)}. Cost (USD, reported by the CLI): '
                   f'{m.get("costUsd")}.']
+    if 'reviewComplete' in m:
+        lines += [f'Player reviewed every suggestion in suggestionReview: {m["reviewComplete"]}/{m["answered"]}.']
     for label, item in summary['previous'].items():
         c = item['change']
         lines += ['', f'## Against {label} ({c["paired"]} cases answered in both)', '',
@@ -516,7 +536,8 @@ def report_markdown(summary):
 # --- CLI ----------------------------------------------------------------------------------
 
 def build_parser():
-    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.split('\n\n')[0].replace('llm-strategy-v2.22', advisors.POLICY_ID))
     parser.add_argument('--manifest', type=_abs, default=DEFAULT_MANIFEST)
     parser.add_argument('--progress', type=_abs, default=DEFAULT_PROGRESS,
                         help='Earlier evaluation progress.json: its best memory is used and its rounds compared.')

@@ -194,6 +194,10 @@ experimental **advisor flow `llm-strategy-v2.22`** on the 77 human-opportunity c
 short-term and a long-term advisor each propose candidate moves, and the Player chooses any legal
 action. The default player stays v2.21. See
 [the advisor flow](docs/LLM_AGENT_V2.md#experimental-advisor-flow-llm-strategy-v222-opt-in).
+`python3 scripts/llm_v2_advisor_eval_v223.py` runs the follow-up **`llm-strategy-v2.23`** the same way,
+in its own output directory. It adds engine move facts and human trade-offs for every role, and the
+Player reviews each suggested move once, on its own facts. See
+[v2.23](docs/LLM_AGENT_V2.md#experimental-advisor-flow-llm-strategy-v223-opt-in).
 `/human-data.html` browses every saved human decision state and strategic observation, read-only.
 It draws the saved board directly and shows the human reasons. It marks dataset tags (case,
 duplicate, unmeasured, excluded) and shows the saved model answers of the

@@ -133,6 +133,7 @@ PLAYER_TASK = (
 )
 ROLE_TEXT = {'shortTerm': SHORT_TERM_ROLE, 'longTerm': LONG_TERM_ROLE}
 FIXED_TEXTS = (ADVICE_LEGEND, STRATEGY_NOTE)  # identical in every prompt (blinding checks may skip them)
+TASK_TEXTS = (PLAYER_TASK, ADVISOR_COMMON, ADVISOR_OUTPUT, SHORT_TERM_ROLE, LONG_TERM_ROLE)  # open every prompt
 
 
 def sha_text(text):
@@ -241,18 +242,21 @@ def fact_check(evidence, action_id, text):
     return issues
 
 
-def run_advisor(role, evidence, strategies, strategy_ids, model, *, legal_ids=None):
+def run_advisor(role, evidence, strategies, strategy_ids, model, *, legal_ids=None, prompt_fn=None):
     """One advisor: up to ``ADVISOR_CALLS`` calls; returns its record.
 
     ``answered`` with validated candidates, or ``invalid-output`` after the correction call
     failed too. A ``ModelError`` is re-raised with ``advisorRecord`` (raw texts so far).
+    ``prompt_fn(role, evidence, strategies, notice=...)`` defaults to this version's ``advisor_prompt``
+    (later opt-in versions pass their own; this version's prompts are unchanged).
     """
+    advisor_prompt_fn = prompt_fn or advisor_prompt
     legal = set(range(len(evidence['rows']))) if legal_ids is None else set(legal_ids)
     record = {'role': role, 'modelConfig': model.config(), 'calls': [], 'invalidAnswers': [], 'status': 'calling'}
     notice = None
     started = time.monotonic()
     for index in range(ADVISOR_CALLS):
-        text = advisor_prompt(role, evidence, strategies, notice=notice)
+        text = advisor_prompt_fn(role, evidence, strategies, notice=notice)
         if index == 0:
             record.update(prompt=text, promptSha256=sha_text(text))
         try:
