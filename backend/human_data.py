@@ -78,6 +78,17 @@ def manifest():
     return out
 
 
+def _extra_rounds():
+    root = ITERATION.parent
+    high = root / 'all-human-opportunity-high-20261221'
+    yield from ((10 + int(p.name[-2:]), f'High round {int(p.name[-2:])}', p, False)
+                for p in sorted(high.glob('round-*')) if ROUND_DIR.fullmatch(p.name))
+    for number in (22, 23):
+        path = root / f'advisor-v{number + 200}-high-20261221' / 'cases'
+        if path.is_dir():
+            yield number, f'V2.{number} Opus High', path, True
+
+
 def rounds():
     """Saved iteration rounds: ``[{round, memory, ...summary}]`` and the best round number."""
     final = _read(ITERATION / 'final.json') or _read(ITERATION / 'progress.json') or {}
@@ -92,6 +103,13 @@ def rounds():
                 found.append({'round': number, **{k: summary[k] for k in (
                     'memory', 'strongSelected', 'strongTotal', 'considered', 'selected', 'total', 'answered')
                     if k in summary}})
+    for number, label, path, advisor in _extra_rounds():
+        answers = [d for p in path.glob('h*.json') if isinstance((d := _read(p)), dict)
+                   and d.get('status') == 'answered']
+        found.append(dict(round=number, label=label, answered=len(answers), total=77,
+                          selected=sum(d.get('selected') is True for d in answers),
+                          considered=sum(d.get('considered') is True for d in answers),
+                          strongTotal=19, strongSelected=sum(d.get('strong') is True and d.get('selected') is True for d in answers)))
     best = (final.get('best') or {}).get('round')
     return found, best if any(r['round'] == best for r in found) else (found[0]['round'] if found else None)
 
@@ -100,7 +118,19 @@ def _round_result(number, case_id, *, full=False):
     """The saved answer of one round for one case, or None. ``full`` adds candidates with their actions."""
     if not CASE_ID.match(case_id or '') or type(number) is not int or not 0 <= number <= 99:
         return None
-    data = _read(ITERATION / f'round-{number:02d}' / f'{case_id}.json')
+    extra = next(((path, advisor) for n, _, path, advisor in _extra_rounds() if n == number), None)
+    data = _read((extra[0] if extra else ITERATION / f'round-{number:02d}') / f'{case_id}.json')
+    if isinstance(data, dict) and extra and extra[1]:
+        player = data.get('player') or {}
+        choice = player.get('choice') or {}
+        candidates = list(player.get('consideredActions') or [])
+        for role, advisor in (data.get('advisors') or {}).items():
+            for candidate in advisor.get('candidates') or []:
+                candidates.append({'actionId': candidate.get('actionId'),
+                                   'reason': f"{role}: {candidate.get('reasoning', '')} {candidate.get('uncertainty', '')}",
+                                   'action': candidate.get('action')})
+        data = dict(data, prompt=data.get('playerInitialPrompt'), choice=choice,
+                    chosenAction=choice.get('action'), candidates=candidates)
     if not isinstance(data, dict):
         return None
     out = {'round': number, 'status': _text(data.get('status')), 'error': _text(data.get('error')),
@@ -121,7 +151,7 @@ def _round_result(number, case_id, *, full=False):
     for item in data.get('candidates') or []:
         if isinstance(item, dict) and type(item.get('actionId')) is int:
             candidates.append({'actionId': item['actionId'], 'reason': _text(item.get('reason')),
-                               'action': actions.get(item['actionId']),
+                               'action': _action(item.get('action')) or actions.get(item['actionId']),
                                'chosen': item['actionId'] == chosen_id,
                                'human': item['actionId'] == data.get('humanId')})
     checks = [{k: (_text(c.get(k)) if isinstance(c.get(k), str) else c.get(k) if type(c.get(k)) is int else None)

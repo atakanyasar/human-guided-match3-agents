@@ -1,0 +1,652 @@
+\documentclass[12pt,a4paper,oneside]{report}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage[left=3.5cm,right=2.5cm,top=2.7cm,bottom=2.7cm]{geometry}
+\usepackage{setspace,booktabs,array,tabularx,enumitem,amsmath}
+\usepackage{graphicx}
+\usepackage[section]{placeins}
+\graphicspath{{figures/}}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+\usepackage{listings}
+\onehalfspacing
+\setlength{\belowcaptionskip}{6pt}
+\setlength{\parindent}{1.2em}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{3em}
+\widowpenalty=10000
+\clubpenalty=10000
+\setlist{nosep,leftmargin=*}
+\renewcommand{\contentsname}{TABLE OF CONTENTS}
+\renewcommand{\bibname}{REFERENCES}
+\titleformat{\chapter}[block]{\normalfont\large\bfseries\centering}{\thechapter.}{0.7em}{}
+\titlespacing*{\chapter}{0pt}{0pt}{22pt}
+\titleformat{\section}{\normalfont\normalsize\bfseries}{\thesection.}{0.6em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection.}{0.6em}{}
+\makeatletter
+\renewcommand*{\l@chapter}[2]{\vspace{0.25em}\@dottedtocline{0}{0em}{1.8em}{\bfseries #1}{#2}}
+\makeatother
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\projecttitle}{Human-Guided Evolutionary Heuristic Discovery for Strategy Games}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,columns=fullflexible,frame=single,showstringspaces=false}
+\begin{document}
+\pagenumbering{Alph}
+\begin{titlepage}
+\centering
+\vspace*{1cm}
+{\Large CMPE 492\par}
+\vspace{1.8cm}
+{\Large\bfseries \projecttitle\par}
+\vspace{0.7cm}
+{\large Final Report\par}
+\vspace{1.8cm}
+{\large Atakan Yaşar\par}
+{2020400099\par}
+\vspace{1.5cm}
+{\large Advisor:\par}
+{\large Birkan Yılmaz\par}
+\vfill
+Department of Computer Engineering\\
+Bo\u{g}azi\c{c}i University\\[0.5cm]
+December 2026
+\end{titlepage}
+\pagenumbering{roman}
+{\small\singlespacing\tableofcontents}
+\clearpage
+\pagenumbering{arabic}
+
+\chapter{INTRODUCTION}
+The initial motivation for this project came from reflecting on my own decisions while playing games. Many choices that felt intuitive could be expressed as conditional strategic rules: recognizing a familiar situation, identifying an opportunity or risk, and prioritizing a response. I had acquired these rules through previous games, watching other players, and listening to their explanations of why a move was appropriate. This suggested a research question: could a decision-making system similarly acquire useful strategic rules from examples and explanations, then apply and refine them in new situations?
+
+Making strategic decisions requires identifying relevant aspects of a game state, anticipating opportunities and assigning priorities to available actions. Immediate rewards may be misleading: in Match-3, a move that removes fewer pieces can create a power-up or open access to an otherwise inaccessible objective. Human players can describe these intentions, whereas a state--action pair alone does not explicitly reveal them.
+
+This project investigates whether a large language model (LLM) can extract strategic knowledge from human action rationales and turn it into reusable, inspectable decision knowledge. The goal is to benefit from how players evaluate situations and justify choices, rather than to reproduce every human action. Two representations of that knowledge were studied. The first, developed before the midterm, is executable scoring code: weighted heuristics written with LLM assistance from human explanations and then tuned by search. The second, developed after the midterm, is a versioned \emph{strategy memory}: named, conditional strategies written in natural language, each traceable to the human decisions or self-play positions it came from, which an LLM player consults while choosing moves. In both cases the central question is whether explanations accelerate improvement relative to optimization driven only by game feedback.
+
+Match-3 is the experimental testbed for this broader method, rather than the ultimate application target. Its discrete decisions, repeatable episodes and accessible strategic explanations allow the effect of human guidance to be isolated before considering additional challenges such as timing constraints, resource management and opponent-dependent decisions. Complex strategy games remain the long-term motivation. The experiments establish evidence within the Match-3 testbed.
+
+\section{Broad Impact}
+The broader ambition is to develop an inspectable alternative to opaque decision policies: systems whose strategic rules can be examined, communicated and revised. Representing knowledge as executable conditions or as named, sourced strategies makes it easier to understand why an action is preferred and to identify which part of a policy needs improvement. Inspectable knowledge does not automatically guarantee a faithful explanation, but it provides a concrete representation that people can review and modify.
+
+A second intended impact is faster learning in settings where useful knowledge can be transferred through demonstrations and explanations. Rather than requiring each learner to rediscover every strategy through trial and error, the system incorporates experience communicated by people, then tests and refines that knowledge. Whether such transfer actually reduces learning cost, and whether successive revisions preserve earlier capabilities, remain empirical questions.
+
+An exploratory long-term implication concerns embodied agents, including robots, that construct and revise their own decision rules from experience and external guidance. This possibility is not a consequence established by success in Match-3: perception, physical uncertainty, safety and validation of policy changes would require separate research.
+
+\section{Ethical Considerations}
+Collecting free-form explanations requires attention to privacy and faithful representation of player intent. All demonstrations in this project were recorded by the author; any broader participant study requires informed consent, and dataset release would require removal of identifying text. Explanations are fallible evidence rather than optimal-strategy labels; the project found concrete cases where the recorded human action was not the best available one (Section~\ref{sec:results-lessons}). Viewing agent suggestions can bias participants and must be controlled experimentally. Levels are research adaptations transcribed from screenshots or the author's own designs; no commercial artwork is used and the levels are not presented as exact replicas of commercial games. LLM calls use commercial services; monetary cost is recorded per decision when reported by the provider. LLM assistance in development and writing is disclosed here: the code base and parts of this report were written with the help of an AI coding assistant.
+
+\chapter{PROJECT DEFINITION AND PLANNING}
+\section{Project Definition}
+The project develops a method for converting human strategic explanations into decision knowledge that an agent can apply and improve. Its implementation consists of a headless Match-3 engine with several reusable mechanics, a browser-based demonstration interface, an agent registry with heuristic and LLM agents, a stable sensor API, persistent episode records, a seeded batch evaluator, and a learning pipeline that turns recorded games into versioned strategy memory.
+
+The primary research question is: \emph{Do human action rationales accelerate strategy discovery and iterative improvement compared with optimization using game feedback alone?} A second question isolates the value of language by comparing identical human actions with and without their explanations. A third compares numeric weight optimization with structural changes to strategies. The primary objective is stronger decision-making using human strategic knowledge, not behavioral imitation. Agreement with human choices is a secondary diagnostic and does not by itself establish playing strength.
+
+\section{Project Planning}
+\subsection{Project Time and Resource Estimation}
+Table~\ref{tab:plan} compares the plan stated in the midterm report with what was done. A standard development computer is sufficient for the Python engine, the browser interface and all heuristic evaluations. LLM agents run through the Claude or Codex command-line client. Model identity, effort, call count and timing are recorded for each decision, with monetary cost recorded when the adapter reports it.
+
+\begin{table}[ht]
+\centering\small
+\caption{Midterm plan and actual progress.}\label{tab:plan}
+\begin{tabularx}{\textwidth}{p{2.1cm}Yp{4.3cm}}
+\toprule Stage & Planned deliverable & Status (December 2026) \\\midrule
+Data quality & Rationale consistency; demonstrations across distinct episodes & 151 explained decisions on six levels; four strategic observations \\
+Pilot & 20--30 explained decisions and baseline evaluation & Done \\
+Synthesis & Action-only and rationale-guided candidates & Scoring policies V1--V3.4; two independent strategy-memory ablation experiments \\
+Optimization & Numeric search; bounded code-edit iterations & Done: paired random weight search; post-game strategy-memory learning \\
+Evaluation & Held-out seeds, analysis and final report & Held-out heuristic evaluation; LLM comparisons on multiple levels, including six final paired seeds \\\bottomrule
+\end{tabularx}
+\end{table}
+
+The project expanded the original scoring-policy approach with an LLM player using learned strategy memory (Chapter~\ref{ch:method}). Both tracks were implemented and evaluated. Two independent rationale-ablation experiments were completed, together with a final comparison of the tool-assisted player against the mechanics-only baseline on three levels.
+
+\subsection{Success Criteria}
+Success is assessed through three questions:
+\begin{enumerate}
+\item \textbf{Does the system work reliably?} Human moves and explanations must be saved correctly. Agents must choose legal moves, and results must be reproducible from the same setup. LLM answers must be validated before any move is applied.
+\item \textbf{Do human explanations help?} Agents created with explanations are compared against agents created from the same human moves without explanations, and against agents created without human data. The action-only and action-plus-rationale conditions receive the same synthesis budget and evaluation seeds within each experiment. The gameplay goal is to finish levels in fewer moves without reducing the win rate. Final comparisons use seeds not used to develop the agents.
+\item \textbf{How well does the agent play?} Moves needed to finish, win rate and time per decision are compared across heuristic agents, a mechanics-only LLM player, and the tool-assisted LLM player with human-derived memory.
+\end{enumerate}
+A controlled finding that explanations provide little benefit would also answer the research question.
+
+\subsection{Risk Analysis}
+Table~\ref{tab:risks} lists the major risks with their mitigations and how they materialized.
+
+\begin{table}[ht]
+\centering\small
+\caption{Risks, mitigations and outcomes.}\label{tab:risks}
+\begin{tabularx}{\textwidth}{p{3.2cm}YY}
+\toprule Risk & Mitigation & Outcome \\\midrule
+Overfitting to few levels & Separate train and held-out seeds; new levels added & Partly mitigated: thirteen levels, but LLM results cover few seeds \\
+Human labels not optimal & Strategies scored by gameplay, not by agreement & Materialized; exact-action fitting was dropped \\
+LLM hallucinated board claims & Engine verifies goal claims before a move & Mitigated; wrong claims are replaced by engine numbers \\
+LLM latency and cost & Record time and cost; compact prompts & Partly mitigated: about 6--32\,s per move in completed LLM pilots \\
+Unequal budgets & Paired seeds and fixed synthesis budget per arm & Applied in ablation and weight search \\
+Unsafe generated code & Validate generated tools before activation & Applied \\\bottomrule
+\end{tabularx}
+\end{table}
+
+\chapter{RELATED WORK}
+\section{Evolution of Heuristics}
+Evolution of Heuristics (EoH) combines natural-language descriptions of heuristic ideas with executable code, evolving both representations through LLM-generated variations~\cite{eoh}. On three combinatorial optimization benchmarks, the authors report improvements over commonly used handcrafted heuristics and recent automatic heuristic-design methods. Their online bin-packing results also show that useful heuristics can be discovered with a limited number of model queries.
+
+For this project, these results support searching for reusable decision knowledge rather than relying on unguided search. EoH also connects an explanation of a strategy with the code implementing it. We adapt that connection by using human move rationales as a source of strategy descriptions.
+
+\section{FunSearch}
+FunSearch combines LLM-generated program variations with executable evaluation and evolutionary selection~\cite{funsearch}. It produced cap-set constructions beyond previously known results and online bin-packing heuristics that improved on widely used baselines. These achievements show that program search can discover useful solutions when candidate quality can be checked externally, rather than accepted from the model's explanation alone.
+
+This motivates two choices in our method: keeping the game environment and evaluator fixed while changing policies, and selecting revisions using measured gameplay performance. Human explanations can propose a promising rule, but the evaluator must determine whether that rule helps.
+
+\section{Reflective Evolution}
+ReEvo extends LLM-driven heuristic search with \emph{reflection}: before generating a new heuristic, the model compares better and worse candidates and writes verbal hints that guide the next variation~\cite{reevo}. The authors report competitive heuristics across several combinatorial problems with fewer evaluations. Our post-game review plays a similar role, except that the reflection is grounded in a recorded game and in human explanations rather than in pairs of candidate programs.
+
+\section{Code as Policies}
+Code as Policies demonstrates that language models can generate robot policy programs that combine perception outputs, control APIs and ordinary programming logic~\cite{cap}. We apply the same architectural principle through a stable sensor API: environment-specific helpers provide measurements, while policy code or the LLM player combines them into decisions. This boundary allows policy changes without rewriting game mechanics.
+
+\section{LLM Agents that Learn from Experience}
+Reflexion lets an LLM agent improve across trials by writing verbal self-reflections after failures and keeping them in an episodic memory that conditions later attempts, without updating model weights~\cite{reflexion}. ExpeL collects successful and failed trajectories and distills them into reusable natural-language insights that are retrieved at decision time~\cite{expel}. Voyager maintains a growing library of executable skills in Minecraft, adding a skill only after it has been verified in the environment~\cite{voyager}.
+
+Our strategy memory combines ideas from all three: strategies are natural-language insights (as in ExpeL), revised after reviewing finished games (as in Reflexion), and kept as a versioned library whose entries are checked before they are adopted (as in Voyager). The main differences are that the initial insights come from \emph{human} explanations rather than from the agent's own trials, and that every strategy records the human or self-play decision it came from.
+
+\section{Learning from Explanations and Demonstrations}
+Tulli et al.~\cite{tulli} examine whether explanations improve learning beyond demonstrations in a two-agent game. A Q-learning agent receives its own experience, demonstrations, counterfactual explanations, or both, with the total number of examples matched across conditions. Their results are mixed: the explanation condition needed fewer examples to reach majority wins, but combining demonstrations and explanations did not improve learning. This cautions against assuming that adding explanations necessarily helps, and it directly motivates our action-only versus action-plus-rationale comparison with matched information budgets.
+
+\section{Agents for Match-3 Games}
+Gudmundsson et al.~\cite{playtesting} trained a convolutional network on large numbers of human player moves to predict human-like actions in Candy Crush Saga, and used it to estimate level difficulty for playtesting. Their goal is to imitate human move distributions at scale. Our goal is complementary: we use a small number of explained human decisions to extract strategies, and we judge them by playing strength rather than by agreement with human moves.
+
+\chapter{METHODOLOGY}\label{ch:method}
+\section{Approach and Scope}
+The method follows a simple sequence: record human decisions and explanations, ask an LLM to turn the explanations into strategic knowledge, apply that knowledge in an agent, and test whether it helps. Later revisions change the knowledge based on new demonstrations and game results. Two tracks implement this sequence. In Track~A, the LLM writes scoring code that runs without model calls. In Track~B, the LLM writes named strategies and an LLM player applies them at decision time.
+
+The expected advantage is that explanations communicate useful strategies without requiring the agent to rediscover each one through trial and error. This is a hypothesis to test, not an established advantage over reinforcement learning. The LLM's prior knowledge must also be considered: an LLM may already know common Match-3 strategies, which is why every comparison includes a condition without human data.
+
+\section{Recording Human Decisions}
+Before applying a move, the player selects saved reasons or writes an explanation. Each record links the visible game state, the chosen move and its explanation. The player can also explain why up to three alternatives were not chosen. Other unchosen moves are not automatically treated as mistakes. The recorded data contain 151 explained human decisions, 25 of which include at least one rejected-alternative annotation, plus 56 quick-play human moves without explanations and four separately recorded strategic observations. The explanation vocabulary contains 34 reusable reasons. The explained decisions come from six levels: Royal Kingdom 64 (65 decisions), the Candy Classic 46 adaptation (25), Royal Kingdom 69 (23), Locked Aqueduct (16), Owl Stairs (12) and Chalice Terrace (10).
+
+\section{Track A: Rationale-Guided Scoring Policies}
+The LLM receives the game rules, the available sensor functions and recorded decisions, and proposes scoring rules that can apply to new states. Each rule contributes a score to a legal move, and the agent chooses the move with the highest total:
+\begin{equation}
+S(s,a)=\sum_{k=1}^{K}w_k f_k(s,a),\qquad
+\pi(s)=\arg\max_{a\in\mathcal A(s)}S(s,a).
+\end{equation}
+Here, $s$ is the visible state, $a$ is a legal move, $f_k$ is a strategic scoring rule, and $w_k$ sets its importance. Sensor functions collect measurements from a private copy of the game; policy code defines the rules; a separate parameter file stores the weights.
+
+Successive revisions added rules from new explanations: Human V1 (useful special creation), V2 and V2.2 (color-ball creation, preparation before activation), V3 (preparation features) and V3.4. Weights are then tuned by a paired random search (the evolutionary component of Track~A). Each step perturbs one weight; the incumbent and the challenger are evaluated on the same fresh seeds on two levels. A challenger is accepted only if no level has more failures and the mean relative move improvement is positive, and only after it passes a second confirmation on six further fresh seeds. An earlier attempt to fit weights so that every recorded human action ranks first was dropped, because it improved training agreement only slightly and made games longer (Section~\ref{sec:results-lessons}).
+
+\section{Track B: LLM Player with Strategy Memory}
+\subsection{Playing a move}
+The LLM player receives the rules, goals, board, every legal move with measured facts (sure goal progress, specials created, what the move opens or breaks), and the strategies that apply to the current board. Facts are shown in board order and are never ranked, so the decision belongs to the model. The player may request details of up to four moves or offered example cases in one extra round. It answers with a move, the strategies it used, a reason and an expectation.
+
+Code validates every answer: the move must be legal, the strategy IDs must exist, and goal claims are checked against the engine before the move is applied. If a claim stays wrong after one bounded correction, the legal move is still played but the engine's numbers replace the reason. A legal move therefore never depends on its explanation being correct.
+
+\subsection{Decision architecture revisions}
+Later revisions investigated whether separate short-term and long-term LLM advisors could identify complementary opportunities for a final Player. V2.22 introduced these two advisor calls. V2.23 added structured per-move evidence about rocket reach, timing, legal shifts, opportunities preserved or destroyed, and human trade-offs between immediate credit and future potential. The Player compared the proposed moves using that evidence. The advisor comparison on 77 recorded positions showed substantial overlap in their recommendations (Section~\ref{sec:advisor-results}), motivating V2.24. This revision retains the move evidence and human trade-offs, and asks a single Player to evaluate both horizons before choosing. One model call is sufficient for a valid answer that needs no additional evidence. Bounded retrieval and correction can still require further calls.
+
+\subsection{Strategy memory}
+Strategy memory is a set of named, conditional strategies (when a strategy applies, what to prefer over what, why, and where it stops) together with example cases from real games. Each case records the level, seed and step it came from. Memory comes in numbered versions; the shipped version is never edited, and learning creates new versions alongside it. A new strategy is registered as a hypothesis. Where an engine check exists, the game verifies move by move whether what the strategy describes really happens; otherwise the player sees the strategy marked as unverified. Since policy V2.19, strategies can also declare hard prerequisites (for example, a ready special must exist), and a strategy whose prerequisites are not met is not offered.
+
+\subsection{Learning from games}
+The learning loop (Figure~\ref{fig:learning-loop}) has five steps:
+\begin{enumerate}
+\item \textbf{Pick positions.} Code replays a recorded game and selects decisions worth reviewing: outcomes that missed the stated expectation, overlooked specials and confused preparation choices. A few positions are held back for validation.
+\item \textbf{Paired blind review.} Two players answer the same neutral board view, one without and one with strategy memory, without seeing the played move or each other. A stronger reviewer model then receives both answers, the played move with its human explanation if any, board evidence and short simulated outcomes. It proposes to keep a strategy, link a case, refine a strategy or add one.
+\item \textbf{Human-first synthesis.} Strategies written from human reasoning, and their human cases, are offered first. Each proposed strategy is tested against concrete actions in the position before it is compared with alternatives.
+\item \textbf{Structural checks.} Code checks that existing knowledge is preserved, new cases have recorded provenance and held-back positions are excluded. When behavioral validation is enabled, the default initial-prompt growth limit on held-back positions is 25\%.
+\item \textbf{Activation.} Passing edits form a new memory version. Structural validation can register a strategy as a hypothesis. A held-out comparison is optional, and gameplay evaluation determines whether the revision improves play.
+\end{enumerate}
+A separate \emph{tool author} may draft new measuring code when the reviewer reports a missing measurement. Drafts include positive and negative test positions and are retained for inspection. The optional activation stage tests drafts and activates those passing validation for subsequent games using that memory.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=6mm and 9mm, every node/.style={font=\small}, box/.style={draw,rounded corners,align=center,text width=3.0cm,minimum height=10mm}, db/.style={draw,cylinder,shape border rotate=90,aspect=0.18,align=center,text width=2.4cm,minimum height=12mm}, >=Stealth]
+\node[box] (player) {LLM player};
+\node[db,right=of player] (rec) {Game record};
+\node[box,right=of rec] (review) {Paired blind review and reviewer};
+\node[box,below=12mm of review] (check) {Structural checks};
+\node[box,left=of check] (val) {Optional held-back validation};
+\node[db,left=of val] (mem) {Strategy memory $v_{n+1}$};
+\node[box,above=6mm of review] (human) {Human rationales};
+\draw[->] (player)--(rec);
+\draw[->] (rec)--(review);
+\draw[->] (human)--(review);
+\draw[->] (review)--node[right]{edits}(check);
+\draw[->] (check)--(val);
+\draw[->] (val)--node[above]{register}(mem);
+\draw[->] (mem)--node[left]{next game}(player);
+\end{tikzpicture}
+\caption{Track B learning loop. Human rationales enter at the review step; only edits that pass checks create a new memory version.}
+\label{fig:learning-loop}
+\end{figure}
+
+\section{Comparing the Methods}
+The controlled rationale ablation uses matched synthesis budgets, engine, board evidence and evaluation seeds for its action-only and action-plus-rationale arms. An empty-memory arm provides a reference for action agreement. The separate mechanics-only gameplay baseline receives the rules, board, goals and legal actions, without tool measurements or memory.
+\begin{itemize}
+\item No demonstrations: an empty strategy memory for action agreement, and a separate mechanics-only gameplay baseline.
+\item Action only: strategies synthesized from human moves and board evidence.
+\item Action plus rationale: the same moves and evidence, plus the human explanations.
+\end{itemize}
+Keeping the demonstrated actions identical isolates the contribution of the explanations. The main gameplay measure is the number of moves needed to finish a level, reported together with win rate. Blind agreement with recorded human actions is reported as a secondary diagnostic. Time and cost per decision are reported separately from the cost of developing a policy. Development seeds and final test seeds are kept separate, because performance on familiar levels does not establish generalization~\cite{coinrun}.
+
+\chapter{REQUIREMENTS SPECIFICATION}
+\section{Functional Requirements}
+\begin{enumerate}[label=FR\arabic*.,leftmargin=3.2em]
+\item The environment shall expose reset, observation, legal-action, step and outcome operations for every registered level.
+\item The interface shall allow level, seed and agent selection, tile swaps, special activation, pre-action explanation entry and cancellation of an unconfirmed selection.
+\item The recording system shall preserve chosen reasons, free text, rejected alternatives, state transitions and policy identity.
+\item Agent recommendations shall be previews: viewing them must not apply a move.
+\item The system shall support multiple registered agents and freeze each agent's parameters for an episode.
+\item The evaluator shall run any set of agents on specified seeds and emit per-episode records and aggregate metrics.
+\item The LLM player shall return a move, a reason and the strategies used; code shall validate legality and goal claims before applying the move.
+\item The learning pipeline shall produce a new strategy-memory version only from edits that pass structural checks, and shall never overwrite an earlier version.
+\end{enumerate}
+
+\section{Nonfunctional Requirements}
+\begin{enumerate}[label=NFR\arabic*.,leftmargin=3.6em]
+\item \textbf{Reproducibility:} a fixed environment version, seed and action sequence reproduce a trajectory. LLM runs store prompts, responses, model identity and source hashes.
+\item \textbf{Isolation:} sensors must not mutate the live game or its random generator. Agents cannot change game rules.
+\item \textbf{Durability:} persistent writes are atomic; a failed write rolls back the move.
+\item \textbf{Portability:} gameplay uses only the Python standard library and a build-free browser frontend.
+\item \textbf{Auditability:} every strategy and case records its source; historical records are never rewritten.
+\item \textbf{Cost control:} each learning run has per-role limits on model calls and stops before exceeding them.
+\end{enumerate}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=5mm, every node/.style={font=\small}, use/.style={draw,ellipse,align=center,text width=3.9cm,minimum height=8mm,inner sep=1pt}, actor/.style={align=center}, >=Stealth]
+\node[use] (u1) {Play and explain a move};
+\node[use,below=of u1] (u2) {View agent suggestions};
+\node[use,below=of u2] (u3) {Run seeded evaluation};
+\node[use,below=of u3] (u4) {Ask the LLM for a move};
+\node[use,below=of u4] (u5) {Run learning on a game};
+\node[use,below=of u5] (u6) {Review a drafted tool};
+\node[draw,fit=(u1)(u6),inner sep=4mm,label=above:{Match-3 research system}] (sys) {};
+\node[actor,left=18mm of u2] (human) {Human player};
+\node[actor,left=18mm of u5] (dev) {Researcher};
+\node[actor,right=18mm of u4] (llm) {LLM service};
+\draw (human)--(u1.west); \draw (human)--(u2.west); \draw (human)--(u4.west);
+\draw (dev)--(u3.west); \draw (dev)--(u5.west); \draw (dev)--(u6.west);
+\draw (llm)--(u4.east); \draw (llm)--(u5.east);
+\end{tikzpicture}
+\caption{Use case diagram.}
+\label{fig:usecase}
+\end{figure}
+
+\chapter{DESIGN}
+\section{Information Structure}
+Episode records use a compact, versioned format. Environment metadata and agent configuration are stored once; each recorded state contains one grid, and decisions reference before and after state IDs. Rationale input is stored separately from observations. Strategy memory is stored as JSON files: strategies with an ID, version, summary, case references and change log, and cases with their provenance (level, seed, step), action and rationale. Each learned version also stores its parent and the difference from it.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[every node/.style={font=\small}, ent/.style={draw,rounded corners,align=center,minimum height=11mm,text width=3.2cm}, lab/.style={fill=white,font=\footnotesize}, >=Stealth]
+\node[ent] (e) {Episode\\seed, environment, agent config};
+\node[ent,below left=12mm and 6mm of e] (s) {State\\ID, grid, goals, moves};
+\node[ent,below right=12mm and 6mm of e] (d) {Decision\\action, rationale, rejected alternatives};
+\node[ent,below=14mm of d] (c) {Case\\provenance, action, rationale};
+\node[ent,left=10mm of c] (st) {Strategy\\ID, version, summary, prerequisites};
+\node[ent,left=10mm of st] (m) {Memory version\\parent, diff, activation};
+\draw[->] (e)--node[left,lab]{1:N}(s);
+\draw[->] (e)--node[right,lab]{1:N}(d);
+\draw[->] (d)--node[above,lab]{before/after}(s);
+\draw[->] (d)--node[right,lab]{source of}(c);
+\draw[->] (st)--node[above,lab]{N:M}(c);
+\draw[->] (m)--node[above,lab]{1:N}(st);
+\end{tikzpicture}
+\caption{Entity--relationship diagram of episode records and strategy memory.}
+\end{figure}
+
+\section{Information Flow}
+For a human move, the browser requests a seeded episode and receives the initial state and the selected agent's ranking. The human chooses an action, enters a rationale and confirms; the server validates the request, applies the action, persists the episode and only then returns the updated state. Figure~\ref{fig:sequence} shows the corresponding flow for one LLM decision.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[every node/.style={font=\small}, >=Stealth]
+\foreach \x/\n/\t in {0/b/Browser or script,4.0/t/Game tools,8.0/l/LLM service,12.0/g/Engine} {
+  \node[draw,rounded corners,minimum width=2.6cm,minimum height=8mm] (\n) at (\x,0) {\t};
+  \draw[dashed] (\x,-0.45)--(\x,-9.0);
+}
+\def\msg#1#2#3#4{\draw[->] (#1,-#3)--node[above,font=\footnotesize]{#4}(#2,-#3);}
+\msg{0}{4.0}{1.1}{request move}
+\msg{4.0}{12.0}{1.8}{measure legal moves on a copy}
+\msg{12.0}{4.0}{2.5}{facts per move}
+\msg{4.0}{8.0}{3.2}{prompt with strategies}
+\msg{8.0}{4.0}{3.9}{optional detail request}
+\msg{4.0}{8.0}{4.6}{requested details}
+\msg{8.0}{4.0}{5.3}{move, reason, strategies}
+\msg{4.0}{12.0}{6.0}{verify goal claims}
+\msg{4.0}{12.0}{6.9}{apply legal move}
+\msg{12.0}{4.0}{7.6}{new state}
+\msg{4.0}{0}{8.3}{state, reason, record}
+\end{tikzpicture}
+\caption{Sequence diagram of one LLM player decision.}
+\label{fig:sequence}
+\end{figure}
+
+\section{System Design}
+The game engine owns the rules and state transitions; reusable mechanics (gravity, columns, orbs, cabinets, floors) are separate modules. A sensor layer extracts measurements from private copies of the state. The agent layer contains the registry, the heuristic agents and the LLM agents; each heuristic agent keeps its policy in \texttt{policy.py} and its weights in \texttt{parameters.json}. The LLM V2 package adds the prompt builder, strategy memory, claim verification, prerequisites and detectors. The server manages sessions, validation and storage; the browser renders states and collects human input. Training scripts drive learning and evaluation from the command line. These boundaries allow strategies to change without altering environment rules. Figure~\ref{fig:modules} shows the module structure.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[every node/.style={font=\footnotesize}, mod/.style={draw,rounded corners,align=left,text width=3.5cm,inner sep=4pt}, >=Stealth]
+\node[mod] (ui) at (0,0) {\textbf{match3/} (browser)\\app.js, index.html};
+\node[mod] (srv) at (5,0) {\textbf{backend/server.py}\\sessions, validation, recording, reasons};
+\node[mod] (scr) at (10,0) {\textbf{scripts/}\\evaluate, search\_weights, llm\_v2\_learn, play\_llm\_v2};
+\node[mod] (reg) at (5,-2.3) {\textbf{agents/match3/registry}\\loads the agent per episode};
+\node[mod] (heur) at (1.6,-4.6) {\textbf{Heuristic agents}\\prior, greedy, planning, human\_v1 \ldots{} human\_v3\_4; policy.py and parameters.json};
+\node[mod] (llm) at (8.4,-4.6) {\textbf{llm\_v2/}\\prompt, memory, strategies, cases, claims, prerequisites, detectors};
+\node[mod] (sens) at (5,-7.0) {\textbf{Sensors}\\helpers, goal\_effects, tactical, pattern\_sensors, post\_fall};
+\node[mod] (eng) at (5,-9.1) {\textbf{Engine}\\match3.py, level\_loader, mechanics/};
+\draw[->] (ui)--node[above]{HTTP}(srv);
+\draw[->] (srv)--(reg); \draw[->] (scr.south)|-(reg.east);
+\draw[->] (reg)--(heur.north); \draw[->] (reg)--(llm.north);
+\draw[->] (heur.south)--(sens); \draw[->] (llm.south)--(sens);
+\draw[->] (sens)--node[right]{private copy}(eng);
+\end{tikzpicture}
+\caption{Module diagram. Arrows point from a module to the modules it uses; the server and scripts also drive the engine directly (not drawn).}
+\label{fig:modules}
+\end{figure}
+
+\section{User Interface Design}
+The interface presents the board, objectives, remaining moves, agent selection and ranked action previews. Arrows show swap direction and rings show special activation. After selecting a move, the player can choose multiple saved reasons from the popup shown in Figure~\ref{fig:rationale-recording}, add free text and annotate up to three agent alternatives. A cancel control and the Escape key dismiss an unconfirmed selection. An ``Ask the LLM'' button requests one move from the LLM player, and a read-only page shows the history of learning runs. The Human Data page displays recorded moves and rationales. A separate replay interface compares paired gameplay logs move by move after independently verifying recorded trajectories through the engine. Agent suggestions may be hidden during data collection to reduce the anchoring effect.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.7\textwidth,height=0.43\textheight,keepaspectratio]{rationale-recording.jpg}
+\caption{Saved-reason selection popup displayed before the chosen move is applied.}
+\label{fig:rationale-recording}
+\end{figure}
+
+\chapter{IMPLEMENTATION AND TESTING}
+\section{Implementation}
+The engine, server and heuristic agents are written in Python using only the standard library; the browser frontend is plain JavaScript without a build step (Figure~\ref{fig:game-interface}). Thirteen levels are selectable, including adaptations of Royal Kingdom levels 48, 64 and 69, and levels designed by the author or transcribed from layouts the author supplied (for example Double Passage, Locked Aqueduct, Owl Stairs, Owl Corridor, Chalice Terrace, Birdhouse Ridge and Stone Vault). Supporting them required new mechanics such as falling vases, birdhouses that release owls, metal boxes hit only by power-ups, multi-cell cabinets and ice layers.
+
+Track~A comprises nine heuristic agents, from random and greedy baselines to Human V3.4, and the paired weight-search scripts. Track~B comprises the browser LLM player and the headless experimental player V2.24, the learning, discovery, ingestion and prompt-improvement scripts, and a mechanics-only LLM baseline that receives the rules, visible board, goals and legal actions. The baseline receives neither sensor measurements nor strategy memory. LLM calls go through the Claude or Codex command-line client. The experiments use Claude Haiku~4.5, Claude Opus~5.5 (low and high effort), and GPT-6.2 Sol (low effort), as identified in the results.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth,height=0.45\textheight,keepaspectratio]{game-interface.jpg}
+\caption{Game interface, showing the board, objectives and agent move previews.}
+\label{fig:game-interface}
+\end{figure}
+
+\section{Testing}
+The latest test run passed 733 automated tests across 89 test modules covering game rules and mechanics, reproducibility, sensor contracts, agent behavior, rationale persistence, LLM answer validation, claim verification and the structural checks of the learning pipeline. LLM components are tested offline with scripted model stand-ins, so tests do not require network access. A single command validates parameters and assets and runs all tests; continuous integration runs the same command. Gameplay is evaluated separately with the seeded evaluator and its dashboard (Figure~\ref{fig:evaluation-dashboard}).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth,height=0.6\textheight,keepaspectratio]{evaluation-dashboard.jpg}
+\caption{Evaluation dashboard comparing agents on the same seeds.}
+\label{fig:evaluation-dashboard}
+\end{figure}
+
+\section{Deployment}
+The system runs as a local research prototype. Figure~\ref{fig:deployment} shows the browser, local Python process and optional remote model service. Headless evaluations use separate worker processes when running games concurrently.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[every node/.style={font=\small}, node3/.style={draw,align=center,text width=3.0cm,minimum height=10mm}, >=Stealth]
+\node[node3] (br) {Web browser\\\footnotesize match3/ frontend};
+\node[node3,right=17mm of br] (py) {Python 3.9+ process\\\footnotesize backend/server.py, port 8000};
+\node[node3,below=10mm of py] (fs) {Local file system\\\footnotesize data/, output/, levels/};
+\node[node3,right=17mm of py] (cli) {Claude or Codex CLI\\\footnotesize model adapter};
+\node[node3,below=10mm of cli] (api) {Model provider\\\footnotesize remote service};
+\node[draw,dashed,fit=(br)(py)(fs)(cli),inner sep=4mm,label=above:{Developer computer}] {};
+\draw[<->] (br)--node[above,font=\footnotesize]{HTTP}(py);
+\draw[<->] (py)--node[right]{JSON}(fs);
+\draw[<->] (py)--node[above,font=\footnotesize]{subprocess}(cli);
+\draw[<->] (cli)--node[right]{HTTPS}(api);
+\end{tikzpicture}
+\caption{Deployment diagram. Only LLM agents use the remote service.}
+\label{fig:deployment}
+\end{figure}
+
+\subsection*{Building and running}
+No build step is needed. With Python 3.9 or later:
+\begin{lstlisting}
+python3 backend/server.py   # or make run; open http://127.0.0.1:8000/
+python3 scripts/check.py    # or make check; runs all tests
+python3 scripts/evaluate.py --agents prior human-v3.4 \
+    --levels royal-kingdom-69 --split test --seed-count 10
+python3 scripts/play_llm_advisors.py --version 2.24 \
+    --level locked-aqueduct --seed aqueduct-example \
+    --move-limit 25 --memory baseline --effort low \
+    --out output/example-v224
+\end{lstlisting}
+LLM agents additionally require an installed and signed-in Claude or Codex command-line client.
+
+\subsection*{User manual}
+Choose a level, a seed and an agent, then press Load level. Select a swap or activate a power-up; the selected move and the agent's suggestions are highlighted. Choose one or more saved reasons or type an explanation, optionally explain why suggested alternatives were rejected, and confirm. Cancel or Escape discards an unconfirmed selection without using a move. Each confirmed move is saved to \texttt{data/episodes/}. The export button writes a separate JSON file under \texttt{output/exports/}. Quick Play applies legal moves without requiring explanations, and agent suggestions can be hidden. The Human Data page displays saved explanations and the Game Replays page shows the independently verified paired experimental games.
+
+\subsection*{System manual}
+Heuristic policies live in \texttt{backend/agents/match3/<agent>/policy.py} and their weights in \texttt{parameters.json}; parameter-only changes apply to the next episode, while code changes require a server restart. New levels are JSON files in \texttt{levels/}. Learned strategy memory is written to \texttt{output/llm-v2-learning/<run>/memory/vNNN/} and is selected explicitly with \texttt{--memory}. Further technical guides are in the repository's \texttt{docs/} directory.
+
+\chapter{RESULTS}
+Moves-to-win means are computed over won episodes. Interrupted episodes are reported separately. LLM experiments use a small number of seeds and one run per seed, so results are descriptive. The same initial seed is used within each paired comparison, and divergent actions can lead to different refill trajectories.
+
+\section{Track A: Heuristic Agents}
+Table~\ref{tab:k69-train} compares the heuristic agents on ten Royal Kingdom~69 training seeds with a 100-move limit. All agents won every episode; the untuned Human V2.2 needed the fewest moves.
+
+\begin{table}[ht]
+\centering\small
+\caption{Heuristic agents on ten Royal Kingdom 69 training seeds (100-move limit).}\label{tab:k69-train}
+\begin{tabular}{lrr}
+\toprule Agent & Wins & Mean moves to win \\\midrule
+Prior knowledge (no human data) & 10/10 & 57.9 \\
+Human V1 & 10/10 & 58.2 \\
+Human V2 & 10/10 & 60.6 \\
+Human V2.2 (untuned) & 10/10 & 51.4 \\\bottomrule
+\end{tabular}
+\end{table}
+
+After weight search, Human V3.4 was compared with Human V2.2 on 20 held-out seeds per level (Table~\ref{tab:heldout}). Both won every episode. V3.4 needed about 8--10 fewer moves on both levels, with a modest increase in average decision time.
+
+\begin{table}[ht]
+\centering\small
+\caption{Held-out evaluation, 20 fresh seeds per level (100-move limit). Decision latency is the mean of each episode's decision time per move.}\label{tab:heldout}
+\begin{tabular}{llrrr}
+\toprule Level & Agent & Wins & Moves to win & ms / decision \\\midrule
+Royal Kingdom 64 & Human V2.2 & 20/20 & 60.5 & 72 \\
+ & Human V3.4 (tuned) & 20/20 & 50.3 & 89 \\
+Royal Kingdom 69 & Human V2.2 & 20/20 & 58.9 & 124 \\
+ & Human V3.4 (tuned) & 20/20 & 50.9 & 154 \\\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Track B: LLM Player}
+The first live game (Royal Kingdom 48, one seed, Claude Haiku~4.5) was won in 20 of 60 moves, with all 20 decisions made by the model. It averaged 26.1\,s per decision, almost all of it model time, and cost USD~0.69.
+
+Table~\ref{tab:aqueduct} compares the LLM player with strategy memory (policy V2.12) against the mechanics-only LLM player on twelve Locked Aqueduct seeds with the 25-move limit of the level. Both use the same model, rules, seed and move limit. The memory-assisted player also receives measured move facts, so this comparison evaluates the combined contribution of the tools and strategy memory. It won all twelve games and needed about 4.5 fewer moves on average.
+
+\begin{table}[ht]
+\centering\small
+\caption{Locked Aqueduct, 12 seeds, 25-move limit, Claude Opus 5.5.}\label{tab:aqueduct}
+\begin{tabular}{lrr}
+\toprule Player & Wins & Mean moves to win \\\midrule
+Mechanics only (no strategy memory) & 11/12 & 17.6 \\
+Strategy memory, policy V2.12 & 12/12 & 13.1 \\\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:owl} reports Owl Stairs, a level that was not used to write the shipped strategies. The same ten seeds were played by all agents. The trained memory was produced by one learning run on an Owl Stairs game; the prerequisite gate (V2.19) uses the same memory.
+
+\begin{table}[ht]
+\centering\small
+\caption{Owl Stairs, 10 seeds, 26-move limit. LLM rows use Claude Opus 5.5.}\label{tab:owl}
+\begin{tabular}{lrr}
+\toprule Agent & Wins & Mean moves to win \\\midrule
+LLM, mechanics only & 8/10 & 21.3 \\
+LLM, shipped human-derived memory (V2.18) & 9/10 & 20.9 \\
+LLM, memory after one Owl Stairs learning run & 9/10 & 19.8 \\
+LLM, same memory with prerequisite gate (V2.19) & 9/10 & 17.6 \\
+Human V3.4 heuristic (no LLM) & 9/10 & 19.2 \\\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Decision Architecture and Chalice Terrace}\label{sec:advisor-results}
+A diagnostic dataset of 77 replayable human decisions from five nontrivial levels was assembled, with 19 marked as strong opportunities from the recorded explanations. The model was given the board and strategy memory while case-specific human answers were withheld. Agreement measures whether the human action was considered or selected. These are development diagnostics on recorded states, and a selected human action is not necessarily optimal.
+
+\begin{table}[ht]
+\centering\small
+\caption{Human-decision diagnostics on 77 recorded states, including 19 strong opportunities.}\label{tab:advisors}
+\begin{tabular}{lrrr}
+\toprule Configuration & Considered & Selected & Strong selected \\\midrule
+Single Player, Opus Low & 64/77 & 33/77 & 12/19 \\
+Single Player, Opus High & 63/77 & 31/77 & 9/19 \\
+V2.22, three roles, Opus High & 65/77 & 33/77 & 10/19 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The High single-Player row uses its best completed memory iteration. The three-role player selected a move proposed by both advisors in 75 of 77 decisions. The aggregate agreement improvement was small, given the extra model calls. Later iterations concentrated on clearer tool evidence and a single Player that assesses both immediate progress and future opportunities. These comparisons also involve successive strategy-memory revisions. They do not isolate an architecture-only effect.
+
+A separate gameplay pilot compared agents on Chalice Terrace using current per-cell cabinet-damage rules and a 100-move limit (Table~\ref{tab:terrace}). All agents started from seed \nolinkurl{terrace-pilot-001}. The level requires clearing ten metal boxes, seventy chalices, ten crates and ten ice-covered cells. The baseline and V2.19 use Opus Low with an older memory or no memory. V2.23 and V2.24 share the later memory. The rule-based V3.4 was also evaluated under the current rules.
+
+\begin{table}[ht]
+\centering\small
+\caption{Chalice Terrace pilot, one shared seed, 100-move limit.}\label{tab:terrace}
+\begin{tabular}{lrrr}
+\toprule Agent & Status & Moves & s / move \\\midrule
+Human V3.4 heuristic & Won & 29 & 0.16 \\
+Opus Low, mechanics only & Won & 25 & 6.4 \\
+V2.19, Opus Low & Won & 26 & 8.6 \\
+V2.22, Opus Low & Interrupted & 27 & 29.7 \\
+V2.23, Opus Low & Won & 18 & 32.3 \\
+V2.24, Sol Low & Won & 18 & 26.1 \\
+V2.24, Opus Low & Won & 22 & 13.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+V2.22 stopped after a provider usage limit with one ice objective remaining. V2.23 completed the level in 18 moves, 28\% fewer than the Opus mechanics-only baseline. V2.24 with Sol Low also completed it in 18 moves. With Opus Low, V2.24 finished in 22 moves with 25 model calls and 13.4\,s per move, compared with 55 calls and 32.3\,s for V2.23. The Sol run changed the underlying model as well as the policy. The same-model comparison indicates a trade-off between move efficiency and decision latency, which motivated the following evaluation on fresh seeds.
+
+\section{Final Paired Evaluation on Additional Seeds}
+To test whether the final single-Player revision could perform well beyond the initial Chalice Terrace pilot, V2.24 and the mechanics-only baseline were run on two new seeds each for Chalice Terrace, Owl Stairs and Stone Vault. Both agents used Claude Opus~5.5 Low, identical engine rules, a 100-move evaluation limit and the same seed within each pair. V2.24 used the same fixed strategy memory and tool interface in all six episodes, with no learning between games.
+
+\begin{table}[ht]
+\centering\small
+\caption{Final paired gameplay evaluation on six fresh seeds. All twelve episodes were won within 100 moves.}\label{tab:final-paired}
+\begin{tabular}{llrr}
+\toprule Level & Seed suffix & Mechanics only & V2.24 \\\midrule
+Chalice Terrace & 031 & 33 & 16 \\
+ & 032 & 27 & 15 \\
+Owl Stairs & 031 & 14 & 11 \\
+ & 032 & 24 & 14 \\
+Stone Vault & 031 & 17 & 7 \\
+ & 032 & 12 & 10 \\
+\midrule
+\multicolumn{2}{l}{Mean moves to win} & 21.17 & 12.17 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+V2.24 finished in fewer moves on all six paired seeds. The mean reduction in moves to win was 42.5\%, with level-specific reductions of 48.3\% for Chalice Terrace, 34.2\% for Owl Stairs and 41.4\% for Stone Vault. All six V2.24 runs finished within the corresponding level's original budget (25, 26 and 14 moves respectively), compared with three of six baseline runs. These counts are retrospective comparisons of the 100-move runs against the original budgets; the player was told the evaluation budget, so actual games played with the smaller budgets could follow different trajectories.
+
+Across the six pairs, the baseline used 127 model calls across 127 moves, whereas V2.24 used 79 calls across 73 moves. Average wall-clock decision latency, weighted by the number of moves, was 7.0\,s and 12.9\,s respectively. The improved move efficiency therefore came at the cost of larger prompts, occasional evidence retrieval and increased latency per move. The results show a consistent advantage on these six fresh seeds for the combined tool-assisted strategy-memory system relative to the mechanics-only baseline. Isolating the contribution of human explanations requires the controlled ablation below.
+
+All sixteen games from the final paired evaluation and the second ablation were replayed through the game engine for verification. All recorded actions were legal, every before-and-after board matched the reconstructed state, and each recorded final result was reproduced. The accompanying browser replay page displays synchronized game progress and the logged reasons for each move. This verification checks the trajectories and reported move counts.
+
+\section{Rationale Ablation}
+A first controlled pilot of the main research question was run with policy V2.18 and Claude Opus~5.5. Two arms each synthesized a four-rule memory from the same four Locked Aqueduct states and human moves with identical board evidence; the second arm also received the human rationales. A third arm with empty memory was used for action matching. Each arm played two fresh seeds on Locked Aqueduct and two on Double Passage (Table~\ref{tab:ablation}).
+
+\begin{table}[ht]
+\centering\small
+\caption{Rationale ablation pilot: moves to win on fresh seeds (all games won).}\label{tab:ablation}
+\begin{tabular}{llrr}
+\toprule Level & Seed & Action only & Action + rationale \\\midrule
+Locked Aqueduct & report-020 & 12 & 10 \\
+Locked Aqueduct & report-021 & 15 & 11 \\
+Double Passage & report-020 & 16 & 17 \\
+Double Passage & report-021 & 11 & 11 \\\midrule
+\multicolumn{2}{l}{Mean} & 13.5 & 12.25 \\\bottomrule
+\end{tabular}
+\end{table}
+
+On the level the rationales came from, the rationale arm was faster on both seeds; on the transfer level the arms were equal. Blind agreement with six recorded human actions was 2/6 for all three arms, including the empty-memory arm. The rationale arm learned more specific conditions, for example creating a color ball by clearing its blocker and evaluating a rocket at its landing cell. With one synthesis per arm and one game per seed, this result is descriptive.
+
+A second synthesis was performed independently for each arm using the same four training decisions and prompts as the first pilot. Both synthesis calls used Claude Opus~5.5 Low and both resulting memories were evaluated with the same single-Player V2.24 policy and GPT-6.2 Sol Low. One new seed was used on each of the two levels, with the original budgets of 25 moves for Locked Aqueduct and 32 for Double Passage. The two arms shared the engine, board evidence and tool measurements. Only the availability of human explanations during synthesis differed.
+
+\begin{table}[ht]
+\centering\small
+\caption{Independent rationale ablation replication on two new seeds. All four episodes were won.}\label{tab:ablation-replication}
+\begin{tabular}{llrr}
+\toprule Level & Seed suffix & Action only & Action + rationale \\\midrule
+Locked Aqueduct & final-031 & 16 & 15 \\
+Double Passage & final-031 & 9 & 11 \\
+\midrule
+\multicolumn{2}{l}{Mean} & 12.5 & 13.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The second experiment again found a small improvement on the source level, but required two more moves on Double Passage with the rationale-derived memory. Across both synthesis replications, the rationale arm won every game and improved the source-level result on all three evaluated seeds. On the transfer level, it did not improve moves to win. The two replications use different player versions and inference models, so their move counts are reported separately. The results suggest that explanations can help discover source-level strategies, while the transfer benefit remains uncertain.
+
+\section{Lessons}\label{sec:results-lessons}
+\begin{itemize}
+\item \textbf{Human actions are not optimal labels.} On Royal Kingdom 69, decision 10, an alternative that created a rocket immediately was better than the recorded preparation move, and the author accepted this on review. Some apparent disagreements were outcome-equivalent actions. Fitting weights so that every human action ranks first improved training agreement only slightly and made games longer.
+\item \textbf{LLM claims must be checked.} In the first pilot the player chose to create a new rocket while claiming it reached five obstacles ``this turn'', although a new rocket needs another move to fire. Engine verification of goal claims was added as a result.
+\item \textbf{Strategies need preconditions.} Offering a strategy only when its prerequisites hold was the change associated with the shortest Owl Stairs games in Table~\ref{tab:owl}.
+\item \textbf{Latency is the main practical limit.} LLM decisions in the reported pilots take roughly 6--32\,s per move, compared with approximately 0.07--0.16\,s for the heuristic agents and a target of about 5\,s. Removing the separate advisor calls reduced model calls in the Chalice Terrace pilot, although additional evidence retrieval remained a significant cost.
+\end{itemize}
+
+\chapter{CONCLUSION}
+The project built a Match-3 research platform for turning human strategic explanations into decision knowledge, and studied two representations of that knowledge. In Track~A, rationale-guided scoring code tuned by paired weight search (Human V3.4) needed about 8--10 fewer moves than the earlier rationale-guided policy on held-out seeds, without any model call at decision time. In Track~B, an LLM player using measured board evidence and human-derived strategy memory won more games and needed fewer moves than the mechanics-only player on Locked Aqueduct and Owl Stairs, and one learning run on a new level shortened its games further. The final single-Player revision reduced model calls relative to the three-role revision. In six new paired games across Chalice Terrace, Owl Stairs and Stone Vault, V2.24 with Opus Low won every episode and used fewer moves than the mechanics-only Opus baseline in every pair, reducing the mean number of moves by 42.5\%.
+
+The direct test of the research question is still small. In two independent synthesis replications, adding rationales to the same demonstrations shortened games on all three tested source-level seeds. The rationale arm did not improve results on the transfer level, and the first pilot found equal agreement with human actions. The experiments provide preliminary evidence of source-level benefits and leave the extent of generalization open. The main limitations are the small number of seeds and syntheses per condition, the use of levels designed by one person, a single human demonstrator, and the latency and cost of LLM decisions.
+
+Future work is to expand the rationale ablation to more independent syntheses, fresh seeds and levels, to separate whether a learned strategy was offered, linked to the right move and used, to distill learned strategies back into fast scoring code, and to apply the method to an environment with timing and opponents.
+
+\begin{thebibliography}{99}
+\bibitem{eoh} F. Liu, T. Xialiang, M. Yuan, X. Lin, F. Luo, Z. Wang, Z. Lu, and Q. Zhang, ``Evolution of Heuristics: Towards Efficient Automatic Algorithm Design Using Large Language Model,'' in \emph{Proceedings of the 41st International Conference on Machine Learning}, PMLR, vol. 235, pp. 32201--32223, 2024. \url{https://proceedings.mlr.press/v235/liu24bs.html}.
+\bibitem{funsearch} B. Romera-Paredes et al., ``Mathematical discoveries from program search with large language models,'' \emph{Nature}, vol. 625, pp. 468--475, 2024. doi: \href{https://doi.org/10.1038/s41586-023-06924-6}{10.1038/s41586-023-06924-6}.
+\bibitem{reevo} H. Ye, J. Wang, Z. Cao, F. Berto, C. Hua, H. Kim, J. Park, and G. Song, ``ReEvo: Large Language Models as Hyper-Heuristics with Reflective Evolution,'' in \emph{Advances in Neural Information Processing Systems}, vol. 37, 2024. arXiv:2402.01145.
+\bibitem{cap} J. Liang, W. Huang, F. Xia, P. Xu, K. Hausman, B. Ichter, P. Florence, and A. Zeng, ``Code as Policies: Language Model Programs for Embodied Control,'' arXiv:2209.07753, 2022. \url{https://code-as-policies.github.io/}.
+\bibitem{reflexion} N. Shinn, F. Cassano, A. Gopinath, K. Narasimhan, and S. Yao, ``Reflexion: Language Agents with Verbal Reinforcement Learning,'' in \emph{Advances in Neural Information Processing Systems}, vol. 36, 2023. arXiv:2303.11366.
+\bibitem{expel} A. Zhao, D. Huang, Q. Xu, M. Lin, Y.-J. Liu, and G. Huang, ``ExpeL: LLM Agents Are Experiential Learners,'' in \emph{Proceedings of the AAAI Conference on Artificial Intelligence}, vol. 38, 2024. arXiv:2308.10144.
+\bibitem{voyager} G. Wang, Y. Xie, Y. Jiang, A. Mandlekar, C. Xiao, Y. Zhu, L. Fan, and A. Anandkumar, ``Voyager: An Open-Ended Embodied Agent with Large Language Models,'' arXiv:2305.16291, 2023.
+\bibitem{tulli} S. Tulli, S. Wallk\"otter, A. Paiva, F. S. Melo, and M. Chetouani, ``Learning from Explanations and Demonstrations: A Pilot Study,'' in \emph{Proceedings of the 2nd Workshop on Interactive Natural Language Technology for Explainable Artificial Intelligence}, pp. 61--66, 2020. \url{https://aclanthology.org/2020.nl4xai-1.13/}.
+\bibitem{playtesting} S. F. Gudmundsson, P. Eisen, E. Poromaa, A. Nodet, S. Purmonen, B. Kozakowski, R. Meurling, and L. Cao, ``Human-Like Playtesting with Deep Learning,'' in \emph{2018 IEEE Conference on Computational Intelligence and Games (CIG)}, pp. 1--8, 2018.
+\bibitem{coinrun} K. Cobbe, O. Klimov, C. Hesse, T. Kim, and J. Schulman, ``Quantifying Generalization in Reinforcement Learning,'' in \emph{Proceedings of the 36th International Conference on Machine Learning}, PMLR, vol. 97, pp. 1282--1289, 2019. \url{https://proceedings.mlr.press/v97/cobbe19a.html}.
+\end{thebibliography}
+
+\appendix
+\chapter{REPRODUCIBILITY AND RECORD EXAMPLE}
+\section*{Experimental configuration}
+Evaluation manifests preserve the seed configuration, selected agents and evaluation limits. Episode and game logs preserve the environment metadata, seed, actions and policy version. LLM runs additionally store prompts and responses, model identity and effort, strategy-memory references and timing. Cost is recorded where supplied by the model adapter. Parameter hashes and source fingerprints are retained in the runners that support them. Trajectories are reproduced with the same environment version, seed and actions; cross-version equality is not guaranteed, and LLM answers are not deterministic.
+
+\section*{Compact observation example}
+The following abbreviated observation illustrates the single-grid representation within a recorded state. Each cell contains only present properties; hidden cells do not expose underlying contents.
+\begin{lstlisting}
+{
+  "moves": 15,
+  "goals": [{"type": "chain", "target": 9, "cleared": 0}],
+  "grid": [
+    [{"tile": "blue"},
+     {"special": "rocket-h"},
+     {"obstacle": "crate", "layers": 1},
+     {"tile": "gold", "chain": 1}]
+  ]
+}
+\end{lstlisting}
+
+\section*{Strategy memory example}
+The following abridged entry from the strategy memory used in the final V2.24 evaluation illustrates the versioned rocket strategy and its supporting and counterexample references. The full memory entry contains additional provenance, conditions and revision history.
+\begin{lstlisting}
+{
+  "id": "prepare_rocket_vs_immediate",
+  "version": 65,
+  "summary": "Compare rockets by distinct-target reach where
+    they fire (post-fall cell or a line one swap away);
+    pick the line with most lagging or blast-only goal
+    obstacles. Prefer immediate creation if its reach
+    matches preparation.",
+  "detectorRef": "fall_enabled_rocket",
+  "caseRefs": [
+    {"id": "seed-prepare-rocket-support",
+     "tag": "supporting"},
+    {"id": "seed-immediate-beats-prep",
+     "tag": "counterexample"}
+  ]
+}
+\end{lstlisting}
+\end{document}

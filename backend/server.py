@@ -23,6 +23,7 @@ from episode_state import restore
 import reasons
 import evaluation_results
 import evaluation_replay
+import llm_game_replay
 import tuning_review
 import game_preview
 import human_review
@@ -362,6 +363,12 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json(learning_history.read_run(run_id) if run_id else {'runs':learning_history.runs()})
             except (OSError,ValueError):
                 self.send_json({'ok':False,'message':'Cannot read that learning run.'},404)
+        elif path=='/api/llm-game-replay':
+            try:
+                identity=parse_qs(urlsplit(self.path).query).get('pair',[None])[0]
+                self.send_json(llm_game_replay.detail(identity) if identity else llm_game_replay.listing())
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self.send_json({'ok':False,'message':str(exc)},400)
         elif path=='/api/human-data':
             # Read-only: saved human decisions, strategic observations and saved round answers; never a model call.
             query=parse_qs(urlsplit(self.path).query)
@@ -387,7 +394,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'episodes':len(data),'decisions':sum(len(e['decisions']) for e in data)})
             except (OSError,ValueError,KeyError):
                 self.send_json({'ok':False,'message':'Could not read record files.'},500)
-        elif path=='/' or path=='/index.html' or path in ('/app.js','/theme.css','/results.html','/results.js','/results.css','/replay.js','/tuning.html','/tuning-status.json','/learning.html','/learning.js','/human-data.html','/human-data.js','/human-data.css') or (path.startswith('/assets/') and path.endswith('.svg') and '..' not in path):
+        elif path=='/' or path=='/index.html' or path in ('/app.js','/theme.css','/results.html','/results.js','/results.css','/replay.js','/tuning.html','/tuning-status.json','/learning.html','/learning.js','/human-data.html','/human-data.js','/human-data.css','/game-replay.html','/game-replay.js','/game-replay.css') or (path.startswith('/assets/') and path.endswith('.svg') and '..' not in path):
             super().do_GET()
         else:
             self.send_error(404)

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 from match3 import Match3
 from agents.match3.llm_v2 import advisors, advisors_v223, advisors_v224, activated, policy, memory as memory_module
-from agents.match3.llm_common.model import ClaudeModel, ModelError
+from agents.match3.llm_common.model import ClaudeModel, CodexModel, ModelError
 from llm_v2_paired import write_json
 
 
@@ -101,12 +101,14 @@ def main():
     parser.add_argument('--move-limit', type=int, default=100)
     parser.add_argument('--memory', required=True)
     parser.add_argument('--out', required=True)
+    parser.add_argument('--adapter', choices=['claude', 'codex'], default='claude')
     parser.add_argument('--model', default='claude-opus-5-5')
     parser.add_argument('--effort', default='high')
     args = parser.parse_args()
     if args.move_limit < 1:
         parser.error('move limit must be positive')
-    models = {role: ClaudeModel(model=args.model, effort=args.effort, timeout=300)
+    model_class = CodexModel if args.adapter == 'codex' else ClaudeModel
+    models = {role: model_class(model=args.model, effort=args.effort, timeout=300)
               for role in (('player',) if args.version == '2.24' else ('shortTerm', 'longTerm', 'player'))}
     play(args, models)
 

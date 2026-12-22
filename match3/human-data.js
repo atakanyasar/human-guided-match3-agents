@@ -13,6 +13,7 @@ async function get(url){const r=await fetch(url);const v=await r.json();if(!r.ok
 const pt=p=>`r${p[0]} c${p[1]}`;
 const actionText=a=>!a?'—':a.type==='activate'?`Activate ${pt(a.at)}`:`Swap ${pt(a.from)} ↔ ${pt(a.to)}`;
 const same=(a,b)=>!!a&&!!b&&JSON.stringify(a)===JSON.stringify(b);
+const roundLabel=n=>index?.rounds.find(r=>r.round===n)?.label||`Round ${n??"—"}`;
 const roundValue=()=>$('f-round').value===''?null:Number($('f-round').value);
 
 function modelOf(rec){const r=rec.rounds&&rec.rounds[String(roundValue())];return r||null;}
@@ -28,7 +29,7 @@ async function load(){
     const level=$('f-level'),keep=level.value;level.replaceChildren(node('option','All levels'));level.firstChild.value='';
     for(const l of index.levels){const o=node('option',l);o.value=l;level.append(o);}level.value=keep;
     const hash=readHash(),round=$('f-round');round.replaceChildren();
-    for(const r of index.rounds){const o=node('option',`Round ${r.round}${r.round===index.bestRound?' (best)':''}${r.total?` · selected ${r.selected}/${r.total}, strong ${r.strongSelected}/${r.strongTotal}`:''}`);o.value=r.round;round.append(o);}
+    for(const r of index.rounds){const o=node('option',`${roundLabel(r.round)}${r.round===index.bestRound?' (best)':''}${r.total?` · ${r.answered??r.total}/${r.total} answered · selected ${r.selected}, strong ${r.strongSelected}/${r.strongTotal}`:''}`);o.value=r.round;round.append(o);}
     if(!index.rounds.length){const o=node('option','No saved rounds');o.value='';round.append(o);}
     round.value=hash.round!==null&&index.rounds.some(r=>String(r.round)===hash.round)?hash.round:(index.bestRound??'');
     const cases=index.records.filter(r=>r.caseId).length;
@@ -101,8 +102,8 @@ function renderGoals(){
 function renderModel(){
   const d=detail,panel=$('model-panel');panel.hidden=!d.caseId;if(!d.caseId)return;
   const m=d.model;$('m-candidates').replaceChildren();$('m-checks').replaceChildren();
-  if(!m){$('m-status').textContent=`Round ${d.round??'—'}`;$('m-summary').textContent=d.modelMissing||'No saved answer.';$('m-rationale').hidden=true;$('m-checks-wrap').hidden=true;return;}
-  $('m-status').textContent=`Round ${m.round} · ${m.status||'unknown'}`;
+  if(!m){$('m-status').textContent=`${roundLabel(d.round)}`;$('m-summary').textContent=d.modelMissing||'No saved answer.';$('m-rationale').hidden=true;$('m-checks-wrap').hidden=true;return;}
+  $('m-status').textContent=`${roundLabel(m.round)} · ${m.status||'unknown'}`;
   if(m.status!=='answered'){$('m-summary').textContent=`No model answer in this round${m.error?`: ${m.error}`:''}.`;$('m-rationale').hidden=true;$('m-checks-wrap').hidden=true;return;}
   $('m-summary').textContent=`Selected ${actionText(m.chosenAction)}${m.chosenActionId!==null?` (action ${m.chosenActionId})`:''}. ${m.selected?'Same as the human move.':m.considered?'The human move was considered but not selected.':'The human move was not among the considered candidates.'}${m.legalActionCount?` ${m.legalActionCount} legal actions in the prompt.`:''}`;
   $('m-rationale').hidden=!m.rationale;$('m-rationale').textContent=m.rationale||'';

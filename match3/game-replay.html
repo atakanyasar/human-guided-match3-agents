@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Final experiment replays</title>
+<link rel="stylesheet" href="results.css"><link rel="stylesheet" href="human-data.css"><link rel="stylesheet" href="game-replay.css"></head>
+<body><main><header><a class="brand" href="/">◈ MATCH-3 <span>RESEARCH LAB</span></a><a href="/human-data.html">Human data</a><a href="/results.html">Evaluation results</a></header>
+<div class="heading"><div><h1>Final experiment replays</h1><p class="subtitle">Compare paired games move by move. Every displayed board is independently reconstructed and checked against the saved game.</p></div></div>
+<section class="panel controls"><label>Level and seed<select id="pair"></select></label><div class="transport"><button id="prev">← Previous</button><button id="play">Play</button><button id="next">Next →</button><button id="end">Finish</button></div><label class="scrub"><span id="position">Move 0</span><input type="range" id="step" min="0" max="1" value="0"></label><p id="status" role="status"></p></section>
+<div id="games" class="game-pair"></div>
+</main><script src="game-replay.js"></script></body></html>
