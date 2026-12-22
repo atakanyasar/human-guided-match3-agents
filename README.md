@@ -10,6 +10,7 @@ This project explores how AI agents can learn reusable game strategies from huma
 
 - [**Final Report (PDF)**](docs/final/report.pdf)
 - [**Project Poster (PDF)**](docs/final/poster.pdf)
+- [**Poster Presentation (Video)**](docs/final/poster-presentation.mp4)
 
 [LaTeX sources](docs/final/)
 
