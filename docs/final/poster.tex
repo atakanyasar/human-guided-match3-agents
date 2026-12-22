@@ -1,0 +1,131 @@
+\documentclass[12pt]{report}
+\usepackage[paperwidth=1189mm,paperheight=841mm,margin=0mm]{geometry}
+\usepackage{tikz,hyperref}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage[utf8]{inputenc}
+  \usepackage{lmodern}
+  \usepackage{helvet}
+  \usepackage{anyfontsize}
+\else
+  \usepackage{fontspec}
+  \IfFontExistsTF{Helvetica Neue}{
+    \setmainfont[BoldFont=Helvetica Neue Bold,WordSpace=1.18]{Helvetica Neue}
+    \setsansfont[BoldFont=Helvetica Neue Bold,WordSpace=1.18]{Helvetica Neue}
+  }{
+    \setmainfont{TeX Gyre Heros}
+    \setsansfont{TeX Gyre Heros}
+  }
+\fi
+\renewcommand{\familydefault}{\sfdefault}
+\hypersetup{hidelinks}\pagestyle{empty}
+\definecolor{navy}{HTML}{003E6B}
+\definecolor{teal}{HTML}{007565}
+\definecolor{mint}{HTML}{E4F5EF}
+\definecolor{fog}{HTML}{EEF3F8}
+\definecolor{blue}{HTML}{416CA6}
+\definecolor{grey}{HTML}{778799}
+\newcommand{\sz}[2]{\fontsize{#1}{#2}\selectfont}
+\newcommand{\txt}[4]{\node[anchor=north west,align=left,text width=#3cm] at (#1,#2){\raggedright #4\par};}
+\definecolor{blush}{HTML}{FFF5F1}
+\newcommand{\titleline}[3]{\node[anchor=north,text=navy] at (#1+17.8,#2){\sz{38}{43}\bfseries #3};
+\draw[black!55,line width=1.2pt] (#1,#2+1.85)--++(35.6,0);}
+\newcommand{\para}[3]{\node[anchor=north west,text width=34.65cm] at (#1,#2){\sz{28}{34}\color{black!86}#3\par};}
+\newcommand{\capline}[3]{\txt{#1}{#2}{35.6}{\sz{23}{28}\color{black!78}#3}}
+\newcommand{\panel}[4]{\fill[blush] (#1,#2-.45) rectangle ++(35.6,#3);\titleline{#1}{#2}{#4}}
+\newcommand{\boxnode}[5]{\node[draw=#3!70!black,fill=#3!13,rounded corners=9pt,line width=1.4pt,minimum width=9.7cm,minimum height=3.8cm,align=center] (#1) at (#2){\sz{27}{32}\bfseries #4\\[5pt]\sz{22}{26}#5};}
+\newcommand{\rowdata}[5]{\node[anchor=west] at (80.8,#1){#2};\node at (98.2,#1){#3};\node at (105.6,#1){#4};\node at (112.8,#1){#5};}
+\begin{document}
+\noindent\begin{tikzpicture}[remember picture,overlay]
+\begin{scope}[shift={(current page.north west)},x=1cm,y=-1cm,every node/.style={inner sep=0pt,text=navy},font=\sz{26}{31}]
+\fill[navy] (0,0) rectangle (118.9,10.2);
+\begin{scope}
+\clip (5.45,5.12) circle (2.53cm);
+\node[anchor=north west] at (0,.65){\includegraphics[width=118.9cm]{figures/poster-reference.png}};
+\end{scope}
+\node[text=white] at (59.45,2.85){\sz{85}{94}\bfseries Learning Game Strategies from Human Reasoning};
+\node[text=white] at (59.45,6.25){\sz{44}{50}Atakan Yaşar};
+\node[text=white] at (59.45,8.6){\sz{31}{36}Advisor: Birkan Yılmaz};
+% Human data
+\titleline{3}{11.9}{Introduction}
+\para{3}{14.5}{Experienced players learn strategies through experience and explanations. Can large language models (LLMs) acquire reusable decision rules in the same way? Using Match-3 as a testbed, we explore how human expertise can become inspectable knowledge that agents can apply and refine in new situations.}
+\titleline{3}{21.5}{Project Environment}
+\para{3}{24.1}{We built a browser-based Match-3 simulator with 13 levels. A seed determines the sequence of new tiles. Agents see the current board, goals and legal moves. Future tile colors remain hidden.}
+\node at (12,36.4){\includegraphics[width=17cm,height=15.9cm,keepaspectratio]{figures/rationale-recording.jpg}};
+\node at (29.5,36.4){\includegraphics[width=15cm,height=15.9cm,keepaspectratio]{figures/move-explanation.png}};
+\capline{3}{45}{\textcolor{blue}{Figure 1.} The player selects reasons from the menu (left), adds an explanation and saves the decision before seeing the outcome (right).}
+\panel{3}{48.6}{10}{Human Demonstrations}
+\para{3.45}{51.2}{The dataset contains \textbf{151 explained decisions} from six levels. In 25 cases the player also explained why they rejected an alternative. Four additional observations describe a strategy without specifying a preferred move.}
+\titleline{3}{60}{What a Rationale Adds}
+\para{3}{62.7}{The selected swap creates a disco ball. A human rationale can also explain why a nearby rocket makes this opportunity valuable, why a small immediate hit can wait, and how a later combination could clear much more of the board.}
+\fill[fog,rounded corners=8pt] (3,67.9) rectangle (38.6,70.3);
+\txt{3.6}{68.35}{34}{\sz{26}{31}\textbf{Action}\quad Create a disco ball.}
+\fill[blush,rounded corners=8pt] (3,70.7) rectangle (38.6,74.2);
+\txt{3.6}{71.1}{34}{\sz{26}{31}\textbf{Human rationale}\quad A small hit can wait. A disco--rocket combination could clear many obstacles.}
+\fill[teal!9,rounded corners=8pt] (3,74.6) rectangle (38.6,78.3);
+\txt{3.6}{75.05}{34}{\sz{26}{31}\textbf{Learned strategy}\quad Prefer preparing a high-impact combination when the expected payoff justifies the extra moves.}
+\capline{3}{78.8}{\textcolor{blue}{Figure 2.} Illustrative example of extracting a reusable strategy from an explanation.}
+% Architecture
+\titleline{41.65}{11.9}{From Demonstrations to Decisions}
+\fill[teal!6,rounded corners=18pt] (41.65,14.7) rectangle (77.25,28.6);
+\fill[blue!6,rounded corners=18pt] (41.65,29.1) rectangle (77.25,41.4);
+\node at (59.45,16.1){\bfseries Learning between games};
+\boxnode{human}{47.4,20}{blue}{Human input}{Board, move, reason}
+\boxnode{review}{59.45,20}{teal}{Reviewer}{Extract a strategy}
+\boxnode{author}{71.5,20}{orange}{Tool Author}{Write a board check}
+\boxnode{history}{47.4,26}{blue}{Self-play records}{Moves and outcomes}
+\boxnode{validation}{71.5,26}{orange}{Tool validation}{Test on example boards}
+\boxnode{memory}{59.45,26}{teal}{Strategy memory}{Rules and examples}
+\boxnode{tools}{71.5,32.1}{orange}{Verified tools}{Measure legal moves}
+\boxnode{game}{47.4,32.1}{blue}{Game engine}{Board and goals}
+\boxnode{player}{59.45,32.1}{blue}{Player}{Choose a move}
+\foreach \a/\b in {human/review,review/author,review/memory,memory/player,author/validation,validation/tools,game/history,history/review,tools/player,game/player}{\draw[navy,->,line width=2.8pt] (\a)--(\b);}
+\draw[navy,->,line width=2.8pt] (player.south)--++(0,2.55)-|(game.south);
+\node[fill=blue!6,inner sep=5pt] at (53.4,36.55){\sz{22}{26}Selected action};
+\draw[navy,->,line width=2pt] (game.south west)++(1,0)--++(0,4.6)-|(tools.south);
+\node[fill=blue!6,inner sep=5pt] at (60,38.6){\sz{22}{26}Visible state and legal actions};
+\node at (59.45,40.35){\bfseries Decision loop during play};
+\capline{41.65}{42.25}{\textcolor{blue}{Figure 3.} Human and self-play records guide the Reviewer. Validated detectors and revised strategy memory can be used in subsequent games. Evaluation uses a fixed memory.}
+\titleline{41.65}{45.8}{Training and Strategy Development}
+\para{41.65}{48.5}{\textbf{Human-guided training.} Explanations guide the design of weighted heuristics for the rule-based agent [1] and named strategies for the LLM-based agent. Weight search evaluates candidates on matching seeds and confirms improvements on fresh seeds.}
+\para{41.65}{54.2}{\textbf{Self-training.} The Reviewer examines game records, missed opportunities and alternative moves. It proposes new strategies or refinements with supporting board examples [2]. Valid updates form a new memory version.}
+\para{41.65}{59.7}{\textbf{Tool development.} Tools are reusable code that queries board states and legal moves to verify strategic opportunities. The Tool Author develops new tools, e.g. detecting special pairs after visible falls. The Player uses their measured results to choose moves.}
+\titleline{41.65}{65.1}{Same Board, Different Decisions}
+\txt{41.65}{67.5}{35.6}{\sz{24}{29}Owl Stairs, seed 031, move 2. Both agents use Opus Low.}
+\node[anchor=north west] at (41.65,69){\includegraphics[height=10.3cm]{figures/decision-comparison.png}};
+\txt{53}{69.1}{23.8}{\sz{27}{32}\textcolor{orange!85!black}{\textbf{Baseline}}}
+\txt{53}{70.6}{23.8}{\sz{25}{30}Uses the disco ball immediately, clearing four goal units in the resulting cascade.}
+\txt{53}{73}{23.8}{\sz{27}{32}\textcolor{teal!80!black}{\textbf{LLM-based}}}
+\txt{53}{74.5}{23.8}{\sz{25}{30}“A disco+rocket combo next turn can clear a wide area, which matters with 79 hits left over 99 moves and blast-only stones.”}
+\txt{53}{78.05}{23.8}{\sz{23}{27}\textbf{Next move:} The LLM-based agent executes the planned combo.}
+\capline{41.65}{79.8}{\textcolor{blue}{Figure 4.} Recorded moves on the same board. Yellow: baseline. Mint: LLM-based.}
+% Results
+\titleline{80.3}{11.9}{Evaluation and Results}
+\para{80.3}{14.5}{We tested all three agents on the same two fresh seeds per level. Both LLM agents used Claude Opus 5.5 Low. The mechanics-only baseline received the rules, board, goals and legal actions. All 18 games finished within the 100-move evaluation limit.}
+\node at (98.1,28.2){\includegraphics[width=35.6cm]{figures/poster-evaluation.png}};
+\capline{80.3}{35.8}{\textcolor{blue}{Figure 5.} Moves to win on six matched seeds. The LLM-based agent used fewer moves than the baseline on all six and fewer than the rule-based agent on five.}
+\draw[black!60] (80.3,39.2)--(115.9,39.2) (80.3,41)--(115.9,41) (80.3,46.1)--(115.9,46.1) (80.3,47.9)--(115.9,47.9);
+{\bfseries\rowdata{40.1}{Level}{Baseline}{Rule-based}{LLM-based}}
+\rowdata{41.9}{Chalice Terrace}{30.0}{21.0}{15.5}
+\rowdata{43.6}{Owl Stairs}{19.0}{14.0}{12.5}
+\rowdata{45.3}{Stone Vault}{14.5}{12.5}{8.5}
+{\bfseries\rowdata{47}{Overall mean}{21.17}{15.83}{12.17}}
+\capline{80.3}{48.6}{\textcolor{blue}{Table 1.} Mean moves to win. Each level contributes two games per agent.}
+\panel{80.3}{52}{9.1}{Move Efficiency and Decision Time}
+\para{80.7}{54.6}{The LLM-based agent used \textbf{42.5\% fewer moves} than the mechanics-only LLM and \textbf{23.2\% fewer} than the rule-based agent. Its decisions averaged 12.9 seconds per move, compared with 7.0 seconds for the baseline.}
+\titleline{80.3}{62}{Future Work}
+\para{80.3}{64.55}{\textbf{Real-time strategy games.} Learn from experienced players in games with opponents, resource management and time constraints.}
+\para{80.3}{67.85}{\textbf{Adaptive game AI.} Develop agents that continually discover strategies and adapt to changing opponents through experience.}
+\para{80.3}{70.55}{\textbf{Beyond games.} Explore how robots could learn and revise inspectable decision rules through human guidance.}
+\titleline{80.3}{73.1}{References and Acknowledgments}
+\capline{80.3}{75.6}{[1] F. Liu et al. Evolution of Heuristics. ICML, 2024.\\[5pt]
+[2] A. Zhao et al. ExpeL: LLM Agents Are Experiential Learners. AAAI, 2024.\\[9pt]
+I thank Birkan Yılmaz for his guidance throughout this project.}
+\fill[navy] (0,81.25) rectangle (118.9,84.1);
+\node[anchor=west,text=white] at (3,82.65){\href{https://github.com/atakanyasar/human-guided-match3-agents}{github.com/atakanyasar/human-guided-match3-agents}};
+\node[text=white] at (59.45,82.65){Boğaziçi University \quad / \quad Computer Engineering};
+\node[anchor=east,text=white] at (115.9,82.65){CMPE 492 \quad December 2026};
+\end{scope}
+\end{tikzpicture}
+\end{document}

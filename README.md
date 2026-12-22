@@ -1,8 +1,15 @@
-# CMPE 492 — Match-3 research prototype
+# Learning Game Strategies from Human Reasoning
 
-A local environment for studying whether human action rationales improve
-LLM-generated game-playing heuristics. Model prompting is manual; automated
-heuristic evolution and benchmark evaluation remain future work.
+CMPE 492 research project by Atakan Yaşar, Boğaziçi University.
+
+A Match-3 research environment that learns game strategies from human explanations and self-play. It includes weighted rule-based agents, an LLM-based player with versioned strategy memory and verification tools, and seeded gameplay evaluation.
+
+## Project deliverables
+
+- **[Final Report (PDF)](docs/final/report.pdf)** — methodology, implementation and experimental results.
+- **[Project Poster (PDF)](docs/final/poster.pdf)** — A0 landscape poster.
+
+The LaTeX sources are available in [docs/final](docs/final/).
 
 ## Run and check
 

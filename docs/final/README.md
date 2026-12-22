@@ -1,4 +1,9 @@
-# CMPE 492 final report
+# CMPE 492 final report and poster
+
+- [Final report (PDF)](report.pdf)
+- [Project poster (PDF)](poster.pdf)
+
+Build the poster with XeLaTeX or Tectonic from this directory, or upload `poster.tex` and its figures to Overleaf.
 
 Continuation of `docs/midterm/report.tex`, which is left unchanged as the
 historical midterm deliverable. Chapter order follows the course
@@ -7,7 +12,7 @@ historical midterm deliverable. Chapter order follows the course
 Build from the repository root with either:
 
 ```sh
-tectonic docs/final/report.tex --outdir output/pdf-final
+tectonic docs/final/report.tex
 ```
 
 or from this directory with a standard TeX installation (run twice for the

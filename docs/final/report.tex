@@ -30,7 +30,7 @@
 \renewcommand*{\l@chapter}[2]{\vspace{0.25em}\@dottedtocline{0}{0em}{1.8em}{\bfseries #1}{#2}}
 \makeatother
 \newcolumntype{Y}{>{\raggedright\arraybackslash}X}
-\newcommand{\projecttitle}{Human-Guided Evolutionary Heuristic Discovery for Strategy Games}
+\newcommand{\projecttitle}{Learning Game Strategies from Human Reasoning}
 \lstset{basicstyle=\ttfamily\small,breaklines=true,columns=fullflexible,frame=single,showstringspaces=false}
 \begin{document}
 \pagenumbering{Alph}
@@ -371,12 +371,12 @@ Track~A comprises nine heuristic agents, from random and greedy baselines to Hum
 \end{figure}
 
 \section{Testing}
-The latest test run passed 733 automated tests across 89 test modules covering game rules and mechanics, reproducibility, sensor contracts, agent behavior, rationale persistence, LLM answer validation, claim verification and the structural checks of the learning pipeline. LLM components are tested offline with scripted model stand-ins, so tests do not require network access. A single command validates parameters and assets and runs all tests; continuous integration runs the same command. Gameplay is evaluated separately with the seeded evaluator and its dashboard (Figure~\ref{fig:evaluation-dashboard}).
+The latest test run passed 733 automated tests across 89 test modules covering game rules and mechanics, reproducibility, sensor contracts, agent behavior, rationale persistence, LLM answer validation, claim verification and the structural checks of the learning pipeline. LLM components are tested offline with scripted model stand-ins, so tests do not require network access. A single command validates parameters and assets and runs all tests; continuous integration runs the same command. Gameplay is evaluated separately with seeded paired episodes. Figure~\ref{fig:evaluation-dashboard} illustrates the final six-seed comparison, and the corresponding game logs can be inspected through the verified replay interface.
 
 \begin{figure}[htbp]
 \centering
-\includegraphics[width=\textwidth,height=0.6\textheight,keepaspectratio]{evaluation-dashboard.jpg}
-\caption{Evaluation dashboard comparing agents on the same seeds.}
+\includegraphics[width=\textwidth,height=0.6\textheight,keepaspectratio]{final-paired-evaluation.png}
+\caption{Final evaluation of the mechanics-only LLM, rule-based Human V3.4 and LLM V2.24 on six identical seeds. Both LLM agents used Claude Opus 5.5 Low. All three agents won every episode within 100 moves.}
 \label{fig:evaluation-dashboard}
 \end{figure}
 
@@ -510,7 +510,6 @@ A separate gameplay pilot compared agents on Chalice Terrace using current per-c
 Human V3.4 heuristic & Won & 29 & 0.16 \\
 Opus Low, mechanics only & Won & 25 & 6.4 \\
 V2.19, Opus Low & Won & 26 & 8.6 \\
-V2.22, Opus Low & Interrupted & 27 & 29.7 \\
 V2.23, Opus Low & Won & 18 & 32.3 \\
 V2.24, Sol Low & Won & 18 & 26.1 \\
 V2.24, Opus Low & Won & 22 & 13.4 \\
@@ -518,29 +517,29 @@ V2.24, Opus Low & Won & 22 & 13.4 \\
 \end{tabular}
 \end{table}
 
-V2.22 stopped after a provider usage limit with one ice objective remaining. V2.23 completed the level in 18 moves, 28\% fewer than the Opus mechanics-only baseline. V2.24 with Sol Low also completed it in 18 moves. With Opus Low, V2.24 finished in 22 moves with 25 model calls and 13.4\,s per move, compared with 55 calls and 32.3\,s for V2.23. The Sol run changed the underlying model as well as the policy. The same-model comparison indicates a trade-off between move efficiency and decision latency, which motivated the following evaluation on fresh seeds.
+V2.23 completed the level in 18 moves, 28\% fewer than the Opus mechanics-only baseline. V2.24 with Sol Low also completed it in 18 moves. With Opus Low, V2.24 finished in 22 moves with 25 model calls and 13.4\,s per move, compared with 55 calls and 32.3\,s for V2.23. The Sol run changed the underlying model as well as the policy. The same-model comparison indicates a trade-off between move efficiency and decision latency, which motivated the following evaluation on fresh seeds.
 
 \section{Final Paired Evaluation on Additional Seeds}
 To test whether the final single-Player revision could perform well beyond the initial Chalice Terrace pilot, V2.24 and the mechanics-only baseline were run on two new seeds each for Chalice Terrace, Owl Stairs and Stone Vault. Both agents used Claude Opus~5.5 Low, identical engine rules, a 100-move evaluation limit and the same seed within each pair. V2.24 used the same fixed strategy memory and tool interface in all six episodes, with no learning between games.
 
 \begin{table}[ht]
 \centering\small
-\caption{Final paired gameplay evaluation on six fresh seeds. All twelve episodes were won within 100 moves.}\label{tab:final-paired}
-\begin{tabular}{llrr}
-\toprule Level & Seed suffix & Mechanics only & V2.24 \\\midrule
-Chalice Terrace & 031 & 33 & 16 \\
- & 032 & 27 & 15 \\
-Owl Stairs & 031 & 14 & 11 \\
- & 032 & 24 & 14 \\
-Stone Vault & 031 & 17 & 7 \\
- & 032 & 12 & 10 \\
+\caption{Final gameplay evaluation on six fresh seeds. All eighteen episodes were won within 100 moves.}\label{tab:final-paired}
+\begin{tabular}{llrrr}
+\toprule Level & Seed suffix & Mechanics only & V3.4 & V2.24 \\\midrule
+Chalice Terrace & 031 & 33 & 23 & 16 \\
+ & 032 & 27 & 19 & 15 \\
+Owl Stairs & 031 & 14 & 16 & 11 \\
+ & 032 & 24 & 12 & 14 \\
+Stone Vault & 031 & 17 & 11 & 7 \\
+ & 032 & 12 & 14 & 10 \\
 \midrule
-\multicolumn{2}{l}{Mean moves to win} & 21.17 & 12.17 \\
+\multicolumn{2}{l}{Mean moves to win} & 21.17 & 15.83 & 12.17 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-V2.24 finished in fewer moves on all six paired seeds. The mean reduction in moves to win was 42.5\%, with level-specific reductions of 48.3\% for Chalice Terrace, 34.2\% for Owl Stairs and 41.4\% for Stone Vault. All six V2.24 runs finished within the corresponding level's original budget (25, 26 and 14 moves respectively), compared with three of six baseline runs. These counts are retrospective comparisons of the 100-move runs against the original budgets; the player was told the evaluation budget, so actual games played with the smaller budgets could follow different trajectories.
+Human V3.4 was also evaluated on the same six seeds, with identical mechanics and the 100-move limit. It won all six episodes within their original move budgets and averaged 15.83 moves to win. V2.24 averaged 23.2\% fewer moves than V3.4 and won in fewer moves on five of six seeds. V2.24 finished in fewer moves than the mechanics-only baseline on all six paired seeds. The mean reduction in moves to win was 42.5\%, with level-specific reductions of 48.3\% for Chalice Terrace, 34.2\% for Owl Stairs and 41.4\% for Stone Vault. All six V2.24 runs finished within the corresponding level's original budget (25, 26 and 14 moves respectively), compared with three of six baseline runs. These counts are retrospective comparisons of the 100-move runs against the original budgets; the player was told the evaluation budget, so actual games played with the smaller budgets could follow different trajectories.
 
 Across the six pairs, the baseline used 127 model calls across 127 moves, whereas V2.24 used 79 calls across 73 moves. Average wall-clock decision latency, weighted by the number of moves, was 7.0\,s and 12.9\,s respectively. The improved move efficiency therefore came at the cost of larger prompts, occasional evidence retrieval and increased latency per move. The results show a consistent advantage on these six fresh seeds for the combined tool-assisted strategy-memory system relative to the mechanics-only baseline. Isolating the contribution of human explanations requires the controlled ablation below.
 
@@ -612,6 +611,8 @@ Future work is to expand the rationale ablation to more independent syntheses, f
 \appendix
 \chapter{REPRODUCIBILITY AND RECORD EXAMPLE}
 \section*{Experimental configuration}
+The implementation, documentation and report source are available in the project repository at \url{https://github.com/atakanyasar/human-guided-match3-agents}. The final experimental implementation and report snapshot are recorded in commit \texttt{d502cc5}.
+
 Evaluation manifests preserve the seed configuration, selected agents and evaluation limits. Episode and game logs preserve the environment metadata, seed, actions and policy version. LLM runs additionally store prompts and responses, model identity and effort, strategy-memory references and timing. Cost is recorded where supplied by the model adapter. Parameter hashes and source fingerprints are retained in the runners that support them. Trajectories are reproduced with the same environment version, seed and actions; cross-version equality is not guaranteed, and LLM answers are not deterministic.
 
 \section*{Compact observation example}
